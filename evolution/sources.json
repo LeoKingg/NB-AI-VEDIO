@@ -10,7 +10,13 @@
       "scope": ["seedream-5.5", "seedance-2.5", "seedance-2.0"]
     },
     {
-      "name": "ByteDance Volcengine / Jimeng Official Docs & CLI",
+      "name": "BytePlus Lumina Official Seedream Guides",
+      "host": "ai.byteplus.com",
+      "authority": "official",
+      "scope": ["seedream-5.5"]
+    },
+    {
+      "name": "ByteDance Volcengine / Jimeng Official Docs",
       "host": "volcengine.com",
       "authority": "official",
       "scope": ["seedream-5.5", "seedance-2.5", "dreamina-cli"]
@@ -22,8 +28,14 @@
       "scope": ["dreamina-cli"]
     },
     {
-      "name": "Google AI Studio / Gemini Nano Banana Docs",
+      "name": "Google AI Studio / Gemini Nano Banana Official Docs",
       "host": "ai.google.dev",
+      "authority": "official",
+      "scope": ["nano-banana-2.1"]
+    },
+    {
+      "name": "Google DeepMind / Cloud Official Prompting Guides",
+      "host": "deepmind.google",
       "authority": "official",
       "scope": ["nano-banana-2.1"]
     },
@@ -32,6 +44,18 @@
       "host": "developers.openai.com",
       "authority": "official",
       "scope": ["chatgpt-image"]
+    },
+    {
+      "name": "High-Signal Open-Source Dreamina CLI & AI Filmmaking Workflows",
+      "host": "github.com",
+      "authority": "community_verified",
+      "scope": ["dreamina-cli", "cinematography", "workflow"]
+    },
+    {
+      "name": "Independent AI Filmmaking & Model Benchmark Blogs (Fuser / Flick / Luma Learning / ChatCut)",
+      "host": "lumalabs.ai",
+      "authority": "community_verified",
+      "scope": ["seedream-5.5", "nano-banana-2.1", "chatgpt-image", "cinematography"]
     }
   ]
 }

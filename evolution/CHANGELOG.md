@@ -6,3 +6,7 @@
 - Calibrated `douyin-9x16` safe-zone margins to real vertical short-video UI telemetry (`T13% / R16% / B28% / L5%`) and `cinema-16x9` subtitle clearance (`B14%`).
 - Expanded authoritative whitelist in `evolution/sources.json` to include BytePlus ModelArk, Volcengine/Jimeng, Dreamina CLI, Google AI Studio (Nano Banana), and OpenAI Developer Docs.
 - Built full 5-pillar cinema visual grammar + 6-family special-scenario library and actionable model guides (`seedream-5.5`, `nano-banana-2.1`, `chatgpt-image`).
+- Rebuilt `registry/cinematography/` around 6 camera-controllable orthogonal physical dimensions (including 5 depth-of-field modes such as 虚-实-虚三明治), Before/After prompt contrasts, and 4 genre Visual Bible starting recipes, plus deeply expanded 6 special-scenario playbooks.
+- Split model docs into concise `guide.md` (`<=120` lines) + practical `recipes.md` for `seedream-5.5`, `nano-banana-2.1`, and `chatgpt-image`.
+- Upgraded Expert 1 (`story-craft-playbook.md`, `visual-bible-starter.md`, `reference-blueprint.md`), Expert 3 (`semantic-audit-rubric.md` P0 vs false-positive case law), and `evolution/admission-policy.md`.
+- Added Moodboard & Contact Sheet gallery + interactive 30s red/blue `<canvas>` scribble markup painter to the local darkroom workbench (`engine/server.py` & `engine/ui_template.py`).

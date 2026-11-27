@@ -110,7 +110,18 @@ class ServerTests(unittest.TestCase):
 
     def test_ui_and_offline_export_have_animatic_and_safe_zone(self):
         html = self.request("/").read().decode("utf-8")
-        for token in ("Animatic", "safeToggle", "dropzone", "speedSelect", "bridge-to-seedream", "copyAgentSummary"):
+        for token in (
+            "Animatic",
+            "safeToggle",
+            "dropzone",
+            "speedSelect",
+            "bridge-to-seedream",
+            "copyAgentSummary",
+            "moodboardBox",
+            "scribbleModal",
+            "scribbleCanvas",
+            "openScribble",
+        ):
             self.assertIn(token, html)
         target = export_html("demo", self.projects)
         offline = target.read_text(encoding="utf-8")
@@ -155,10 +166,30 @@ class ServerTests(unittest.TestCase):
             self.assertTrue(slug.startswith("film_"))
             self.assertEqual("夜雨出租车", created["project"]["title"])
 
+            # Populate moodboard & contact sheets and verify /api/state + /p/<slug>/files/.
+            mood_file = empty_projects / slug / "reference" / "moodboard" / "mood01.png"
+            mood_file.parent.mkdir(parents=True, exist_ok=True)
+            mood_file.write_bytes(b"mood-png")
+            contact_file = empty_projects / slug / "reference" / "contact" / "contact_sheet_01.jpg"
+            contact_file.parent.mkdir(parents=True, exist_ok=True)
+            contact_file.write_bytes(b"sheet-jpg")
+
             # Query switched state and scoped project file route.
             loaded = json.load(urllib.request.urlopen(f"{base}/api/state?project={urllib.parse.quote(slug)}", timeout=3))
             self.assertFalse(loaded["empty"])
             self.assertEqual("夜雨出租车", loaded["manifest"]["project"]["title"])
+            self.assertEqual(["reference/moodboard/mood01.png"], [m["file"] for m in loaded["moodboard"]])
+            self.assertEqual(["reference/contact/contact_sheet_01.jpg"], [c["file"] for c in loaded["contact_sheets"]])
+
+            fetched_mood = urllib.request.urlopen(
+                f"{base}/p/{urllib.parse.quote(slug)}/files/reference/moodboard/mood01.png", timeout=3
+            ).read()
+            self.assertEqual(b"mood-png", fetched_mood)
+            fetched_sheet = urllib.request.urlopen(
+                f"{base}/p/{urllib.parse.quote(slug)}/files/reference/contact/contact_sheet_01.jpg", timeout=3
+            ).read()
+            self.assertEqual(b"sheet-jpg", fetched_sheet)
+
             sample_file = empty_projects / slug / "assets" / "generated" / "sample.png"
             sample_file.write_bytes(b"png-data")
             fetched = urllib.request.urlopen(f"{base}/p/{urllib.parse.quote(slug)}/files/assets/generated/sample.png", timeout=3).read()

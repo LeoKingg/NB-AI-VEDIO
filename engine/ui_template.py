@@ -199,6 +199,11 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
 }}
 .review-form {{ display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }}
 .review-actions {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+.mood-strip {{ display: flex; gap: 10px; overflow-x: auto; padding-top: 6px; }}
+.mood-item {{ min-width: 120px; max-width: 160px; text-align: center; }}
+.mood-item img {{ width: 100%; height: 96px; object-fit: cover; border-radius: 6px; cursor: zoom-in; border: 1px solid var(--line); }}
+.scribble-wrap {{ display: flex; justify-content: center; align-items: center; background: #05070a; border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow: auto; max-height: 66vh; }}
+#scribbleCanvas {{ max-width: 100%; max-height: 62vh; cursor: crosshair; background: #fff; border-radius: 4px; touch-action: none; }}
 </style>
 </head>
 <body>
@@ -236,6 +241,7 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
 
   <main>
     <section id="prompts" class="active">
+      <div id="moodboardBox"></div>
       <div id="promptFilters" class="toolbar"></div>
       <div id="promptGrid" class="grid"></div>
     </section>
@@ -329,6 +335,29 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
     <img id="lightboxImg" style="max-height:76vh;width:100%;object-fit:contain" alt="zoom">
     <div class="safe-overlay"><div id="lightboxSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
   </div>
+</dialog>
+
+<dialog id="scribbleModal" style="width:min(880px,94vw)">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+    <strong id="scribbleTitle">🎨 30秒红蓝涂鸦定框</strong>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <button type="button" id="scColorRed" class="active" style="border-color:#ff453a;color:#ff8a80">红笔（主体框）</button>
+      <button type="button" id="scColorBlue" style="border-color:#3b82f6;color:#93c5fd">蓝笔（视线/动线）</button>
+      <select id="scTool">
+        <option value="rect">矩形框</option>
+        <option value="arrow">方向箭头</option>
+        <option value="pen">自由画笔</option>
+      </select>
+      <button type="button" id="scUndo">撤销</button>
+      <button type="button" id="scClear">清空重写</button>
+      <button type="button" id="scSave" class="btn-ok">💾 保存并挂为涂鸦</button>
+      <button type="button" onclick="document.querySelector('#scribbleModal').close()">取消</button>
+    </div>
+  </div>
+  <div class="scribble-wrap">
+    <canvas id="scribbleCanvas" width="720" height="405"></canvas>
+  </div>
+  <div class="muted" style="margin-top:8px">提示：在画布上拖动画出红框圈定人物站位、蓝箭头标出视线或走位方向；保存后会自动挂入该镜参考涂鸦槽。</div>
 </dialog>
 
 <div id="toast"></div>
@@ -485,6 +514,21 @@ function renderRefStrip(u) {{
   return html;
 }}
 
+function renderMoodboard() {{
+  const mb = state.moodboard || [];
+  const cs = state.contact_sheets || [];
+  const box = document.querySelector('#moodboardBox');
+  if (!mb.length && !cs.length) {{
+    box.innerHTML = '';
+    return;
+  }}
+  const items = [
+    ...mb.map(x => `<div class="mood-item"><img src="${{fileUrl(x.file)}}" alt="${{esc(x.name)}}" data-zoom-src="${{esc(fileUrl(x.file))}}" data-zoom-caption="情绪板 · ${{esc(x.name)}}" onclick="openZoomEl(this)"><div class="muted">情绪板 · ${{esc(x.name)}}</div></div>`),
+    ...cs.map(x => `<div class="mood-item"><img src="${{fileUrl(x.file)}}" alt="${{esc(x.name)}}" data-zoom-src="${{esc(fileUrl(x.file))}}" data-zoom-caption="参考拆片接触表 · ${{esc(x.name)}}" onclick="openZoomEl(this)"><div class="muted">拆片接触表 · ${{esc(x.name)}}</div></div>`),
+  ].join('');
+  box.innerHTML = `<details class="card" style="margin-bottom:14px" open><summary>🎨 阶段 0 情绪板 &amp; 参考视频拆片对照（${{mb.length + cs.length}} 张）</summary><div class="mood-strip">${{items}}</div></details>`;
+}}
+
 function renderPromptDeck() {{
   const units = Object.values(state.manifest.units || {{}});
   const acts = [...new Set(units.filter(u => u.layer === 'shot').map(u => String(u.act || '01')))].sort();
@@ -530,6 +574,7 @@ function renderPromptDeck() {{
       <div class="toolbar" style="margin-bottom:0">
         <button onclick="copyUnitPrompt('${{esc(u.id)}}')">📋 复制纯净提示词</button>
         ${{u.prompt_cn ? `<button onclick="copyUnitPromptCn('${{esc(u.id)}}')">复制中文对照</button>` : ''}}
+        ${{isOffline() ? '' : `<button type="button" onclick="openScribble('${{esc(u.id)}}', '')">🎨 网页画 30s 涂鸦</button>`}}
       </div>
       ${{isOffline() ? '' : `
       <div class="dropzone" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropImage(event,'${{esc(u.id)}}',this)">
@@ -538,7 +583,7 @@ function renderPromptDeck() {{
           <select id="pv-${{esc(u.id)}}">${{parentOpts}}</select>
           ${{aux.length ? `<select id="mk-${{esc(u.id)}}">${{markupOpts}}</select>` : ''}}
           <label><button type="button" onclick="this.nextElementSibling.click()">选择图片</button><input type="file" accept="image/*" style="display:none" onchange="uploadImage('${{esc(u.id)}}',this.files[0])"></label>
-          <label><button type="button" onclick="this.nextElementSibling.click()">+ 挂 30s 涂鸦图</button><input type="file" accept="image/*" style="display:none" onchange="uploadMarkup('${{esc(u.id)}}',this.files[0])"></label>
+          <label><button type="button" onclick="this.nextElementSibling.click()">+ 挂本地涂鸦</button><input type="file" accept="image/*" style="display:none" onchange="uploadMarkup('${{esc(u.id)}}',this.files[0])"></label>
         </div>
       </div>`}}
     </article>`;
@@ -580,7 +625,7 @@ function renderReviewRoom() {{
           <span class="pill">${{esc(v.model || '')}}</span>
         </div>
         <div class="muted">${{esc(v.original_filename || '')}}</div>
-        ${{isOffline() ? '' : `<button class="btn-ok" onclick="submitReview('${{esc(u.id)}}','approved','${{esc(v.version)}}')">✅ 锁定 ${{esc(v.version)}} (approved)</button>`}}
+        ${{isOffline() ? '' : `<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-ok" style="flex:1" onclick="submitReview('${{esc(u.id)}}','approved','${{esc(v.version)}}')">✅ 锁定 ${{esc(v.version)}}</button><button type="button" data-sc-unit="${{esc(u.id)}}" data-sc-file="${{esc(v.file)}}" onclick="openScribble(this.dataset.scUnit,this.dataset.scFile)">🎨 涂鸦</button></div>`}}
       </div>`;
     }}).join('') || '<p class="muted">尚未上传候选图，请先在「出图复制台」拖拽入账。</p>';
 
@@ -697,6 +742,7 @@ function render() {{
   document.querySelector('#emptyState').style.display = isEmpty ? 'block' : 'none';
   document.querySelector('#workspaceShell').style.display = isEmpty ? 'none' : 'block';
   if (isEmpty) return;
+  renderMoodboard();
   renderPromptDeck();
   renderReviewRoom();
   renderStoryboard();
@@ -876,6 +922,133 @@ window.addEventListener('keydown', e => {{
   else if (e.code === 'ArrowRight') {{ e.preventDefault(); showShot(cursor + 1); }}
   else if (e.code === 'Escape') {{ clearTimeout(timer); }}
 }});
+
+let scUnitId = null, scColor = '#ff3b30', scBgImg = null, scOps = [], scDrawing = null;
+const scCanvas = document.querySelector('#scribbleCanvas');
+const scCtx = scCanvas.getContext('2d');
+
+function scPoint(e) {{
+  const rect = scCanvas.getBoundingClientRect();
+  return {{
+    x: (e.clientX - rect.left) * (scCanvas.width / rect.width),
+    y: (e.clientY - rect.top) * (scCanvas.height / rect.height),
+  }};
+}}
+
+function scDrawArrow(ctx, x1, y1, x2, y2) {{
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  const head = Math.max(14, Math.min(26, Math.hypot(x2 - x1, y2 - y1) * 0.28));
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.lineTo(x2 - head * Math.cos(angle - Math.PI / 6), y2 - head * Math.sin(angle - Math.PI / 6));
+  ctx.moveTo(x2, y2);
+  ctx.lineTo(x2 - head * Math.cos(angle + Math.PI / 6), y2 - head * Math.sin(angle + Math.PI / 6));
+  ctx.stroke();
+}}
+
+function scRedraw() {{
+  scCtx.fillStyle = '#ffffff';
+  scCtx.fillRect(0, 0, scCanvas.width, scCanvas.height);
+  if (scBgImg) scCtx.drawImage(scBgImg, 0, 0, scCanvas.width, scCanvas.height);
+  const all = scDrawing ? [...scOps, scDrawing] : scOps;
+  all.forEach(op => {{
+    scCtx.strokeStyle = op.color;
+    scCtx.lineWidth = Math.max(4, Math.round(scCanvas.width / 150));
+    scCtx.lineCap = 'round';
+    scCtx.lineJoin = 'round';
+    if (op.tool === 'rect') {{
+      scCtx.strokeRect(op.x1, op.y1, op.x2 - op.x1, op.y2 - op.y1);
+    }} else if (op.tool === 'arrow') {{
+      scDrawArrow(scCtx, op.x1, op.y1, op.x2, op.y2);
+    }} else if (op.tool === 'pen' && op.pts?.length) {{
+      scCtx.beginPath();
+      scCtx.moveTo(op.pts[0].x, op.pts[0].y);
+      op.pts.slice(1).forEach(pt => scCtx.lineTo(pt.x, pt.y));
+      scCtx.stroke();
+    }}
+  }});
+}}
+
+function openScribble(unitId, relPath) {{
+  if (isOffline()) return toast('离线快照无法保存涂鸦');
+  scUnitId = unitId;
+  scOps = [];
+  scDrawing = null;
+  scBgImg = null;
+  const u = state.manifest.units[unitId];
+  const srcRel = relPath || latestFile(u) || '';
+  document.querySelector('#scribbleTitle').textContent = `🎨 30秒涂鸦定框 · ${{unitId}}`;
+  if (srcRel) {{
+    const img = new Image();
+    img.onload = () => {{
+      const scale = Math.min(720 / img.naturalWidth, 960 / img.naturalHeight, 1.5);
+      scCanvas.width = Math.max(320, Math.round(img.naturalWidth * scale));
+      scCanvas.height = Math.max(320, Math.round(img.naturalHeight * scale));
+      scBgImg = img;
+      scRedraw();
+    }};
+    img.src = fileUrl(srcRel);
+  }} else {{
+    const ratio = String(u?.aspect_ratio || state.platform?.aspect_ratio || '9:16');
+    if (ratio === '9:16' || ratio === '3:4') {{
+      scCanvas.width = 450;
+      scCanvas.height = ratio === '9:16' ? 800 : 600;
+    }} else {{
+      scCanvas.width = 800;
+      scCanvas.height = 450;
+    }}
+    scRedraw();
+  }}
+  document.querySelector('#scribbleModal').showModal();
+}}
+
+scCanvas.addEventListener('pointerdown', e => {{
+  scCanvas.setPointerCapture(e.pointerId);
+  const pt = scPoint(e);
+  const tool = document.querySelector('#scTool').value;
+  scDrawing = tool === 'pen' ? {{ tool, color: scColor, pts: [pt] }} : {{ tool, color: scColor, x1: pt.x, y1: pt.y, x2: pt.x, y2: pt.y }};
+  scRedraw();
+}});
+scCanvas.addEventListener('pointermove', e => {{
+  if (!scDrawing) return;
+  const pt = scPoint(e);
+  if (scDrawing.tool === 'pen') scDrawing.pts.push(pt);
+  else {{ scDrawing.x2 = pt.x; scDrawing.y2 = pt.y; }}
+  scRedraw();
+}});
+scCanvas.addEventListener('pointerup', () => {{
+  if (!scDrawing) return;
+  scOps.push(scDrawing);
+  scDrawing = null;
+  scRedraw();
+}});
+
+document.querySelector('#scColorRed').onclick = () => {{
+  scColor = '#ff3b30';
+  document.querySelector('#scColorRed').classList.add('active');
+  document.querySelector('#scColorBlue').classList.remove('active');
+}};
+document.querySelector('#scColorBlue').onclick = () => {{
+  scColor = '#2e8bff';
+  document.querySelector('#scColorBlue').classList.add('active');
+  document.querySelector('#scColorRed').classList.remove('active');
+}};
+document.querySelector('#scUndo').onclick = () => {{ scOps.pop(); scRedraw(); }};
+document.querySelector('#scClear').onclick = () => {{ scOps = []; scRedraw(); }};
+document.querySelector('#scSave').onclick = () => {{
+  if (!scUnitId) return;
+  scCanvas.toBlob(async blob => {{
+    if (!blob) return toast('生成涂鸦失败');
+    const params = new URLSearchParams({{ unit_id: scUnitId, filename: `${{scUnitId}}_scribble.png` }});
+    if (currentSlug) params.set('project', currentSlug);
+    const r = await fetch('/api/upload-markup?' + params.toString(), {{ method: 'POST', body: blob }});
+    if (!r.ok) return toast('涂鸦保存失败：' + (await r.text()));
+    document.querySelector('#scribbleModal').close();
+    toast(`${{scUnitId}} 涂鸦已保存并挂载到参考槽`);
+    await load();
+  }}, 'image/png');
+}};
 
 load();
 </script>

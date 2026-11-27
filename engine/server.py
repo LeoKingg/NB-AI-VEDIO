@@ -105,6 +105,26 @@ def _catalog_meta(projects_root: Path | None, registry_root: Path | None) -> dic
     }
 
 
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
+
+
+def _scan_reference_assets(root: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+    moodboard: list[dict[str, str]] = []
+    mb_dir = root / "reference" / "moodboard"
+    if mb_dir.is_dir():
+        for path in sorted(mb_dir.iterdir()):
+            if path.is_file() and not path.name.startswith(".") and path.suffix.lower() in IMAGE_EXTS:
+                moodboard.append({"name": path.name, "file": path.relative_to(root).as_posix()})
+
+    contact_sheets: list[dict[str, str]] = []
+    contact_dir = root / "reference" / "contact"
+    if contact_dir.is_dir():
+        for path in sorted(contact_dir.glob("contact_sheet*.jpg")):
+            if path.is_file():
+                contact_sheets.append({"name": path.name, "file": path.relative_to(root).as_posix()})
+    return moodboard, contact_sheets
+
+
 def build_state(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> dict[str, Any]:
     with MANIFEST_LOCK:
         manifest = load_manifest(slug, projects_root)
@@ -121,6 +141,7 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
         )
         platforms = load_platforms(registry_root or REGISTRY_ROOT)
         catalog = _catalog_meta(projects_root, registry_root)
+        moodboard, contact_sheets = _scan_reference_assets(root)
         return {
             "empty": False,
             "manifest": manifest,
@@ -130,6 +151,8 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "phase4_blockers": blockers,
             "storyboard": storyboard,
             "breathing_warnings": _compute_breathing_warnings(storyboard),
+            "moodboard": moodboard,
+            "contact_sheets": contact_sheets,
             "projects": catalog["projects"],
             "platforms": catalog["platforms"],
             "image_models": catalog["image_models"],
@@ -147,6 +170,8 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "phase4_blockers": [],
         "storyboard": [],
         "breathing_warnings": {},
+        "moodboard": [],
+        "contact_sheets": [],
         **catalog,
     }
 
