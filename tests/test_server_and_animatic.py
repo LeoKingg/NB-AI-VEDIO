@@ -202,6 +202,63 @@ class ServerTests(unittest.TestCase):
             hub.server_close()
             t.join(timeout=2)
 
+    def test_script_edit_lock_video_scan_and_range_streaming(self):
+        # Create an unlocked project and test /api/script, /api/lock-script, video scanning, and HTTP Range 206.
+        init_project("yuanque_test", "圆缺测试", platform="cinema-16x9", projects_root=self.projects)
+        proj = self.projects / "yuanque_test"
+        (proj / "reference" / "ref_demo.mp4").write_bytes(b"0123456789abcdef")
+        (proj / "out" / "E01").mkdir(parents=True, exist_ok=True)
+        (proj / "out" / "old").mkdir(parents=True, exist_ok=True)
+        (proj / "out" / "E01.mp4").write_bytes(b"FINAL-VIDEO-BYTES")
+        (proj / "out" / "E01" / "S01.mp4").write_bytes(b"CLIP-S01")
+        (proj / "out" / "old" / "E01.1.mp4").write_bytes(b"IGNORED-OLD")
+        (proj / "out" / "E01.seams.png").write_bytes(b"SEAMS-PNG")
+
+        html = self.request("/").read().decode("utf-8")
+        for token in ("tabScript", "tabVideos", "lockProjectScript", "renderMarkdown", "videosFinalBox"):
+            self.assertIn(token, html)
+
+        # Save script via /api/script and lock via /api/lock-script.
+        saved = json.load(
+            self.request(
+                "/api/script",
+                json.dumps({"project": "yuanque_test", "content": "# 《圆缺》\n\n## 定调\n| 组 | 内容 |\n|---|---|\n| 01 | 红砖老巷 |\n"}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+                "POST",
+            )
+        )
+        self.assertTrue(saved["saved"])
+        self.assertTrue(saved["script_pack"]["has_body"])
+
+        locked = json.load(
+            self.request(
+                "/api/lock-script",
+                json.dumps({"project": "yuanque_test"}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+                "POST",
+            )
+        )
+        self.assertTrue(locked["locked"])
+        self.assertTrue(locked["project"]["script_locked"])
+
+        st = json.load(self.request("/api/state?project=yuanque_test"))
+        self.assertIn("红砖老巷", st["script_pack"]["content"])
+        self.assertEqual(["reference/ref_demo.mp4"], [v["file"] for v in st["reference_videos"]])
+        self.assertEqual(["out/E01.mp4"], [v["file"] for v in st["videos"]["finals"]])
+        self.assertEqual(["out/E01/S01.mp4"], [v["file"] for v in st["videos"]["clips"]])
+        self.assertEqual(["out/E01.seams.png"], [q["file"] for q in st["videos"]["qa_sheets"]])
+
+        # Verify HTTP 206 Partial Content Range streaming for smooth HTML5 <video> seeking.
+        req = urllib.request.Request(
+            f"{self.base}/p/yuanque_test/files/reference/ref_demo.mp4",
+            headers={"Range": "bytes=2-7"},
+        )
+        with urllib.request.urlopen(req, timeout=3) as resp:
+            self.assertEqual(206, resp.status)
+            self.assertEqual("bytes", resp.headers.get("Accept-Ranges"))
+            self.assertEqual("bytes 2-7/16", resp.headers.get("Content-Range"))
+            self.assertEqual(b"234567", resp.read())
+
 
 if __name__ == "__main__":
     unittest.main()

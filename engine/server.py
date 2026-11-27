@@ -18,6 +18,7 @@ from .manifest import (
     init_project,
     list_projects,
     load_manifest,
+    lock_script,
     phase4_status,
     project_dir,
     save_manifest,
@@ -106,9 +107,24 @@ def _catalog_meta(projects_root: Path | None, registry_root: Path | None) -> dic
 
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
 
 
-def _scan_reference_assets(root: Path) -> tuple[list[dict[str, str]], list[dict[str, str]]]:
+def _read_script_pack(root: Path) -> dict[str, Any]:
+    path = root / "01_script_pack.md"
+    if not path.is_file():
+        return {"exists": False, "file": "01_script_pack.md", "content": "", "has_body": False}
+    content = path.read_text(encoding="utf-8")
+    meaningful = [line for line in content.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    return {
+        "exists": True,
+        "file": "01_script_pack.md",
+        "content": content,
+        "has_body": bool(meaningful),
+    }
+
+
+def _scan_reference_assets(root: Path) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, Any]]]:
     moodboard: list[dict[str, str]] = []
     mb_dir = root / "reference" / "moodboard"
     if mb_dir.is_dir():
@@ -122,7 +138,51 @@ def _scan_reference_assets(root: Path) -> tuple[list[dict[str, str]], list[dict[
         for path in sorted(contact_dir.glob("contact_sheet*.jpg")):
             if path.is_file():
                 contact_sheets.append({"name": path.name, "file": path.relative_to(root).as_posix()})
-    return moodboard, contact_sheets
+
+    ref_videos: list[dict[str, Any]] = []
+    ref_dir = root / "reference"
+    if ref_dir.is_dir():
+        for path in sorted(ref_dir.iterdir()):
+            if path.is_file() and not path.name.startswith(".") and path.suffix.lower() in VIDEO_EXTS:
+                ref_videos.append(
+                    {
+                        "name": path.name,
+                        "file": path.relative_to(root).as_posix(),
+                        "size_bytes": path.stat().st_size,
+                    }
+                )
+    return moodboard, contact_sheets, ref_videos
+
+
+def _scan_output_videos(root: Path) -> dict[str, list[dict[str, Any]]]:
+    finals: list[dict[str, Any]] = []
+    clips: list[dict[str, Any]] = []
+    qa_sheets: list[dict[str, str]] = []
+    out_dir = root / "out"
+    if not out_dir.is_dir():
+        return {"finals": finals, "clips": clips, "qa_sheets": qa_sheets}
+    for path in sorted(out_dir.rglob("*")):
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        rel = path.relative_to(out_dir)
+        if "old" in rel.parts:
+            continue
+        rel_root = path.relative_to(root).as_posix()
+        suffix = path.suffix.lower()
+        if suffix in VIDEO_EXTS:
+            entry = {
+                "name": path.stem,
+                "filename": path.name,
+                "file": rel_root,
+                "size_bytes": path.stat().st_size,
+            }
+            if len(rel.parts) == 1:
+                finals.append(entry)
+            else:
+                clips.append(entry)
+        elif suffix in IMAGE_EXTS:
+            qa_sheets.append({"name": path.name, "file": rel_root})
+    return {"finals": finals, "clips": clips, "qa_sheets": qa_sheets}
 
 
 def build_state(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> dict[str, Any]:
@@ -141,7 +201,7 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
         )
         platforms = load_platforms(registry_root or REGISTRY_ROOT)
         catalog = _catalog_meta(projects_root, registry_root)
-        moodboard, contact_sheets = _scan_reference_assets(root)
+        moodboard, contact_sheets, ref_videos = _scan_reference_assets(root)
         return {
             "empty": False,
             "manifest": manifest,
@@ -151,8 +211,11 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "phase4_blockers": blockers,
             "storyboard": storyboard,
             "breathing_warnings": _compute_breathing_warnings(storyboard),
+            "script_pack": _read_script_pack(root),
             "moodboard": moodboard,
             "contact_sheets": contact_sheets,
+            "reference_videos": ref_videos,
+            "videos": _scan_output_videos(root),
             "projects": catalog["projects"],
             "platforms": catalog["platforms"],
             "image_models": catalog["image_models"],
@@ -170,8 +233,11 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "phase4_blockers": [],
         "storyboard": [],
         "breathing_warnings": {},
+        "script_pack": {"exists": False, "file": "01_script_pack.md", "content": "", "has_body": False},
         "moodboard": [],
         "contact_sheets": [],
+        "reference_videos": [],
+        "videos": {"finals": [], "clips": [], "qa_sheets": []},
         **catalog,
     }
 
@@ -247,12 +313,57 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
             if not target.is_file():
                 self._error(HTTPStatus.NOT_FOUND, "File not found")
                 return
-            body = target.read_bytes()
+            size = target.stat().st_size
+            ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
+            range_hdr = self.headers.get("Range")
+            if range_hdr and range_hdr.startswith("bytes=") and size > 0:
+                spec = range_hdr[len("bytes="):].split(",", 1)[0].strip()
+                raw_start, _, raw_end = spec.partition("-")
+                try:
+                    if raw_start == "":
+                        suffix_len = int(raw_end)
+                        start = max(0, size - suffix_len)
+                        end = size - 1
+                    else:
+                        start = int(raw_start)
+                        end = int(raw_end) if raw_end else size - 1
+                except ValueError:
+                    start, end = 0, size - 1
+                if start < 0 or start >= size or end < start:
+                    self.send_response(HTTPStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                    self.send_header("Content-Range", f"bytes */{size}")
+                    self.end_headers()
+                    return
+                end = min(end, size - 1)
+                length = end - start + 1
+                self.send_response(HTTPStatus.PARTIAL_CONTENT)
+                self.send_header("Content-Type", ctype)
+                self.send_header("Accept-Ranges", "bytes")
+                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+                self.send_header("Content-Length", str(length))
+                self.end_headers()
+                with target.open("rb") as fh:
+                    fh.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        chunk = fh.read(min(65536, remaining))
+                        if not chunk:
+                            break
+                        self.wfile.write(chunk)
+                        remaining -= len(chunk)
+                return
+
             self.send_response(200)
-            self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Type", ctype)
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Content-Length", str(size))
             self.end_headers()
-            self.wfile.write(body)
+            with target.open("rb") as fh:
+                while True:
+                    chunk = fh.read(65536)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
 
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
@@ -324,6 +435,40 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                             registry_root=registry_root,
                         )
                     self._json({"slug": slug, "project": data["project"]}, HTTPStatus.CREATED)
+                    return
+
+                if parsed.path == "/api/script":
+                    payload = json.loads(self._body().decode("utf-8"))
+                    target_slug = _resolve_slug(payload.get("project") or query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
+                    content = str(payload.get("content") or "")
+                    if not content.strip():
+                        raise ManifestError("剧本内容不能为空")
+                    with MANIFEST_LOCK:
+                        root = project_dir(target_slug, projects_root)
+                        script_path = root / "01_script_pack.md"
+                        tmp = root / "01_script_pack.md.tmp"
+                        tmp.write_text(content, encoding="utf-8")
+                        tmp.replace(script_path)
+                        info = _read_script_pack(root)
+                    self._json({"saved": True, "script_pack": info})
+                    return
+
+                if parsed.path == "/api/lock-script":
+                    raw = self._body(allow_empty=True)
+                    payload = json.loads(raw.decode("utf-8")) if raw else {}
+                    target_slug = _resolve_slug(payload.get("project") or query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
+                    data = lock_script(target_slug, projects_root)
+                    self._json(
+                        {
+                            "locked": True,
+                            "locked_at": data["project"].get("script_locked_at"),
+                            "project": data["project"],
+                        }
+                    )
                     return
 
                 if parsed.path == "/api/upload":

@@ -204,6 +204,31 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
 .mood-item img {{ width: 100%; height: 96px; object-fit: cover; border-radius: 6px; cursor: zoom-in; border: 1px solid var(--line); }}
 .scribble-wrap {{ display: flex; justify-content: center; align-items: center; background: #05070a; border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow: auto; max-height: 66vh; }}
 #scribbleCanvas {{ max-width: 100%; max-height: 62vh; cursor: crosshair; background: #fff; border-radius: 4px; touch-action: none; }}
+.script-layout {{ display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.9fr); gap: 16px; align-items: start; }}
+.script-layout.single-col {{ grid-template-columns: minmax(0, 1fr); max-width: 980px; }}
+@media (max-width: 960px) {{ .script-layout {{ grid-template-columns: minmax(0, 1fr); }} }}
+.script-sidebar {{ position: sticky; top: 78px; display: flex; flex-direction: column; gap: 14px; }}
+@media (max-width: 960px) {{ .script-sidebar {{ position: static; }} }}
+.md-doc {{ font-size: 14.5px; line-height: 1.75; color: var(--text); }}
+.md-doc h1 {{ font-size: 20px; margin: 0 0 12px; color: #ffe5a3; border-bottom: 1px solid var(--line); padding-bottom: 8px; }}
+.md-doc h2 {{ font-size: 16.5px; margin: 20px 0 10px; color: var(--accent); }}
+.md-doc h3 {{ font-size: 14.5px; margin: 14px 0 8px; color: #b9d4ff; }}
+.md-doc p {{ margin: 0 0 10px; }}
+.md-doc blockquote {{ margin: 8px 0 12px; padding: 9px 12px; border-left: 3px solid var(--accent); background: #10141d; color: #d3dae8; border-radius: 0 7px 7px 0; }}
+.md-doc ul {{ margin: 0 0 12px; padding-left: 20px; }}
+.md-doc li {{ margin: 5px 0; }}
+.md-doc hr {{ border: 0; border-top: 1px solid var(--line); margin: 16px 0; }}
+.md-doc code {{ background: #0d1119; border: 1px solid #263044; padding: 1px 6px; border-radius: 5px; font-size: 12.5px; color: #9dd4ff; }}
+.md-table-wrap {{ overflow-x: auto; margin: 10px 0 14px; border: 1px solid var(--line); border-radius: 8px; }}
+.md-doc table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
+.md-doc th {{ background: #1a2130; color: #ffe5a3; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }}
+.md-doc td {{ padding: 8px 10px; border-bottom: 1px solid #202736; vertical-align: top; }}
+.md-doc tr:nth-child(even) td {{ background: rgba(255, 255, 255, 0.02); }}
+.script-editor {{ min-height: 460px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.65; }}
+.video-theater {{ background: #07090d; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 18px; }}
+.video-theater video {{ width: 100%; max-height: 62vh; background: #000; border-radius: 8px; display: block; }}
+.video-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-bottom: 18px; }}
+.video-card video {{ width: 100%; max-height: 240px; background: #000; border-radius: 7px; display: block; }}
 </style>
 </head>
 <body>
@@ -233,13 +258,20 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
 
 <div id="workspaceShell">
   <nav>
-    <button data-tab="prompts" class="active">1. 出图复制台</button>
-    <button data-tab="review">2. 单镜挑片室</button>
-    <button data-tab="story">3. 故事板联排 &amp; ▶ 预演</button>
-    <button data-tab="ledger">4. 总账与门禁</button>
+    <button data-tab="script" id="tabScript">0. 剧本审阅与锁本</button>
+    <button data-tab="prompts" id="tabPrompts" class="active">1. 出图复制台</button>
+    <button data-tab="review" id="tabReview">2. 单镜挑片室</button>
+    <button data-tab="story" id="tabStory">3. 故事板联排 &amp; ▶ 预演</button>
+    <button data-tab="videos" id="tabVideos">4. 视频成片放映厅</button>
+    <button data-tab="ledger" id="tabLedger">5. 总账与门禁</button>
   </nav>
 
   <main>
+    <section id="script">
+      <div id="scriptToolbar" class="toolbar"></div>
+      <div id="scriptContainer"></div>
+    </section>
+
     <section id="prompts" class="active">
       <div id="moodboardBox"></div>
       <div id="promptFilters" class="toolbar"></div>
@@ -261,6 +293,12 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
       <div id="breathingBox"></div>
       <div id="arcBox" class="card" style="margin-bottom:14px"></div>
       <div id="storyboard" class="storyboard"></div>
+    </section>
+
+    <section id="videos">
+      <div id="videosFinalBox"></div>
+      <div id="videosClipsBox"></div>
+      <div id="videosQaBox"></div>
     </section>
 
     <section id="ledger">
@@ -374,6 +412,8 @@ let cursor = 0;
 let timer = null;
 let paused = false;
 let speed = 1.0;
+let scriptEditMode = false;
+let lastAutoTabSlug = null;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({{ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }}[c]));
 const isOffline = () => EMBEDDED_STATE !== null;
@@ -382,6 +422,118 @@ const fileUrl = p => {{
   const encoded = p.split('/').map(encodeURIComponent).join('/');
   return currentSlug ? `/p/${{encodeURIComponent(currentSlug)}}/files/${{encoded}}` : `/files/${{encoded}}`;
 }};
+
+function formatBytes(n) {{
+  const v = Number(n || 0);
+  if (!v) return '';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(0) + ' KB';
+  return (v / (1024 * 1024)).toFixed(1) + ' MB';
+}}
+
+function activateTab(tabName) {{
+  const btn = document.querySelector(`[data-tab="${{tabName}}"]`);
+  const sec = document.querySelector('#' + tabName);
+  if (!btn || !sec) return;
+  document.querySelectorAll('[data-tab], section').forEach(x => x.classList.remove('active'));
+  btn.classList.add('active');
+  sec.classList.add('active');
+}}
+
+function renderMdInline(raw) {{
+  let s = esc(raw);
+  s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
+  s = s.replace(/\\*\\*([^*]+)\\*\\*/g, '<strong>$1</strong>');
+  s = s.replace(/\\*([^*]+)\\*/g, '<em>$1</em>');
+  return s;
+}}
+
+function isTableSep(line) {{
+  const t = line.trim();
+  if (!t.includes('|') || !t.includes('-')) return false;
+  return /^[|:\\-\\s]+$/.test(t);
+}}
+
+function splitTableRow(line) {{
+  let t = line.trim();
+  if (t.startsWith('|')) t = t.slice(1);
+  if (t.endsWith('|')) t = t.slice(0, -1);
+  return t.split('|').map(c => c.trim());
+}}
+
+function renderMarkdown(md) {{
+  const lines = String(md || '').replace(/\\r\\n/g, '\\n').split('\\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {{
+    const line = lines[i];
+    const trimmed = line.trim();
+    if (!trimmed) {{ i++; continue; }}
+    if (trimmed === '---' || trimmed === '***') {{
+      out.push('<hr>');
+      i++;
+      continue;
+    }}
+    if (trimmed.startsWith('### ')) {{
+      out.push('<h3>' + renderMdInline(trimmed.slice(4)) + '</h3>');
+      i++;
+      continue;
+    }}
+    if (trimmed.startsWith('## ')) {{
+      out.push('<h2>' + renderMdInline(trimmed.slice(3)) + '</h2>');
+      i++;
+      continue;
+    }}
+    if (trimmed.startsWith('# ')) {{
+      out.push('<h1>' + renderMdInline(trimmed.slice(2)) + '</h1>');
+      i++;
+      continue;
+    }}
+    if (trimmed.startsWith('> ')) {{
+      const q = [];
+      while (i < lines.length && lines[i].trim().startsWith('> ')) {{
+        q.push(renderMdInline(lines[i].trim().slice(2)));
+        i++;
+      }}
+      out.push('<blockquote>' + q.join('<br>') + '</blockquote>');
+      continue;
+    }}
+    if (trimmed.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) {{
+      const heads = splitTableRow(lines[i]);
+      i += 2;
+      const bodyRows = [];
+      while (i < lines.length && lines[i].trim().includes('|')) {{
+        bodyRows.push(splitTableRow(lines[i]));
+        i++;
+      }}
+      const ths = heads.map(h => '<th>' + renderMdInline(h) + '</th>').join('');
+      const trs = bodyRows.map(r => '<tr>' + r.map(c => '<td>' + renderMdInline(c) + '</td>').join('') + '</tr>').join('');
+      out.push('<div class="md-table-wrap"><table><thead><tr>' + ths + '</tr></thead><tbody>' + trs + '</tbody></table></div>');
+      continue;
+    }}
+    if (/^[-*]\\s+/.test(trimmed)) {{
+      const items = [];
+      while (i < lines.length && /^[-*]\\s+/.test(lines[i].trim())) {{
+        let itemText = lines[i].trim().replace(/^[-*]\\s+/, '');
+        itemText = itemText.replace(/^\\[ \\]\\s*/, '☐ ').replace(/^\\[[xX]\\]\\s*/, '☑ ');
+        items.push('<li>' + renderMdInline(itemText) + '</li>');
+        i++;
+      }}
+      out.push('<ul>' + items.join('') + '</ul>');
+      continue;
+    }}
+    const para = [];
+    while (i < lines.length) {{
+      const cur = lines[i].trim();
+      if (!cur || cur === '---' || cur.startsWith('#') || cur.startsWith('> ') || /^[-*]\\s+/.test(cur)) break;
+      if (cur.includes('|') && i + 1 < lines.length && isTableSep(lines[i + 1])) break;
+      para.push(renderMdInline(cur));
+      i++;
+    }}
+    if (para.length) out.push('<p>' + para.join('<br>') + '</p>');
+    else i++;
+  }}
+  return out.join('');
+}}
 
 function toast(msg) {{
   const el = document.querySelector('#toast');
@@ -736,19 +888,194 @@ function renderLedger() {{
   `).join('');
 }}
 
+function renderScriptRoom() {{
+  const m = state.manifest;
+  const sp = state.script_pack || {{ exists: false, content: '', has_body: false }};
+  const locked = Boolean(m.project.script_locked);
+  const refVids = state.reference_videos || [];
+  const sheets = state.contact_sheets || [];
+  const mb = state.moodboard || [];
+
+  const tb = [
+    `<span class="pill ${{locked ? 'ok' : 'warn'}}">${{locked ? '✅ 已锁本' + (m.project.script_locked_at ? ' · ' + esc(m.project.script_locked_at.slice(0, 16).replace('T', ' ')) : '') : '⏳ 待导演审阅锁本'}}</span>`,
+    !isOffline() && !locked && sp.has_body ? `<button class="btn-ok" id="lockScriptBtn" onclick="lockProjectScript()">🔒 确认并锁本（进入阶段 0 出图）</button>` : '',
+    !isOffline() ? `<button onclick="toggleScriptEdit()">${{scriptEditMode ? '👀 返回排版阅读' : '✏️ 在线微调剧本'}}</button>` : '',
+    scriptEditMode && !isOffline() ? `<button class="btn-accent" onclick="saveProjectScript()">💾 保存剧本修改</button>` : '',
+    `<button onclick="copyText(state.script_pack?.content || '', '已复制完整剧本原文')">📋 复制剧本原文</button>`,
+  ].filter(Boolean).join('');
+  document.querySelector('#scriptToolbar').innerHTML = tb;
+
+  const hasSidebar = refVids.length > 0 || sheets.length > 0 || mb.length > 0 || !isOffline();
+  const mainCard = scriptEditMode
+    ? `<div class="card">
+        <h3><span>编辑剧本包 · 01_script_pack.md</span><span class="muted">保存后直接生效</span></h3>
+        <textarea id="scriptEditorBox" class="script-editor">${{esc(sp.content || '')}}</textarea>
+        <div style="display:flex;gap:8px;justify-content:flex-end">
+          <button onclick="toggleScriptEdit()">取消</button>
+          <button class="btn-accent" onclick="saveProjectScript()">💾 保存修改</button>
+        </div>
+      </div>`
+    : `<div class="card">
+        ${{sp.has_body
+          ? `<div class="md-doc">${{renderMarkdown(sp.content)}}</div>`
+          : `<div class="muted" style="padding:24px 0;text-align:center">当前尚未起草剧本正文。在对话框聊完故事创意或发一条参考视频，定稿剧本包就会直接排版展示在这里。</div>`}}
+      </div>`;
+
+  const sideCards = [];
+  if (refVids.length) {{
+    sideCards.push(`<div class="card">
+      <h3><span>🎞️ 对标参考原片</span><span class="pill info">${{refVids.length}} 条</span></h3>
+      ${{refVids.map(v => `<div>
+        <video controls playsinline preload="metadata" style="width:100%;max-height:240px;background:#000;border-radius:7px" src="${{fileUrl(v.file)}}"></video>
+        <div class="muted" style="margin-top:4px">${{esc(v.name)}} ${{v.size_bytes ? '· ' + formatBytes(v.size_bytes) : ''}}</div>
+      </div>`).join('')}}
+    </div>`);
+  }}
+  if (sheets.length || mb.length) {{
+    const thumbs = [
+      ...sheets.map(x => `<div class="mood-item" style="min-width:140px"><img src="${{fileUrl(x.file)}}" alt="${{esc(x.name)}}" data-zoom-src="${{esc(fileUrl(x.file))}}" data-zoom-caption="参考拆片接触表 · ${{esc(x.name)}}" onclick="openZoomEl(this)"><div class="muted">${{esc(x.name)}}</div></div>`),
+      ...mb.map(x => `<div class="mood-item" style="min-width:140px"><img src="${{fileUrl(x.file)}}" alt="${{esc(x.name)}}" data-zoom-src="${{esc(fileUrl(x.file))}}" data-zoom-caption="情绪板 · ${{esc(x.name)}}" onclick="openZoomEl(this)"><div class="muted">${{esc(x.name)}}</div></div>`),
+    ].join('');
+    sideCards.push(`<div class="card">
+      <h3><span>🧩 拉片接触表 &amp; 情绪板</span><span class="muted">点击放大对照</span></h3>
+      <div class="mood-strip">${{thumbs}}</div>
+    </div>`);
+  }}
+  sideCards.push(`<div class="card">
+    <h3><span>🎬 导演审阅批注</span><span class="pill">${{locked ? '已定本' : '改稿 / 确认'}}</span></h3>
+    <textarea id="scriptFeedbackNote" placeholder="写下你想调整的场景、角色性别或台词修改意见（例如：把第 4 组天台换成老书店，主角改成女性）…"></textarea>
+    <div style="display:flex;flex-wrap:wrap;gap:8px">
+      <button onclick="copyScriptFeedback()">📋 复制修改意见给 Agent</button>
+      ${{!isOffline() && !locked && sp.has_body ? `<button class="btn-ok" onclick="lockProjectScript()">✅ 满意，立即锁本</button>` : ''}}
+    </div>
+  </div>`);
+
+  document.querySelector('#scriptContainer').innerHTML = `<div class="script-layout ${{hasSidebar ? '' : 'single-col'}}">
+    <div>${{mainCard}}</div>
+    ${{hasSidebar ? `<aside class="script-sidebar">${{sideCards.join('')}}</aside>` : ''}}
+  </div>`;
+}}
+
+function renderVideos() {{
+  const v = state.videos || {{ finals: [], clips: [], qa_sheets: [] }};
+  const finals = v.finals || [];
+  const clips = v.clips || [];
+  const qa = v.qa_sheets || [];
+  const tabBtn = document.querySelector('#tabVideos');
+  if (tabBtn) {{
+    const countLabel = finals.length || clips.length ? ` (${{finals.length}}成片/${{clips.length}}镜)` : '';
+    tabBtn.textContent = `4. 视频成片放映厅${{countLabel}}`;
+  }}
+
+  if (finals.length) {{
+    document.querySelector('#videosFinalBox').innerHTML = finals.map(f => `
+      <div class="video-theater">
+        <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+          <h3 style="margin:0;color:#ffe5a3">🎬 完整成片放映 · ${{esc(f.filename)}}</h3>
+          <div class="pills">
+            <span class="pill ok">完整合成版</span>
+            ${{f.size_bytes ? `<span class="pill">${{formatBytes(f.size_bytes)}}</span>` : ''}}
+            <a href="${{fileUrl(f.file)}}" download="${{esc(f.filename)}}" style="color:var(--accent);font-size:12.5px;text-decoration:none;padding:2px 8px;border:1px solid var(--line);border-radius:99px">⬇ 下载 MP4</a>
+          </div>
+        </div>
+        <video controls playsinline preload="metadata" src="${{fileUrl(f.file)}}"></video>
+      </div>
+    `).join('');
+  }} else {{
+    document.querySelector('#videosFinalBox').innerHTML = clips.length
+      ? '<div class="card" style="margin-bottom:14px"><div class="muted">已生成下方单镜视频，合成整片后完整放映厅会自动出现在这里。</div></div>'
+      : '<div class="card" style="margin-bottom:14px"><h3>🎬 视频成片放映厅</h3><div class="muted">本项目尚未生成阶段 4 动态视频。完成静态关键帧挑片解锁阶段 4 并开机出片后，完整成片、单镜视频与接缝质检图都会自动汇聚在这里在线放映。</div></div>';
+  }}
+
+  document.querySelector('#videosClipsBox').innerHTML = clips.length
+    ? `<h3 style="margin:0 0 10px;color:var(--accent)">🎞️ 独立单镜成片（${{clips.length}} 镜）</h3>
+       <div class="video-grid">${{clips.map(c => `
+         <article class="card video-card">
+           <h3><span>${{esc(c.name)}}</span><span class="pill">${{formatBytes(c.size_bytes)}}</span></h3>
+           <video controls playsinline preload="metadata" src="${{fileUrl(c.file)}}"></video>
+           <div class="muted">${{esc(c.file)}}</div>
+         </article>
+       `).join('')}}</div>`
+    : '';
+
+  document.querySelector('#videosQaBox').innerHTML = qa.length
+    ? `<div class="card">
+         <h3><span>🔍 接缝 / 字幕 / 逐秒抽帧审片拼图（${{qa.length}} 张）</span><span class="muted">点击大图核查</span></h3>
+         <div class="mood-strip">${{qa.map(q => `
+           <div class="mood-item" style="min-width:200px;max-width:260px">
+             <img src="${{fileUrl(q.file)}}" alt="${{esc(q.name)}}" style="height:110px" data-zoom-src="${{esc(fileUrl(q.file))}}" data-zoom-caption="视频审片拼图 · ${{esc(q.name)}}" onclick="openZoomEl(this)">
+             <div class="muted">${{esc(q.name)}}</div>
+           </div>
+         `).join('')}}</div>
+       </div>`
+    : '';
+}}
+
 function render() {{
   renderHeader();
   const isEmpty = Boolean(state?.empty || !state?.manifest);
   document.querySelector('#emptyState').style.display = isEmpty ? 'block' : 'none';
   document.querySelector('#workspaceShell').style.display = isEmpty ? 'none' : 'block';
   if (isEmpty) return;
+  renderScriptRoom();
   renderMoodboard();
   renderPromptDeck();
   renderReviewRoom();
   renderStoryboard();
+  renderVideos();
   renderLedger();
+  if (lastAutoTabSlug !== currentSlug) {{
+    lastAutoTabSlug = currentSlug;
+    scriptEditMode = false;
+    const m = state.manifest;
+    const unitCount = Object.keys(m.units || {{}}).length;
+    const finalCount = (state.videos?.finals || []).length;
+    if (!m.project.script_locked || unitCount === 0) activateTab('script');
+    else if (state.phase4_ready && finalCount > 0) activateTab('videos');
+    else activateTab('prompts');
+  }}
   document.querySelector('#playerSafeInner').style.cssText = safeMarginStyle();
   document.querySelector('#lightboxSafeInner').style.cssText = safeMarginStyle();
+}}
+
+function toggleScriptEdit() {{
+  scriptEditMode = !scriptEditMode;
+  renderScriptRoom();
+}}
+
+async function saveProjectScript() {{
+  if (isOffline()) return toast('离线快照无法保存');
+  const content = document.querySelector('#scriptEditorBox')?.value || '';
+  const r = await fetch('/api/script', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ project: currentSlug, content }}),
+  }});
+  if (!r.ok) return toast('保存失败：' + (await r.text()));
+  scriptEditMode = false;
+  toast('💾 剧本包修改已保存');
+  await load();
+}}
+
+async function lockProjectScript() {{
+  if (isOffline()) return toast('离线快照无法锁本');
+  const r = await fetch('/api/lock-script', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ project: currentSlug }}),
+  }});
+  if (!r.ok) return toast('锁本失败：' + (await r.text()));
+  toast('✅ 已正式锁本！请回到对话告诉我已锁本，马上启动阶段 0 定调');
+  await load();
+}}
+
+function copyScriptFeedback() {{
+  const m = state?.manifest;
+  const note = document.querySelector('#scriptFeedbackNote')?.value?.trim() || '';
+  const msg = note
+    ? `## 剧本修改意见 · 《${{m?.project?.title || ''}}》(${{m?.project?.slug || ''}})\\n${{note}}`
+    : `《${{m?.project?.title || ''}}》剧本已审阅确认，可以锁本并进入阶段 0 定调。`;
+  copyText(msg, '已复制剧本审阅意见，可直接发给 Agent');
 }}
 
 function setPromptFilter(v) {{ promptFilter = v; renderPromptDeck(); }}
@@ -887,11 +1214,7 @@ document.querySelector('#newProjectForm').onsubmit = async e => {{
   await load(created.slug);
 }};
 
-document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {{
-  document.querySelectorAll('[data-tab], section').forEach(x => x.classList.remove('active'));
-  b.classList.add('active');
-  document.querySelector('#' + b.dataset.tab).classList.add('active');
-}});
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => activateTab(b.dataset.tab));
 document.querySelector('#safeToggle').onclick = () => document.body.classList.toggle('show-safe');
 document.querySelector('#playerSafeBtn').onclick = () => document.body.classList.toggle('show-safe');
 document.querySelector('#copyAgentSummary').onclick = () => copyText(buildAgentSummary(), '已复制挑片/返工摘要，可直接粘贴给 Agent');
