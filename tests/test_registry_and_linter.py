@@ -191,6 +191,81 @@ prompt_cn: |
         self.assertNotIn("ENG-REF-NOT-ON-DISK", after_rules)
         self.assertNotIn("ADV-PRESTAGE-END", after_rules)
 
+    def test_cli_alias_refs_and_space_asset_consistency_advisories(self):
+        # Real seedream-5.5 card supports {{alias}} when refs exist, and flags space-plate bokeh, meta-flip, negative-recall.
+        data = {
+            "schema_version": "1.0",
+            "project": {"script_locked": True, "default_image_model": "seedream-5.5"},
+            "entities": {"actors": {}, "spaces": {"SPC-BISTRO": {"master_asset": "ENT-MASTER"}}, "props": {}},
+            "units": {
+                "ENT-MASTER": {
+                    "id": "ENT-MASTER",
+                    "layer": "entity",
+                    "entity_group": "spaces",
+                    "entity_id": "SPC-BISTRO",
+                    "kind": "image",
+                    "model": "seedream-5.5",
+                    "aspect_ratio": "16:9",
+                    "resolution": "2K",
+                    "prompt": "写实室内空间空景，前景虚化木桌，左窗内绝不出现长吧台，左右翻转透视。",
+                    "refs": [],
+                    "versions": [],
+                },
+                "ENT-SLICE": {
+                    "id": "ENT-SLICE",
+                    "layer": "entity",
+                    "entity_group": "spaces",
+                    "entity_id": "SPC-BISTRO",
+                    "kind": "image",
+                    "model": "seedream-5.5",
+                    "aspect_ratio": "16:9",
+                    "resolution": "2K",
+                    "prompt": "以 {{主母板}} 为母版延展同一空间三排四列细木格窗与折角木门，全画面清晰可读。",
+                    "refs": ["ENT-MASTER"],
+                    "versions": [],
+                },
+                "SHOT-1": {
+                    "id": "SHOT-1",
+                    "layer": "shot",
+                    "kind": "image",
+                    "model": "seedream-5.5",
+                    "aspect_ratio": "16:9",
+                    "resolution": "2K",
+                    "prompt": "{{主母板}} 提供靠窗空间，{{林夏}} 居中偏左，50mm 浅景深前景虚化松枝三明治构图。",
+                    "refs": ["ENT-MASTER", "ENT-SLICE"],
+                    "versions": [],
+                },
+                "BAD-DRAFT": {
+                    "id": "BAD-DRAFT",
+                    "layer": "shot",
+                    "kind": "image",
+                    "model": "seedream-5.5",
+                    "aspect_ratio": "16:9",
+                    "resolution": "2K",
+                    "prompt": "未绑定参考图的 {{待填主体}} 占位符草稿。",
+                    "refs": [],
+                    "versions": [],
+                },
+            },
+        }
+        findings = lint_manifest(data, mode="plan")
+        by_unit: dict[str, set[str]] = {}
+        for f in findings:
+            by_unit.setdefault(str(f.unit_id), set()).add(f.rule_id)
+
+        self.assertIn("ADV-SCENE-ASSET-BOKEH", by_unit["ENT-MASTER"])
+        self.assertIn("ADV-META-FLIP", by_unit["ENT-MASTER"])
+        self.assertIn("ADV-NEGATIVE-RECALL", by_unit["ENT-MASTER"])
+        # Valid {{alias}} on seedream-5.5 with refs must NOT trigger ENG-TODO or ADV-REF-ROLE.
+        self.assertNotIn("ENG-TODO", by_unit.get("ENT-SLICE", set()))
+        self.assertNotIn("ADV-SCENE-ASSET-BOKEH", by_unit.get("ENT-SLICE", set()))
+        self.assertNotIn("ENG-TODO", by_unit.get("SHOT-1", set()))
+        self.assertNotIn("ADV-REF-ROLE", by_unit.get("SHOT-1", set()))
+        # Shot layer using bokeh/shallow DOF must NOT trigger ADV-SCENE-ASSET-BOKEH.
+        self.assertNotIn("ADV-SCENE-ASSET-BOKEH", by_unit.get("SHOT-1", set()))
+        # Draft {{待填...}} without refs MUST still be P0 ENG-TODO.
+        self.assertIn("ENG-TODO", by_unit["BAD-DRAFT"])
+
 
 if __name__ == "__main__":
     unittest.main()

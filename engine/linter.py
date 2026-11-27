@@ -9,7 +9,16 @@ from .manifest import known_asset_ids
 from .registry import REGISTRY_ROOT, load_models
 
 
-PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b|\[待填[^\]]*\]|\{\{[^}]+\}\}", re.IGNORECASE)
+PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b|\[待填[^\]]*\]|<<[^>]+>>", re.IGNORECASE)
+BRACE_TOKEN_RE = re.compile(r"\{\{([^}]+)\}\}")
+DRAFT_BRACE_INNER_RE = re.compile(
+    r"^\s*(?:TODO|TBD|FIXME|PLACEHOLDER|待填.*|填写.*|此处.*|xxx)\s*$",
+    re.IGNORECASE,
+)
+SCENE_ASSET_BOKEH_RE = re.compile(
+    r"虚化|散景|浅景深|焦外|大光圈|\bbokeh\b|\bshallow\s+depth\s+of\s+field\b",
+    re.IGNORECASE,
+)
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 TECH_TOKEN_RE = re.compile(
     r"\b(?:\d+(?:mm|fps|k|p|s)|"
@@ -19,7 +28,7 @@ TECH_TOKEN_RE = re.compile(
 )
 LATIN_WORD_RE = re.compile(r"[A-Za-z]{2,}")
 REF_ROLE_HINT_RE = re.compile(
-    r"(?:图\s*[1-9]|参考图|参考|角色|人物|背景|场景|空景|道具|风格|底图|涂鸦|Image\s*[1-9]|reference|@)",
+    r"(?:\{\{[^}]+\}\}|图\s*[1-9]|参考图|参考|角色|人物|背景|场景|空景|道具|风格|底图|涂鸦|Image\s*[1-9]|reference|@)",
     re.IGNORECASE,
 )
 
@@ -48,6 +57,20 @@ def _is_english_prompt(prompt: str, card: dict[str, Any]) -> bool:
     if cjk_count == 0:
         return len(words) >= 2
     return len(words) >= 4 and latin_chars > cjk_count * 2
+
+
+def _has_unfinished_placeholder(prompt: str, refs: list[Any], card: dict[str, Any]) -> bool:
+    if PLACEHOLDER_RE.search(prompt):
+        return True
+    brace_tokens = BRACE_TOKEN_RE.findall(prompt)
+    if not brace_tokens:
+        return False
+    if any(DRAFT_BRACE_INNER_RE.fullmatch(tok) for tok in brace_tokens):
+        return True
+    supports_alias = bool((card.get("capabilities") or {}).get("supports_alias_refs"))
+    if supports_alias and refs:
+        return False
+    return True
 
 
 def _hook_camera_prestaging_advisory(
@@ -79,8 +102,31 @@ def _hook_camera_prestaging_advisory(
     return []
 
 
+def _hook_space_asset_clarity_advisory(
+    unit_id: str,
+    unit: dict[str, Any],
+    data: dict[str, Any],
+    card: dict[str, Any],
+) -> list[Finding]:
+    del data, card
+    if unit.get("layer") != "entity" or unit.get("entity_group") != "spaces":
+        return []
+    prompt = str(unit.get("prompt") or "")
+    if SCENE_ASSET_BOKEH_RE.search(prompt):
+        return [
+            Finding(
+                "P1",
+                "ADV-SCENE-ASSET-BOKEH",
+                "空间资产底图建议保持全画面清晰可读，避免景深虚化糊掉门窗与家具几何锚点（虚化留到正片分镜首帧再写）",
+                unit_id,
+            )
+        ]
+    return []
+
+
 HOOK_REGISTRY: dict[str, Callable[[str, dict[str, Any], dict[str, Any], dict[str, Any]], list[Finding]]] = {
     "camera_prestaging_advisory": _hook_camera_prestaging_advisory,
+    "space_asset_clarity_advisory": _hook_space_asset_clarity_advisory,
 }
 
 
@@ -125,7 +171,8 @@ def lint_manifest(
             )
         if not prompt.strip():
             findings.append(Finding("P0", "ENG-EMPTY-PROMPT", "Prompt is empty", unit_id))
-        if PLACEHOLDER_RE.search(prompt):
+        refs = unit.get("refs", []) or []
+        if _has_unfinished_placeholder(prompt, refs, card):
             findings.append(Finding("P0", "ENG-TODO", "Prompt contains an unfinished placeholder", unit_id))
 
         caps = card.get("capabilities") or {}

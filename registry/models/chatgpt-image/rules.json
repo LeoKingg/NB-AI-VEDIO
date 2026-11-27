@@ -30,7 +30,17 @@
       "rule_id": "ADV-BUZZWORD",
       "pattern": "\\b(?:8K|16K|masterpiece|best\\s+quality|ultra\\s+detailed)\\b",
       "message": "建议用具体镜头焦段、光源与材质替代空泛画质词"
+    },
+    {
+      "rule_id": "ADV-META-FLIP",
+      "pattern": "左右互换|左右翻转|镜像翻转|\\b(?:mirror\\s+flip|swap\\s+left\\s+and\\s+right)\\b",
+      "message": "避免写“左右互换/翻转”元指令，请直接写出新机位看到的墙体、门窗与物理光源位置"
+    },
+    {
+      "rule_id": "ADV-NEGATIVE-RECALL",
+      "pattern": "绝不出现|不要出现|不要画|千万别画|禁止出现",
+      "message": "否定句易触发实体反向召回，建议改为肯定句描述该区域真实可见的墙面或常态"
     }
   ],
-  "hooks": ["camera_prestaging_advisory"]
+  "hooks": ["camera_prestaging_advisory", "space_asset_clarity_advisory"]
 }

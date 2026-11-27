@@ -30,7 +30,12 @@
       "rule_id": "ADV-BUZZWORD",
       "pattern": "\\b(?:8K|16K|masterpiece|best\\s+quality|ultra\\s+detailed)\\b",
       "message": "Replace generic quality buzzwords with lens, lighting direction, and material texture"
+    },
+    {
+      "rule_id": "ADV-META-FLIP",
+      "pattern": "\\b(?:mirror\\s+flip|flip\\s+left\\s+and\\s+right|swap\\s+left\\s+and\\s+right)\\b|左右互换|左右翻转|镜像翻转",
+      "message": "Avoid meta flip instructions; describe the exact architecture and walls visible from the new camera position"
     }
   ],
-  "hooks": ["camera_prestaging_advisory"]
+  "hooks": ["camera_prestaging_advisory", "space_asset_clarity_advisory"]
 }
