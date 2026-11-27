@@ -1,10 +1,14 @@
 from __future__ import annotations
 
 import json
+import re
+import shutil
+import subprocess
 import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -19,45 +23,114 @@ class ServerTests(unittest.TestCase):
         init_project("demo", "Demo", projects_root=self.projects)
         (self.projects / "demo" / "01_script_pack.md").write_text("# Demo\nScene\n", encoding="utf-8")
         lock_script("demo", self.projects)
-        sync_units("demo", [
-            {"id": "HERO-LOOKDEV", "layer": "hero", "kind": "image", "model": "seedream-5.5", "prompt": "定调"},
-            {"id": "S1", "layer": "shot", "kind": "image", "act": "01", "shot_order": 1, "model": "seedream-5.5", "prompt": "镜头", "est_duration_sec": 0.1},
-        ], {"01": ["起势", "余韵"]}, self.projects)
+        sync_units(
+            "demo",
+            [
+                {"id": "HERO-LOOKDEV", "layer": "hero", "kind": "image", "model": "seedream-5.5", "prompt": "雨夜车厢质感定调"},
+                {"id": "S1-END", "layer": "shot", "kind": "image", "act": "01", "shot_id": "S1", "shot_order": 1, "keyframe_slot": "end", "shot_function": "dialogue", "model": "seedream-5.5", "prompt": "尾帧", "est_duration_sec": 2.0},
+                {"id": "S1-START", "layer": "shot", "kind": "image", "act": "01", "shot_id": "S1", "shot_order": 1, "keyframe_slot": "start", "shot_function": "dialogue", "model": "seedream-5.5", "prompt": "首帧", "est_duration_sec": 3.0},
+                {"id": "S1-MID", "layer": "shot", "kind": "image", "act": "01", "shot_id": "S1", "shot_order": 1, "keyframe_slot": "mid", "shot_function": "dialogue", "model": "seedream-5.5", "prompt": "中帧", "est_duration_sec": 1.0},
+                {"id": "S2-START", "layer": "shot", "kind": "image", "act": "01", "shot_id": "S2", "shot_order": 2, "keyframe_slot": "start", "shot_function": "dialogue", "model": "seedream-5.5", "prompt": "对白镜2", "est_duration_sec": 3.0},
+                {"id": "S3-START", "layer": "shot", "kind": "image", "act": "01", "shot_id": "S3", "shot_order": 3, "keyframe_slot": "start", "shot_function": "dialogue", "model": "seedream-5.5", "prompt": "对白镜3", "est_duration_sec": 3.0},
+            ],
+            {"01": ["起势：冷青压暗", "余韵：拉远留白"]},
+            self.projects,
+        )
         self.server = make_server("demo", port=0, projects_root=self.projects)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
 
     def tearDown(self):
-        self.server.shutdown(); self.server.server_close(); self.thread.join(timeout=2)
+        self.server.shutdown()
+        self.server.server_close()
+        self.thread.join(timeout=2)
         self.temp.cleanup()
 
     def request(self, path, data=None, headers=None, method=None):
-        return urllib.request.urlopen(urllib.request.Request(self.base + path, data=data, headers=headers or {}, method=method), timeout=3)
+        return urllib.request.urlopen(
+            urllib.request.Request(self.base + path, data=data, headers=headers or {}, method=method),
+            timeout=3,
+        )
 
-    def test_state_upload_markup_review_and_path_security(self):
+    def test_state_upload_chinese_filename_markup_review_lint_and_path_security(self):
         state = json.load(self.request("/api/state"))
         self.assertEqual("demo", state["manifest"]["project"]["slug"])
-        upload = json.load(self.request("/api/upload?unit_id=S1", b"image", {"X-Filename": "shot.png"}, "POST"))
-        self.assertEqual("v1", upload["record"]["version"])
-        markup = json.load(self.request("/api/upload-markup?unit_id=S1", b"markup", {"X-Filename": "mark.png"}, "POST"))
+        # Verify start -> mid -> end slot order (NOT alphabetical end -> mid -> start!).
+        s1_slots = [u["keyframe_slot"] for u in state["storyboard"] if u.get("shot_id") == "S1"]
+        self.assertEqual(["start", "mid", "end"], s1_slots)
+        # Verify 3 consecutive dialogue shots trigger breathing warning.
+        self.assertIn("01", state["breathing_warnings"])
+
+        # Upload Chinese filename safely via URL query param.
+        cn_name = urllib.parse.quote("即梦_林晚_特写.png")
+        upload1 = json.load(self.request(f"/api/upload?unit_id=S1-START&filename={cn_name}", b"image-v1", {}, "POST"))
+        self.assertEqual("v1", upload1["record"]["version"])
+        self.assertEqual("即梦_林晚_特写.png", upload1["record"]["original_filename"])
+
+        markup = json.load(self.request(f"/api/upload-markup?unit_id=S1-START&filename={urllib.parse.quote('涂鸦定框.png')}", b"markup", {}, "POST"))
         self.assertIn("assets/markups", markup["file"])
-        payload = json.dumps({"unit_id": "S1", "status": "approved", "version": "v1"}).encode()
-        reviewed = json.load(self.request("/api/review", payload, {"Content-Type": "application/json"}, "POST"))
-        self.assertEqual("approved", reviewed["unit"]["review_status"])
+
+        upload2 = json.load(
+            self.request(
+                f"/api/upload?unit_id=S1-START&filename=shot2.png&parent_version=v1&markup_file={urllib.parse.quote(markup['file'])}",
+                b"image-v2",
+                {},
+                "POST",
+            )
+        )
+        self.assertEqual("v2", upload2["record"]["version"])
+        self.assertEqual(markup["file"], upload2["record"]["markup_file"])
+
+        # Pick older version v1 explicitly, then revise with note, then fallback bridge.
+        reviewed_v1 = json.load(
+            self.request("/api/review", json.dumps({"unit_id": "S1-START", "status": "approved", "version": "v1"}).encode(), {"Content-Type": "application/json"}, "POST")
+        )
+        self.assertEqual("v1", reviewed_v1["unit"]["approved_version"])
+
+        revised = json.load(
+            self.request("/api/review", json.dumps({"unit_id": "S1-START", "status": "revise", "note": "眼神向左微移"}).encode(), {"Content-Type": "application/json"}, "POST")
+        )
+        self.assertEqual("眼神向左微移", revised["unit"]["review_note"])
+
+        fb = json.load(
+            self.request("/api/review", json.dumps({"unit_id": "S1-START", "status": "fallback", "fallback_route": "bridge-to-seedream", "note": "先用GPT定站位再回流"}).encode(), {"Content-Type": "application/json"}, "POST")
+        )
+        self.assertEqual("bridge-to-seedream", fb["unit"]["fallback_route"])
+
+        # Trigger live lint endpoint and verify persisted into state.
+        lint_res = json.load(self.request("/api/lint", json.dumps({"mode": "plan"}).encode(), {"Content-Type": "application/json"}, "POST"))
+        self.assertEqual("PASS", lint_res["status"])
+        refreshed = json.load(self.request("/api/state"))
+        self.assertEqual("PASS", refreshed["manifest"]["last_lint"]["status"])
+
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.request("/files/%2e%2e/%2e%2e/etc/passwd")
         self.assertEqual(403, caught.exception.code)
 
     def test_ui_and_offline_export_have_animatic_and_safe_zone(self):
-        html = self.request("/").read().decode()
-        self.assertIn("Animatic", html); self.assertIn("safeToggle", html)
+        html = self.request("/").read().decode("utf-8")
+        for token in ("Animatic", "safeToggle", "dropzone", "speedSelect", "bridge-to-seedream", "copyAgentSummary"):
+            self.assertIn(token, html)
         target = export_html("demo", self.projects)
         offline = target.read_text(encoding="utf-8")
         self.assertIn("EMBEDDED_STATE={", offline)
         self.assertIn("0积分预演", offline)
+        self.assertIn('"right": 16', offline)
+        self.assertIn('"bottom": 28', offline)
+
+    @unittest.skipUnless(shutil.which("node"), "node is optional")
+    def test_rendered_javascript_syntax_is_valid(self):
+        live_html = self.request("/").read().decode("utf-8")
+        offline_html = export_html("demo", self.projects).read_text(encoding="utf-8")
+        for label, html in (("live", live_html), ("offline", offline_html)):
+            match = re.search(r"<script>(.*)</script>", html, re.DOTALL)
+            self.assertIsNotNone(match, f"Missing script block in {label}")
+            js_file = Path(self.temp.name) / f"{label}.js"
+            js_file.write_text(match.group(1), encoding="utf-8")
+            proc = subprocess.run([shutil.which("node"), "--check", str(js_file)], text=True, capture_output=True, check=False)
+            self.assertEqual(0, proc.returncode, f"JS syntax error in {label}: {proc.stderr}")
 
 
 if __name__ == "__main__":
     unittest.main()
-

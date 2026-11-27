@@ -6,15 +6,28 @@ import unittest
 from pathlib import Path
 
 from engine.linter import lint_manifest, summary
-from engine.parser import parse_storyboard_text
+from engine.parser import parse_document_text, parse_storyboard_text
 from engine.registry import load_models
 
 
 def model_card(model_id="mock-model-z", max_refs=1):
     return {
-        "id": model_id, "last_verified": "2026-11-27", "stale_after_days": 45,
-        "capabilities": {"max_refs": max_refs, "require_cn_translation_when_en": True},
-        "hard_forbidden_patterns": [], "soft_warning_patterns": [{"rule_id": "SOFT", "pattern": "8K", "message": "soft"}],
+        "id": model_id,
+        "category": "image",
+        "status": "active",
+        "last_verified": "2026-11-27",
+        "stale_after_days": 45,
+        "capabilities": {
+            "languages": ["zh", "en"],
+            "max_refs": max_refs,
+            "resolutions": ["1K", "2K"],
+            "aspect_ratios": ["9:16", "16:9"],
+            "require_cn_translation_when_en": True,
+        },
+        "advisory": {"soft_min_chars": 10, "soft_max_chars": 400, "check_ref_role_assignment": True},
+        "hard_forbidden_patterns": [],
+        "soft_warning_patterns": [{"rule_id": "SOFT", "pattern": "8K", "message": "soft"}],
+        "hooks": ["camera_prestaging_advisory"],
     }
 
 
@@ -30,63 +43,154 @@ class RegistryAndLinterTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def manifest(self, prompt="English prompt", prompt_cn=""):
+    def manifest(self, prompt="A full English narrative prompt for testing", prompt_cn=""):
         return {
-            "schema_version": "1.0", "project": {"script_locked": True, "default_image_model": "mock-model-z"},
+            "schema_version": "1.0",
+            "project": {"script_locked": True, "default_image_model": "mock-model-z"},
             "entities": {"actors": {}, "spaces": {}, "props": {}},
-            "units": {"U1": {"id": "U1", "model": "mock-model-z", "prompt": prompt, "prompt_cn": prompt_cn, "refs": []}},
+            "units": {
+                "U1": {
+                    "id": "U1",
+                    "layer": "shot",
+                    "kind": "image",
+                    "model": "mock-model-z",
+                    "aspect_ratio": "9:16",
+                    "resolution": "2K",
+                    "prompt": prompt,
+                    "prompt_cn": prompt_cn,
+                    "refs": [],
+                }
+            },
         }
 
     def test_dynamic_model_discovery_needs_no_engine_change(self):
         self.assertIn("mock-model-z", load_models(self.registry))
-        self.assertEqual("PASS", summary(lint_manifest(self.manifest("中文提示"), self.registry))["status"])
+        self.assertEqual("PASS", summary(lint_manifest(self.manifest("中文真实电影中近景，暖黄台灯侧光。"), self.registry))["status"])
+
+    def test_chinese_prompt_with_acronyms_does_not_false_trigger_bilingual(self):
+        prompt = "35mm 眼平中景，夜雨街道停着一辆黑色 SUV，车厢内弱 LED 顶光与 iPhone 屏幕冷蓝反光照亮半张侧脸，POV 纵深自然胶片颗粒。"
+        result = summary(lint_manifest(self.manifest(prompt, prompt_cn=""), self.registry))
+        rules = {item["rule_id"] for item in result["findings"]}
+        self.assertEqual("PASS", result["status"])
+        self.assertNotIn("ENG-BILINGUAL", rules)
 
     def test_p0_gates_and_p1_advisory(self):
-        data = self.manifest("English TODO 8K")
+        data = self.manifest("English narrative film still TODO 8K")
         data["project"]["script_locked"] = False
         data["units"]["U1"]["refs"] = ["MISSING", "SECOND"]
+        data["units"]["U1"]["aspect_ratio"] = "16:10"
+        data["units"]["U1"]["resolution"] = "4K"
         result = summary(lint_manifest(data, self.registry))
         rules = {item["rule_id"] for item in result["findings"]}
-        self.assertTrue({"ENG-SCRIPT-LOCK", "ENG-TODO", "ENG-MAX-REFS", "ENG-MISSING-REF", "ENG-BILINGUAL", "SOFT"}.issubset(rules))
+        self.assertTrue(
+            {
+                "ENG-SCRIPT-LOCK",
+                "ENG-TODO",
+                "ENG-MAX-REFS",
+                "ENG-MISSING-REF",
+                "ENG-BILINGUAL",
+                "ENG-ASPECT-RATIO",
+                "ENG-RESOLUTION",
+                "SOFT",
+            }.issubset(rules)
+        )
         self.assertEqual("FAIL", result["status"])
-        passed = summary(lint_manifest(self.manifest("English prompt", "英文提示词"), self.registry))
+        passed = summary(lint_manifest(self.manifest("A moody 50mm rainy night film still.", "雨夜 50mm 电影静帧"), self.registry))
         self.assertEqual("PASS", passed["status"])
 
-    def test_storyboard_markup_parser(self):
-        units, arcs = parse_storyboard_text("""
+    def test_stub_m3_video_model_blocked_for_m1_image(self):
+        data = self.manifest("测试镜头")
+        data["units"]["U1"]["model"] = "seedance-2.5"
+        result = summary(lint_manifest(data))
+        rules = {item["rule_id"] for item in result["findings"]}
+        self.assertEqual("FAIL", result["status"])
+        self.assertIn("ENG-MODEL-STAGE", rules)
+
+    def test_storyboard_markup_parser_preserves_english_colon_lines_and_entities(self):
+        text = """
+<!-- ENTITY_START: PRP-PHONE -->
+group: props
+name: 裂屏手机
+states: {S0: 亮屏未接来电, S1: 黑屏反扣}
+<!-- ENTITY_END -->
+
 <!-- VISUAL_ARC_START: 01 -->
 - 起势
 - 余韵
 <!-- VISUAL_ARC_END -->
+
 <!-- PROMPT_START: ACT01-S01-START -->
 layer: shot
+act: 01
+shot_id: ACT01-S01
 shot_order: 1
 refs: [ENT-A, ENT-B]
 est_duration_sec: 4.0
+state_tags: {PRP-PHONE: S0}
+planned_camera_move: rack-focus
 prompt: |
-夜雨中的静态中景
+Subject: A tired woman in a dark charcoal wool coat sitting in the left third.
+Lighting: Cool blue phone screen glow from below, warm wet sodium streetlights outside.
+Camera: 50mm shallow depth of field.
 prompt_cn: |
-中文对照
+主体：穿炭灰羊毛大衣的疲惫女性坐在画面左三分之一。
+光线：下方手机屏幕冷蓝反光，窗外雨夜暖黄路灯。
+镜头：50mm 浅景深。
 <!-- PROMPT_END -->
-""")
+"""
+        units, arcs, entities = parse_document_text(text)
         self.assertEqual(["起势", "余韵"], arcs["01"])
+        self.assertEqual("01", units[0]["act"])
         self.assertEqual(["ENT-A", "ENT-B"], units[0]["refs"])
         self.assertEqual(4.0, units[0]["est_duration_sec"])
+        self.assertEqual({"PRP-PHONE": "S0"}, units[0]["state_tags"])
+        self.assertIn("Subject: A tired woman", units[0]["prompt"])
+        self.assertIn("Lighting: Cool blue", units[0]["prompt"])
+        self.assertIn("Camera: 50mm", units[0]["prompt"])
+        self.assertNotIn("Subject", units[0])
+        self.assertEqual("亮屏未接来电", entities[0]["states"]["S0"])
+        # Backwards-compatible 2-tuple helper remains intact.
+        compat_units, compat_arcs = parse_storyboard_text(text)
+        self.assertEqual(1, len(compat_units))
+        self.assertEqual(["起势", "余韵"], compat_arcs["01"])
 
-    def test_referenced_unit_must_have_approved_file(self):
-        root = Path(self.temp.name) / "project"; root.mkdir()
-        data = self.manifest("中文提示")
-        data["units"]["REF"] = {"id": "REF", "model": "mock-model-z", "prompt": "参考", "refs": [], "versions": []}
-        data["units"]["U1"]["refs"] = ["REF"]
-        rules = {item.rule_id for item in lint_manifest(data, self.registry, root)}
-        self.assertIn("ENG-REF-NOT-APPROVED", rules)
-        asset = root / "assets" / "ref.png"; asset.parent.mkdir(); asset.write_bytes(b"image")
+    def test_referenced_unit_ready_vs_plan_mode_and_prestaging_hook(self):
+        root = Path(self.temp.name) / "project"
+        root.mkdir()
+        data = self.manifest("图1提供角色，图2提供雨夜空间，50mm 浅景深中近景。")
+        data["units"]["REF"] = {"id": "REF", "layer": "entity", "model": "mock-model-z", "prompt": "参考角色锚图", "refs": [], "versions": []}
+        data["units"]["U1"].update({"refs": ["REF"], "shot_id": "ACT01-S01", "keyframe_slot": "start", "planned_camera_move": "rack-focus"})
+
+        # In planning mode, unapproved upstream reference is P1 (non-blocking), and rack-focus hook emits P1 advisory.
+        plan_res = summary(lint_manifest(data, self.registry, root, mode="plan"))
+        plan_rules = {item["rule_id"] for item in plan_res["findings"]}
+        self.assertEqual("PASS", plan_res["status"])
+        self.assertIn("ADV-REF-PENDING", plan_rules)
+        self.assertIn("ADV-PRESTAGE-END", plan_rules)
+
+        # In ready mode, unapproved upstream reference is P0 blocking.
+        ready_rules = {item.rule_id for item in lint_manifest(data, self.registry, root, mode="ready")}
+        self.assertIn("ENG-REF-NOT-APPROVED", ready_rules)
+
+        # Approving REF on disk and adding sibling end slot clears both.
+        asset = root / "assets" / "ref.png"
+        asset.parent.mkdir()
+        asset.write_bytes(b"image")
         data["units"]["REF"].update({"approved_version": "v1", "versions": [{"version": "v1", "file": "assets/ref.png"}]})
-        rules = {item.rule_id for item in lint_manifest(data, self.registry, root)}
-        self.assertNotIn("ENG-REF-NOT-APPROVED", rules)
-        self.assertNotIn("ENG-REF-NOT-ON-DISK", rules)
+        data["units"]["U1-END"] = {
+            "id": "U1-END",
+            "layer": "shot",
+            "shot_id": "ACT01-S01",
+            "keyframe_slot": "end",
+            "model": "mock-model-z",
+            "prompt": "焦点移至后景虚化人物清晰呈现。",
+            "refs": ["REF"],
+        }
+        after_rules = {item.rule_id for item in lint_manifest(data, self.registry, root, mode="ready")}
+        self.assertNotIn("ENG-REF-NOT-APPROVED", after_rules)
+        self.assertNotIn("ENG-REF-NOT-ON-DISK", after_rules)
+        self.assertNotIn("ADV-PRESTAGE-END", after_rules)
 
 
 if __name__ == "__main__":
     unittest.main()
-

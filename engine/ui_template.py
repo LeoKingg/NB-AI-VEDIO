@@ -1,56 +1,769 @@
 from __future__ import annotations
 
-import html
 import json
 from typing import Any
 
 
 def render_workbench(embedded_state: dict[str, Any] | None = None) -> str:
-    state_json = json.dumps(embedded_state, ensure_ascii=False).replace("</", "<\\/") if embedded_state is not None else "null"
+    state_json = (
+        json.dumps(embedded_state, ensure_ascii=False).replace("</", "<\\/")
+        if embedded_state is not None
+        else "null"
+    )
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NB-AI-VEDIO 暗房</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NB-AI-VEDIO 电影暗房工作台</title>
 <style>
-:root{{--bg:#0d0f12;--panel:#171a20;--line:#303642;--text:#eef1f5;--muted:#9ba5b4;--accent:#e5b85c;--ok:#5ed09a;--bad:#ee6b6e}}
-*{{box-sizing:border-box}} body{{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}}
-header{{position:sticky;top:0;z-index:4;background:#0d0f12e8;backdrop-filter:blur(8px);padding:18px 24px;border-bottom:1px solid var(--line)}}
-h1{{font-size:18px;margin:0}} .muted{{color:var(--muted)}} nav{{display:flex;gap:8px;margin:16px 24px}}
-button{{background:#252a33;color:var(--text);border:1px solid var(--line);border-radius:7px;padding:8px 12px;cursor:pointer}} button:hover,button.active{{border-color:var(--accent)}}
-main{{padding:0 24px 48px}} section{{display:none}} section.active{{display:block}} .grid{{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}}
-.card{{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:14px;overflow:hidden}} .pill{{display:inline-block;border:1px solid var(--line);border-radius:99px;padding:2px 7px;margin:0 3px 5px 0;color:var(--muted)}}
-pre{{white-space:pre-wrap;word-break:break-word;background:#101217;padding:10px;border-radius:6px;max-height:230px;overflow:auto}} img{{max-width:100%;border-radius:6px;background:#090a0c}}
-.versions{{display:flex;gap:8px;overflow:auto}} .version{{min-width:230px;position:relative}} .safe{{position:absolute;inset:8% 7% 15%;border:1px dashed #ffd45b;pointer-events:none;display:none}} body.show-safe .safe{{display:block}}
-.storyboard{{display:flex;gap:12px;overflow:auto;padding-bottom:14px}} .shot{{min-width:230px}} .ok{{color:var(--ok)}} .bad{{color:var(--bad)}}
-dialog{{width:min(1000px,92vw);height:min(760px,88vh);background:#090b0e;color:var(--text);border:1px solid var(--line);border-radius:12px}} #playerImage{{width:100%;height:70%;object-fit:contain}}
-textarea{{width:100%;min-height:70px;background:#101217;color:var(--text);border:1px solid var(--line)}}
+:root {{
+  --bg: #0b0d11;
+  --panel: #141820;
+  --panel-2: #1a1f2a;
+  --line: #2a3140;
+  --text: #eef1f6;
+  --muted: #97a2b5;
+  --accent: #e5b85c;
+  --ok: #58cf97;
+  --warn: #f0a84b;
+  --bad: #f06d70;
+  --info: #69a7ff;
+}}
+* {{ box-sizing: border-box; }}
+body {{
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+}}
+header {{
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(11, 13, 17, 0.92);
+  backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+  padding: 14px 24px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
+}}
+header h1 {{ font-size: 17px; margin: 0 0 2px; letter-spacing: 0.3px; }}
+.header-meta {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+nav {{
+  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+  padding: 14px 24px 0;
+}}
+button, select, input, textarea {{
+  font: inherit;
+  color: var(--text);
+  background: #1f2532;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}}
+button {{ padding: 7px 12px; cursor: pointer; transition: border-color .15s, background .15s; }}
+button:hover {{ border-color: var(--accent); }}
+button.active {{ border-color: var(--accent); background: #2c281c; color: #ffe29f; }}
+button.btn-ok {{ border-color: #2f7a59; background: #163026; color: #9df2c8; }}
+button.btn-warn {{ border-color: #825b23; background: #302413; color: #ffd48c; }}
+button.btn-bad {{ border-color: #85363a; background: #31171a; color: #ffb3b5; }}
+select, input[type="text"] {{ padding: 6px 9px; }}
+textarea {{ width: 100%; min-height: 60px; padding: 8px; resize: vertical; background: #0f1218; }}
+main {{ padding: 16px 24px 56px; }}
+section {{ display: none; }}
+section.active {{ display: block; }}
+.toolbar {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }}
+.grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }}
+.card {{
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 15px;
+  display: flex; flex-direction: column; gap: 10px;
+}}
+.card.dirty {{ border-color: var(--warn); }}
+.card h3 {{ margin: 0; font-size: 15px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
+.muted {{ color: var(--muted); font-size: 12.5px; }}
+.pills {{ display: flex; flex-wrap: wrap; gap: 5px; }}
+.pill {{
+  display: inline-flex; align-items: center; gap: 4px;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  padding: 2px 8px;
+  font-size: 12px;
+  color: var(--muted);
+  background: #10141c;
+}}
+.pill.ok {{ border-color: #2c6d51; color: var(--ok); }}
+.pill.warn {{ border-color: #7c5822; color: var(--warn); }}
+.pill.bad {{ border-color: #7e3338; color: var(--bad); }}
+.pill.info {{ border-color: #2f558a; color: var(--info); }}
+pre {{
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: #0d1016;
+  border: 1px solid #222836;
+  padding: 10px 12px;
+  border-radius: 7px;
+  max-height: 220px;
+  overflow: auto;
+  font-size: 13px;
+}}
+details summary {{ cursor: pointer; color: var(--accent); font-size: 13px; margin-bottom: 6px; }}
+.ref-strip {{ display: flex; flex-wrap: wrap; gap: 8px; }}
+.ref-chip {{
+  display: flex; align-items: center; gap: 8px;
+  background: #10141d; border: 1px solid var(--line); border-radius: 8px;
+  padding: 5px 8px; font-size: 12px;
+}}
+.ref-chip img {{ width: 42px; height: 42px; object-fit: cover; border-radius: 4px; background: #07080a; }}
+.dropzone {{
+  border: 1.5px dashed #3c465a;
+  border-radius: 8px;
+  padding: 11px;
+  text-align: center;
+  background: #10141c;
+  transition: border-color .15s, background .15s;
+}}
+.dropzone.dragover {{ border-color: var(--accent); background: #231f14; }}
+.dropzone-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; margin-top: 6px; }}
+.versions {{ display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; }}
+.version-card {{
+  min-width: 240px; max-width: 280px;
+  background: #10131a; border: 1px solid var(--line); border-radius: 8px;
+  padding: 9px; display: flex; flex-direction: column; gap: 7px;
+}}
+.version-card.approved {{ border-color: var(--ok); box-shadow: 0 0 0 1px rgba(88, 207, 151, 0.35); }}
+.frame-box {{ position: relative; background: #06080b; border-radius: 6px; overflow: hidden; line-height: 0; }}
+.frame-box img {{ width: 100%; max-height: 300px; object-fit: contain; display: block; cursor: zoom-in; }}
+.safe-overlay {{
+  position: absolute; inset: 0; pointer-events: none; display: none;
+}}
+body.show-safe .safe-overlay {{ display: block; }}
+.safe-inner {{
+  position: absolute;
+  border: 1.5px dashed rgba(255, 214, 92, 0.92);
+  box-shadow: 0 0 0 9999px rgba(240, 109, 112, 0.14);
+}}
+.safe-label {{
+  position: absolute; top: 3px; left: 5px;
+  background: rgba(11,13,17,0.78); color: #ffd65c;
+  font-size: 10px; line-height: 1.3; padding: 1px 5px; border-radius: 3px;
+}}
+.storyboard {{ display: flex; gap: 14px; overflow-x: auto; padding-bottom: 14px; align-items: stretch; }}
+.shot-tile {{ min-width: 250px; max-width: 270px; flex: 0 0 auto; }}
+.shot-tile .frame-box img {{ height: 220px; object-fit: contain; }}
+.warning-banner {{
+  background: #2c2212; border: 1px solid #8a6220; color: #ffd893;
+  border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 10px;
+}}
+.ok {{ color: var(--ok); }}
+.bad {{ color: var(--bad); }}
+.warn {{ color: var(--warn); }}
+dialog {{
+  width: min(1060px, 94vw);
+  max-height: 92vh;
+  background: #090b0f;
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 16px;
+}}
+dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
+.player-stage {{
+  position: relative; width: 100%; height: min(58vh, 520px);
+  background: #040507; border-radius: 8px; overflow: hidden;
+  display: flex; align-items: center; justify-content: center;
+}}
+.player-stage img {{ max-width: 100%; max-height: 100%; object-fit: contain; display: block; }}
+.player-sub {{
+  position: absolute; left: 8%; right: 8%; bottom: 18px;
+  text-align: center;
+  background: rgba(0, 0, 0, 0.72);
+  padding: 7px 14px; border-radius: 6px;
+  font-size: 15px; line-height: 1.45;
+}}
+.progress-track {{ width: 100%; height: 6px; background: #1e2430; border-radius: 99px; overflow: hidden; margin: 10px 0; }}
+.progress-fill {{ height: 100%; width: 0%; background: var(--accent); transition: width 0.15s linear; }}
+.player-controls {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-top: 8px; }}
+#toast {{
+  position: fixed; right: 20px; bottom: 20px; z-index: 60;
+  background: #1c2432; border: 1px solid var(--accent); color: #ffe6aa;
+  padding: 9px 14px; border-radius: 8px; display: none; font-size: 13px;
+}}
+.review-form {{ display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }}
+.review-actions {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
 </style>
 </head>
-<body><header><h1>电影暗房 · 本地手动通道</h1><span id="project" class="muted">载入中…</span></header>
-<nav><button data-tab="prompts" class="active">出图复制台</button><button data-tab="review">单镜挑片室</button><button data-tab="story">故事板联排</button><button data-tab="ledger">总账与门禁</button><button id="safeToggle">安全区</button></nav>
-<main>
-<section id="prompts" class="active"><div id="promptGrid" class="grid"></div></section>
-<section id="review"><div id="reviewGrid" class="grid"></div></section>
-<section id="story"><div id="arc" class="card"></div><p><button id="play">▶ Animatic 0积分预演</button></p><div id="storyboard" class="storyboard"></div></section>
-<section id="ledger"><div id="gate" class="card"></div><div id="ledgerGrid" class="grid"></div></section>
-</main>
-<dialog id="player"><img id="playerImage"><h3 id="playerTitle"></h3><p id="playerHud"></p><p id="playerDialogue"></p><button id="prev">◀</button><button id="pause">暂停</button><button id="next">▶</button><button id="close">关闭</button></dialog>
-<script>
-const EMBEDDED_STATE={state_json}; let state, shots=[], cursor=0, timer=null, paused=false;
-const esc=s=>String(s??'').replace(/[&<>\"']/g,c=>({{'&':'&amp;','<':'&lt;','>':'&gt;','\"':'&quot;',"'":'&#39;'}}[c]));
-const fileUrl=p=>EMBEDDED_STATE ? '../'+p : '/files/'+p.split('/').map(encodeURIComponent).join('/');
-const safeStyle=()=>{{let m=state?.platform?.safe_zone_margins_pct||{{top:8,right:7,bottom:15,left:7}};return `inset:${{m.top}}% ${{m.right}}% ${{m.bottom}}% ${{m.left}}%`}};
-async function load(){{state=EMBEDDED_STATE||await (await fetch('/api/state')).json(); render()}}
-function card(u){{return `<article class="card"><h3>${{esc(u.id)}} · ${{esc(u.title||'')}}</h3><p><span class="pill">${{esc(u.model)}}</span><span class="pill">${{esc(u.aspect_ratio)}}</span><span class="pill">${{esc(u.review_status)}}</span></p><pre>${{esc(u.prompt)}}</pre>${{u.prompt_cn?`<details><summary>中文对照</summary><pre>${{esc(u.prompt_cn)}}</pre></details>`:''}}<button onclick="copyPrompt('${{encodeURIComponent(String(u.prompt||''))}}')">复制提示词</button><label><br>上传候选图 <input type="file" accept="image/*" onchange="uploadImage('${{esc(u.id)}}',this.files[0])"></label><label><br>上传涂鸦 <input type="file" accept="image/*" onchange="uploadMarkup('${{esc(u.id)}}',this.files[0])"></label></article>`}}
-function latest(u){{let v=(u.versions||[]).find(x=>x.version===u.approved_version)||u.versions?.at(-1);return v?.file}}
-function versionCards(u){{return (u.versions||[]).map(v=>`<div class="version"><div style="position:relative"><img src="${{fileUrl(v.file)}}"><i class="safe" style="${{safeStyle()}}"></i></div><b>${{esc(v.version)}}</b> ← ${{esc(v.parent_version||'root')}}</div>`).join('')||'<p class="muted">等待上传</p>'}}
-function render(){{let m=state.manifest, units=Object.values(m.units||{{}}); document.querySelector('#project').textContent=`${{m.project.title}} · ${{m.project.slug}}`;document.querySelector('#promptGrid').innerHTML=units.map(card).join('');document.querySelector('#reviewGrid').innerHTML=units.map(u=>`<article class="card"><h3>${{esc(u.id)}}</h3><div class="versions">${{versionCards(u)}}</div><p><button onclick="review('${{esc(u.id)}}','approved')">approved</button><button onclick="review('${{esc(u.id)}}','revise')">revise</button><button onclick="review('${{esc(u.id)}}','fallback')">fallback</button></p></article>`).join('');shots=state.storyboard||[];document.querySelector('#storyboard').innerHTML=shots.map(u=>`<article class="card shot">${{latest(u)?`<div style="position:relative"><img src="${{fileUrl(latest(u))}}"><i class="safe" style="${{safeStyle()}}"></i></div>`:''}}<h3>${{esc(u.id)}}</h3><span class="pill">${{esc(u.est_duration_sec||0)}}s</span><span class="pill">${{esc(u.planned_camera_move||'locked')}}</span><span class="pill">${{esc(u.audio_bridge||'straight')}}</span><p>${{esc(u.dialogue_excerpt||'')}}</p></article>`).join('');let act=Object.values(m.acts||{{}})[0];document.querySelector('#arc').innerHTML='<h3>Visual Arc</h3>'+((act?.visual_arc||[]).map(x=>`<p>${{esc(x)}}</p>`).join('')||'<p class="muted">暂无视觉弧线</p>');document.querySelector('#gate').innerHTML=`<h3 class="${{state.phase4_ready?'ok':'bad'}}">阶段4：${{state.phase4_ready?'已解锁':'未解锁'}}</h3><p>${{esc(state.phase4_blockers.join(', '))}}</p>`;document.querySelector('#ledgerGrid').innerHTML=units.map(u=>`<div class="card"><b>${{esc(u.id)}}</b><p>lint=${{esc(u.lint_status)}} · review=${{esc(u.review_status)}} · dirty=${{!!u.dirty}}</p></div>`).join('')}}
-async function uploadImage(id,file){{if(!file||EMBEDDED_STATE)return;let r=await fetch('/api/upload?unit_id='+encodeURIComponent(id),{{method:'POST',headers:{{'X-Filename':file.name}},body:file}});if(!r.ok)return alert(await r.text());await load()}}
-async function uploadMarkup(id,file){{if(!file||EMBEDDED_STATE)return;let r=await fetch('/api/upload-markup?unit_id='+encodeURIComponent(id),{{method:'POST',headers:{{'X-Filename':file.name}},body:file}});if(!r.ok)return alert(await r.text());await load()}}
-function copyPrompt(encoded){{navigator.clipboard?.writeText(decodeURIComponent(encoded))}}
-async function review(id,status){{if(EMBEDDED_STATE)return alert('离线快照为只读');let u=state.manifest.units[id],version=status==='approved'?u.versions?.at(-1)?.version:null;let r=await fetch('/api/review',{{method:'POST',headers:{{'content-type':'application/json'}},body:JSON.stringify({{unit_id:id,status,version,fallback_route:status==='fallback'?'scribble':null}})}});if(!r.ok)return alert(await r.text());await load()}}
-function showShot(i){{if(!shots.length)return;cursor=(i+shots.length)%shots.length;let u=shots[cursor],src=latest(u);document.querySelector('#playerImage').src=src?fileUrl(src):'';document.querySelector('#playerTitle').textContent=u.id+' · '+(u.title||'');document.querySelector('#playerHud').textContent=`${{u.est_duration_sec||0}}s · ${{u.planned_camera_move||'locked'}} · ${{u.audio_bridge||'straight'}}`;document.querySelector('#playerDialogue').textContent=u.dialogue_excerpt||'';clearTimeout(timer);if(!paused)timer=setTimeout(()=>showShot(cursor+1),Math.max(250,Number(u.est_duration_sec||2)*1000))}}
-document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>{{document.querySelectorAll('[data-tab],section').forEach(x=>x.classList.remove('active'));b.classList.add('active');document.querySelector('#'+b.dataset.tab).classList.add('active')}});document.querySelector('#safeToggle').onclick=()=>document.body.classList.toggle('show-safe');document.querySelector('#play').onclick=()=>{{paused=false;document.querySelector('#player').showModal();showShot(0)}};document.querySelector('#pause').onclick=()=>{{paused=!paused;paused?clearTimeout(timer):showShot(cursor)}};document.querySelector('#prev').onclick=()=>showShot(cursor-1);document.querySelector('#next').onclick=()=>showShot(cursor+1);document.querySelector('#close').onclick=()=>{{clearTimeout(timer);document.querySelector('#player').close()}};load();
-</script></body></html>"""
+<body>
+<header>
+  <div>
+    <h1>NB-AI-VEDIO 电影暗房 · 本地工作台</h1>
+    <div id="projectSubtitle" class="muted">载入中…</div>
+  </div>
+  <div class="header-meta">
+    <span id="statusPills" class="pills"></span>
+    <button id="safeToggle">安全区线框</button>
+    <button id="copyAgentSummary">📋 复制挑片/返工摘要给 Agent</button>
+  </div>
+</header>
 
+<nav>
+  <button data-tab="prompts" class="active">1. 出图复制台</button>
+  <button data-tab="review">2. 单镜挑片室</button>
+  <button data-tab="story">3. 故事板联排 &amp; ▶ 预演</button>
+  <button data-tab="ledger">4. 总账与门禁</button>
+</nav>
+
+<main>
+  <section id="prompts" class="active">
+    <div id="promptFilters" class="toolbar"></div>
+    <div id="promptGrid" class="grid"></div>
+  </section>
+
+  <section id="review">
+    <div id="reviewFilters" class="toolbar"></div>
+    <div id="reviewGrid" class="grid"></div>
+  </section>
+
+  <section id="story">
+    <div class="toolbar">
+      <label class="muted">选择分幕：</label>
+      <select id="actSelect"></select>
+      <button id="playAnimatic" class="btn-ok">▶ Animatic 0积分预演本幕</button>
+      <span id="storyStats" class="muted"></span>
+    </div>
+    <div id="breathingBox"></div>
+    <div id="arcBox" class="card" style="margin-bottom:14px"></div>
+    <div id="storyboard" class="storyboard"></div>
+  </section>
+
+  <section id="ledger">
+    <div class="toolbar">
+      <button id="runLintReady" class="btn-ok">运行机械门禁 (ready)</button>
+      <button id="runLintPlan">运行规划期体检 (plan)</button>
+      <button id="copyAgentSummary2">📋 复制本轮挑片摘要给 Agent</button>
+    </div>
+    <div id="gateBox" class="card" style="margin-bottom:14px"></div>
+    <div id="lintBox" class="card" style="margin-bottom:14px"></div>
+    <div id="entitiesBox" class="card" style="margin-bottom:14px"></div>
+    <div id="ledgerGrid" class="grid"></div>
+  </section>
+</main>
+
+<dialog id="player">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <strong id="playerTitle">Animatic 预演</strong>
+    <span id="playerHud" class="muted"></span>
+  </div>
+  <div class="player-stage">
+    <img id="playerImage" alt="shot preview">
+    <div class="safe-overlay"><div id="playerSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
+    <div id="playerDialogue" class="player-sub"></div>
+  </div>
+  <div class="progress-track"><div id="playerProgress" class="progress-fill"></div></div>
+  <div class="player-controls">
+    <div style="display:flex;gap:8px;align-items:center">
+      <button id="prev">◀ 上一镜</button>
+      <button id="pause">暂停</button>
+      <button id="next">下一镜 ▶</button>
+      <button id="playerSafeBtn">安全区</button>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <label class="muted">倍速</label>
+      <select id="speedSelect">
+        <option value="0.75">0.75x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="1.25">1.25x</option>
+      </select>
+      <button id="closePlayer">关闭 (Esc)</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="lightbox" style="width:min(920px,92vw)">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+    <strong id="lightboxCaption"></strong>
+    <button onclick="document.querySelector('#lightbox').close()">关闭</button>
+  </div>
+  <div class="frame-box" style="max-height:78vh">
+    <img id="lightboxImg" style="max-height:76vh;width:100%;object-fit:contain" alt="zoom">
+    <div class="safe-overlay"><div id="lightboxSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
+  </div>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+const EMBEDDED_STATE={state_json};
+let state = null;
+let promptFilter = 'all';
+let reviewFilter = 'all';
+let selectedAct = null;
+let activeShots = [];
+let cursor = 0;
+let timer = null;
+let paused = false;
+let speed = 1.0;
+
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({{ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }}[c]));
+const isOffline = () => EMBEDDED_STATE !== null;
+const fileUrl = p => isOffline() ? '../' + p : '/files/' + p.split('/').map(encodeURIComponent).join('/');
+
+function toast(msg) {{
+  const el = document.querySelector('#toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(el._t);
+  el._t = setTimeout(() => el.style.display = 'none', 2600);
+}}
+
+function safeMarginStyle() {{
+  const m = state?.platform?.safe_zone_margins_pct || {{ top: 13, right: 16, bottom: 28, left: 5 }};
+  return `top:${{m.top}}%;right:${{m.right}}%;bottom:${{m.bottom}}%;left:${{m.left}}%;`;
+}}
+
+function safeLabelText() {{
+  const m = state?.platform?.safe_zone_margins_pct || {{ top: 13, right: 16, bottom: 28, left: 5 }};
+  return `安全区 T${{m.top}}% R${{m.right}}% B${{m.bottom}}% L${{m.left}}%`;
+}}
+
+function latestFile(u) {{
+  if (!u || !u.versions || !u.versions.length) return null;
+  const approved = u.versions.find(v => v.version === u.approved_version);
+  return (approved || u.versions[u.versions.length - 1]).file || null;
+}}
+
+async function copyText(text, label = '已复制') {{
+  try {{
+    if (navigator.clipboard && navigator.clipboard.writeText) {{
+      await navigator.clipboard.writeText(text);
+    }} else {{
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+    }}
+    toast(label);
+  }} catch (err) {{
+    toast('复制失败，请手动选中复制');
+  }}
+}}
+
+async function load() {{
+  state = isOffline() ? EMBEDDED_STATE : await (await fetch('/api/state')).json();
+  render();
+}}
+
+function statusPillClass(st) {{
+  if (st === 'approved' || st === 'PASS') return 'ok';
+  if (st === 'revise' || st === 'fallback' || st === 'WARN') return 'warn';
+  if (st === 'FAIL') return 'bad';
+  return '';
+}}
+
+function renderHeader() {{
+  const m = state.manifest;
+  const units = Object.values(m.units || {{}});
+  const shots = units.filter(u => u.layer === 'shot');
+  const approvedShots = shots.filter(u => u.review_status === 'approved' && !u.dirty).length;
+  const dirtyCount = units.filter(u => u.dirty).length;
+  const platName = state.platform ? `${{state.platform.name}} (${{state.platform.aspect_ratio}})` : m.project.platform;
+  document.querySelector('#projectSubtitle').textContent = `${{m.project.title}} · slug=${{m.project.slug}} · ${{platName}}${{isOffline() ? ' · [离线只读快照]' : ''}}`;
+  const pills = [
+    `<span class="pill ${{m.project.script_locked ? 'ok' : 'bad'}}">锁本:${{m.project.script_locked ? '已锁' : '未锁'}}</span>`,
+    `<span class="pill info">镜头定稿:${{approvedShots}}/${{shots.length}}</span>`,
+    dirtyCount ? `<span class="pill warn">待重审脏依赖:${{dirtyCount}}</span>` : '',
+    `<span class="pill ${{state.phase4_ready ? 'ok' : 'warn'}}">阶段4:${{state.phase4_ready ? '已解锁' : '未解锁'}}</span>`,
+  ].filter(Boolean).join('');
+  document.querySelector('#statusPills').innerHTML = pills;
+}}
+
+function renderRefStrip(u) {{
+  const units = state.manifest.units || {{}};
+  const refs = u.refs || [];
+  const aux = u.aux_inputs || [];
+  if (!refs.length && !aux.length) return '';
+  let html = '<div class="ref-strip">';
+  refs.forEach((refId, idx) => {{
+    const target = units[refId];
+    const img = latestFile(target);
+    const fname = img ? img.split('/').pop() : '待出图';
+    html += `<div class="ref-chip">${{img ? `<img src="${{fileUrl(img)}}" alt="${{esc(refId)}}" data-zoom-src="${{esc(fileUrl(img))}}" data-zoom-caption="图${{idx+1}} · ${{esc(refId)}}" onclick="openZoomEl(this)">` : ''}}<div><b>图${{idx + 1}} · ${{esc(refId)}}</b><div class="muted">${{esc(fname)}}</div></div></div>`;
+  }});
+  aux.forEach((rel, idx) => {{
+    html += `<div class="ref-chip" style="border-color:#8a6220"><img src="${{fileUrl(rel)}}" alt="markup" data-zoom-src="${{esc(fileUrl(rel))}}" data-zoom-caption="涂鸦${{idx+1}} · ${{esc(u.id)}}" onclick="openZoomEl(this)"><div><b>涂鸦${{idx + 1}}</b><div class="muted">${{esc(rel.split('/').pop())}}</div></div></div>`;
+  }});
+  html += '</div>';
+  return html;
+}}
+
+function renderPromptDeck() {{
+  const units = Object.values(state.manifest.units || {{}});
+  const acts = [...new Set(units.filter(u => u.layer === 'shot').map(u => String(u.act || '01')))].sort();
+  const filterButtons = [
+    ['all', `全部 (${{units.length}})`],
+    ['hero', 'Hero 定调'],
+    ['entity', '实体底座'],
+    ...acts.map(a => [`act:${{a}}`, `第 ${{a}} 幕`]),
+    ['todo', '待出图 / 返工'],
+  ];
+  document.querySelector('#promptFilters').innerHTML = filterButtons.map(([key, label]) =>
+    `<button class="${{promptFilter === key ? 'active' : ''}}" onclick="setPromptFilter('${{esc(key)}}')">${{esc(label)}}</button>`
+  ).join('');
+
+  const filtered = units.filter(u => {{
+    if (promptFilter === 'hero') return u.layer === 'hero';
+    if (promptFilter === 'entity') return u.layer === 'entity';
+    if (promptFilter === 'todo') return u.review_status !== 'approved' || u.dirty;
+    if (promptFilter.startsWith('act:')) return u.layer === 'shot' && String(u.act || '01') === promptFilter.slice(4);
+    return true;
+  }});
+
+  document.querySelector('#promptGrid').innerHTML = filtered.map(u => {{
+    const versions = u.versions || [];
+    const aux = u.aux_inputs || [];
+    const parentOpts = `<option value="">自动接续最新版</option>` + versions.map(v => `<option value="${{esc(v.version)}}">基于 ${{esc(v.version)}}</option>`).join('');
+    const markupOpts = `<option value="">不关联涂鸦</option>` + aux.map((m, i) => `<option value="${{esc(m)}}">关联 涂鸦${{i + 1}} (${{esc(m.split('/').pop())}})</option>`).join('');
+    return `<article class="card ${{u.dirty ? 'dirty' : ''}}">
+      <h3><span>${{esc(u.id)}} · ${{esc(u.title || '')}}</span><span class="pill ${{statusPillClass(u.review_status)}}">${{esc(u.review_status)}}</span></h3>
+      <div class="pills">
+        <span class="pill">${{esc(u.layer)}}</span>
+        <span class="pill info">${{esc(u.model || state.manifest.project.default_image_model)}}</span>
+        ${{u.aspect_ratio ? `<span class="pill">${{esc(u.aspect_ratio)}}</span>` : ''}}
+        ${{u.resolution ? `<span class="pill">${{esc(u.resolution)}}</span>` : ''}}
+        ${{u.planned_camera_move ? `<span class="pill">运镜:${{esc(u.planned_camera_move)}}</span>` : ''}}
+        ${{u.keyframe_slot && u.layer === 'shot' ? `<span class="pill">槽位:${{esc(u.keyframe_slot)}}</span>` : ''}}
+        ${{u.dirty ? `<span class="pill warn">上游改版·已标脏</span>` : ''}}
+      </div>
+      ${{renderRefStrip(u)}}
+      <pre>${{esc(u.prompt || '')}}</pre>
+      ${{u.prompt_cn ? `<details open><summary>中文对照译文</summary><pre>${{esc(u.prompt_cn)}}</pre></details>` : ''}}
+      ${{u.review_note ? `<div class="muted">上次批注：${{esc(u.review_note)}} ${{u.fallback_route ? `[${{esc(u.fallback_route)}}]` : ''}}</div>` : ''}}
+      <div class="toolbar" style="margin-bottom:0">
+        <button onclick="copyUnitPrompt('${{esc(u.id)}}')">📋 复制纯净提示词</button>
+        ${{u.prompt_cn ? `<button onclick="copyUnitPromptCn('${{esc(u.id)}}')">复制中文对照</button>` : ''}}
+      </div>
+      ${{isOffline() ? '' : `
+      <div class="dropzone" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropImage(event,'${{esc(u.id)}}',this)">
+        <div class="muted">将网页端生成的图片直接拖拽到此框，自动归档为下一版本 (v${{versions.length + 1}})</div>
+        <div class="dropzone-row">
+          <select id="pv-${{esc(u.id)}}">${{parentOpts}}</select>
+          ${{aux.length ? `<select id="mk-${{esc(u.id)}}">${{markupOpts}}</select>` : ''}}
+          <label><button type="button" onclick="this.nextElementSibling.click()">选择图片</button><input type="file" accept="image/*" style="display:none" onchange="uploadImage('${{esc(u.id)}}',this.files[0])"></label>
+          <label><button type="button" onclick="this.nextElementSibling.click()">+ 挂 30s 涂鸦图</button><input type="file" accept="image/*" style="display:none" onchange="uploadMarkup('${{esc(u.id)}}',this.files[0])"></label>
+        </div>
+      </div>`}}
+    </article>`;
+  }}).join('') || '<p class="muted">当前筛选下暂无单元。</p>';
+}}
+
+function renderReviewRoom() {{
+  const units = Object.values(state.manifest.units || {{}});
+  const filters = [
+    ['all', `全部 (${{units.length}})`],
+    ['pending', '待挑片'],
+    ['rework', '微调 / 换法'],
+    ['approved', '已通过'],
+    ['dirty', '已标脏'],
+  ];
+  document.querySelector('#reviewFilters').innerHTML = filters.map(([k, l]) =>
+    `<button class="${{reviewFilter === k ? 'active' : ''}}" onclick="setReviewFilter('${{esc(k)}}')">${{esc(l)}}</button>`
+  ).join('');
+
+  const filtered = units.filter(u => {{
+    if (reviewFilter === 'pending') return u.review_status === 'pending';
+    if (reviewFilter === 'rework') return u.review_status === 'revise' || u.review_status === 'fallback';
+    if (reviewFilter === 'approved') return u.review_status === 'approved';
+    if (reviewFilter === 'dirty') return !!u.dirty;
+    return true;
+  }});
+
+  document.querySelector('#reviewGrid').innerHTML = filtered.map(u => {{
+    const versionsHtml = (u.versions || []).map(v => {{
+      const isApp = u.approved_version === v.version && u.review_status === 'approved';
+      const lineage = `${{v.version}} ← ${{v.parent_version || 'root'}}${{v.markup_file ? ' + 涂鸦' : ''}}`;
+      return `<div class="version-card ${{isApp ? 'approved' : ''}}">
+        <div class="frame-box">
+          <img src="${{fileUrl(v.file)}}" alt="${{esc(u.id)}} ${{esc(v.version)}}" data-zoom-src="${{esc(fileUrl(v.file))}}" data-zoom-caption="${{esc(u.id)}} · ${{esc(lineage)}}" onclick="openZoomEl(this)">
+          <div class="safe-overlay"><div class="safe-inner" style="${{safeMarginStyle()}}"><span class="safe-label">${{esc(safeLabelText())}}</span></div></div>
+        </div>
+        <div style="display:flex;justify-content:space-between;align-items:center">
+          <strong>${{esc(lineage)}}</strong>
+          <span class="pill">${{esc(v.model || '')}}</span>
+        </div>
+        <div class="muted">${{esc(v.original_filename || '')}}</div>
+        ${{isOffline() ? '' : `<button class="btn-ok" onclick="submitReview('${{esc(u.id)}}','approved','${{esc(v.version)}}')">✅ 锁定 ${{esc(v.version)}} (approved)</button>`}}
+      </div>`;
+    }}).join('') || '<p class="muted">尚未上传候选图，请先在「出图复制台」拖拽入账。</p>';
+
+    return `<article class="card ${{u.dirty ? 'dirty' : ''}}">
+      <h3><span>${{esc(u.id)}} · ${{esc(u.title || '')}}</span><span class="pill ${{statusPillClass(u.review_status)}}">${{esc(u.review_status)}}${{u.approved_version ? ' · ' + esc(u.approved_version) : ''}}</span></h3>
+      <div class="versions">${{versionsHtml}}</div>
+      ${{isOffline() ? '' : `
+      <div class="review-form">
+        <textarea id="note-${{esc(u.id)}}" placeholder="输入单轮精修意见（微调只改 1 处）或换法说明…">${{esc(u.review_note || '')}}</textarea>
+        <div class="review-actions">
+          <button class="btn-warn" onclick="submitReview('${{esc(u.id)}}','revise',null)">🔧 退回单轮微调 (revise)</button>
+          <select id="fb-${{esc(u.id)}}">
+            <option value="scribble" ${{u.fallback_route === 'scribble' ? 'selected' : ''}}>30s 涂鸦定框</option>
+            <option value="nano-banana-2.1" ${{u.fallback_route === 'nano-banana-2.1' ? 'selected' : ''}}>Nano Banana 2.1 直用</option>
+            <option value="chatgpt-image" ${{u.fallback_route === 'chatgpt-image' ? 'selected' : ''}}>ChatGPT Image 直用</option>
+            <option value="bridge-to-seedream" ${{u.fallback_route === 'bridge-to-seedream' ? 'selected' : ''}}>跨模桥接回 Seedream 统一光学</option>
+          </select>
+          <button class="btn-bad" onclick="submitReview('${{esc(u.id)}}','fallback',null)">🔀 换法救场 (fallback)</button>
+        </div>
+      </div>`}}
+    </article>`;
+  }}).join('') || '<p class="muted">当前筛选下暂无单元。</p>';
+}}
+
+function renderStoryboard() {{
+  const allShots = state.storyboard || [];
+  const acts = [...new Set([...Object.keys(state.manifest.acts || {{}}), ...allShots.map(s => String(s.act || '01'))])].sort();
+  if (!selectedAct || !acts.includes(selectedAct)) selectedAct = acts[0] || '01';
+
+  const select = document.querySelector('#actSelect');
+  select.innerHTML = acts.map(a => `<option value="${{esc(a)}}" ${{a === selectedAct ? 'selected' : ''}}>第 ${{esc(a)}} 幕</option>`).join('');
+  select.onchange = () => {{ selectedAct = select.value; renderStoryboard(); }};
+
+  activeShots = allShots.filter(s => String(s.act || '01') === selectedAct);
+  const totalSec = activeShots.reduce((acc, s) => acc + Number(s.est_duration_sec || 0), 0);
+  document.querySelector('#storyStats').textContent = `共 ${{activeShots.length}} 关键帧 · 估算总时长 ${{totalSec.toFixed(1)}}s`;
+
+  const warnings = (state.breathing_warnings || {{}})[selectedAct] || [];
+  document.querySelector('#breathingBox').innerHTML = warnings.map(w =>
+    `<div class="warning-banner">🌬️ 呼吸节奏体检：${{esc(w.message)}}</div>`
+  ).join('');
+
+  const actObj = (state.manifest.acts || {{}})[selectedAct];
+  const arcLines = actObj?.visual_arc || [];
+  document.querySelector('#arcBox').innerHTML = `<h3>第 ${{esc(selectedAct)}} 幕 · 全幕视觉弧线（Visual Arc）</h3>` +
+    (arcLines.length ? arcLines.map(x => `<div style="font-size:13px">• ${{esc(x)}}</div>`).join('') : '<div class="muted">暂无视觉弧线记录</div>');
+
+  document.querySelector('#storyboard').innerHTML = activeShots.map(u => {{
+    const img = latestFile(u);
+    return `<article class="card shot-tile ${{u.dirty ? 'dirty' : ''}}">
+      <div class="frame-box">
+        ${{img ? `<img src="${{fileUrl(img)}}" alt="${{esc(u.id)}}" data-zoom-src="${{esc(fileUrl(img))}}" data-zoom-caption="${{esc(u.id)}} · ${{esc(u.title||'')}}" onclick="openZoomEl(this)">` : '<div style="height:220px;display:flex;align-items:center;justify-content:center" class="muted">待出图</div>'}}
+        <div class="safe-overlay"><div class="safe-inner" style="${{safeMarginStyle()}}"><span class="safe-label">${{esc(safeLabelText())}}</span></div></div>
+      </div>
+      <h3><span>#${{esc(u.shot_order ?? '-')}} ${{esc(u.id)}}</span><span class="pill ${{statusPillClass(u.review_status)}}">${{esc(u.keyframe_slot || 'start')}}</span></h3>
+      <div class="pills">
+        <span class="pill">${{esc(u.est_duration_sec || 0)}}s</span>
+        ${{u.shot_function ? `<span class="pill info">${{esc(u.shot_function)}}</span>` : ''}}
+        <span class="pill">运镜:${{esc(u.planned_camera_move || 'locked')}}</span>
+        <span class="pill">声桥:${{esc(u.audio_bridge || 'none')}}</span>
+      </div>
+      ${{u.dialogue_excerpt ? `<div style="font-size:13px">「${{esc(u.dialogue_excerpt)}}」</div>` : ''}}
+      ${{u.cut_note ? `<div class="muted">衔接：${{esc(u.cut_note)}}</div>` : ''}}
+    </article>`;
+  }}).join('') || '<p class="muted">本幕尚无镜头关键帧。</p>';
+}}
+
+function renderLedger() {{
+  const m = state.manifest;
+  const units = Object.values(m.units || {{}});
+  document.querySelector('#gateBox').innerHTML = `
+    <h3 class="${{state.phase4_ready ? 'ok' : 'bad'}}">阶段 4 动态编导解锁闸门：${{state.phase4_ready ? '已解锁 ✅' : '未解锁 🔒'}}</h3>
+    <div class="muted">${{state.phase4_blockers.length ? '阻塞项：' + esc(state.phase4_blockers.join(' / ')) : 'Hero 定调帧及全部镜头关键帧均已过审落盘，可安全移交看图动态编导。'}}</div>
+  `;
+
+  const lint = m.last_lint;
+  if (lint) {{
+    const rows = (lint.findings || []).map(f => `<div><span class="pill ${{f.level === 'P0' ? 'bad' : 'warn'}}">${{esc(f.level)}} · ${{esc(f.rule_id)}}</span> <b>${{esc(f.unit_id || 'GLOBAL')}}</b>：${{esc(f.message)}}</div>`).join('');
+    document.querySelector('#lintBox').innerHTML = `<h3>最近机械门禁结果（模式: ${{esc(lint.mode || 'ready')}}）· <span class="${{lint.status === 'PASS' ? 'ok' : 'bad'}}">${{esc(lint.status)}}</span> (P0=${{lint.p0}} / P1=${{lint.p1}})</h3>${{rows || '<div class="ok">零告警通过</div>'}}`;
+  }} else {{
+    document.querySelector('#lintBox').innerHTML = '<h3>机械门禁状态</h3><div class="muted">尚未在看板运行过门禁，点击上方按钮即可实时检测。</div>';
+  }}
+
+  const ent = m.entities || {{}};
+  const entHtml = ['actors', 'spaces', 'props'].map(group => {{
+    const items = Object.entries(ent[group] || {{}});
+    if (!items.length) return `<div class="muted">${{group}}：暂无登记</div>`;
+    return `<div><b>${{group}}</b>：` + items.map(([id, obj]) => {{
+      const detail = group === 'actors' ? (obj.voice_profile?.tone_notes || '') : group === 'props' ? JSON.stringify(obj.states || {{}}) : (obj.angle_plates || []).join(',');
+      return `<span class="pill">${{esc(id)}} · ${{esc(obj.name || '')}} ${{detail ? '(' + esc(detail) + ')' : ''}}</span>`;
+    }}).join(' ') + '</div>';
+  }}).join('');
+  document.querySelector('#entitiesBox').innerHTML = `<h3>实体资产档案（Actors / Spaces / Props）</h3>${{entHtml}}`;
+
+  document.querySelector('#ledgerGrid').innerHTML = units.map(u => `
+    <article class="card ${{u.dirty ? 'dirty' : ''}}">
+      <h3><span>${{esc(u.id)}}</span><span class="pill ${{statusPillClass(u.review_status)}}">${{esc(u.review_status)}}</span></h3>
+      <div class="pills">
+        <span class="pill">${{esc(u.layer)}}</span>
+        <span class="pill ${{statusPillClass(u.lint_status)}}">lint:${{esc(u.lint_status)}}</span>
+        <span class="pill">版本数:${{(u.versions || []).length}}</span>
+        ${{u.approved_version ? `<span class="pill ok">定稿:${{esc(u.approved_version)}}</span>` : ''}}
+        ${{u.dirty ? `<span class="pill warn">dirty</span>` : ''}}
+      </div>
+      ${{(u.depends_on || []).length ? `<div class="muted">依赖：${{esc(u.depends_on.join(', '))}}</div>` : ''}}
+      ${{u.review_note ? `<div class="muted">批注：${{esc(u.review_note)}}</div>` : ''}}
+    </article>
+  `).join('');
+}}
+
+function render() {{
+  renderHeader();
+  renderPromptDeck();
+  renderReviewRoom();
+  renderStoryboard();
+  renderLedger();
+  document.querySelector('#playerSafeInner').style.cssText = safeMarginStyle();
+  document.querySelector('#lightboxSafeInner').style.cssText = safeMarginStyle();
+}}
+
+function setPromptFilter(v) {{ promptFilter = v; renderPromptDeck(); }}
+function setReviewFilter(v) {{ reviewFilter = v; renderReviewRoom(); }}
+function copyUnitPrompt(id) {{ copyText(state.manifest.units[id]?.prompt || '', `已复制 ${{id}} 纯净提示词`); }}
+function copyUnitPromptCn(id) {{ copyText(state.manifest.units[id]?.prompt_cn || '', `已复制 ${{id}} 中文对照`); }}
+
+function buildAgentSummary() {{
+  const m = state.manifest;
+  const units = Object.values(m.units || {{}});
+  const lines = [`## 挑片与返工摘要 · ${{m.project.title}} (${{m.project.slug}})`, `- 阶段4解锁状态：${{state.phase4_ready ? '已解锁' : '未解锁（阻塞：' + state.phase4_blockers.join(', ') + '）'}}`];
+  const approved = units.filter(u => u.review_status === 'approved' && !u.dirty);
+  const revise = units.filter(u => u.review_status === 'revise');
+  const fallback = units.filter(u => u.review_status === 'fallback');
+  const dirty = units.filter(u => u.dirty);
+  lines.push(`- 已通过 (${{approved.length}})：${{approved.map(u => `${{u.id}}(${{u.approved_version}})`).join(', ') || '无'}}`);
+  if (revise.length) {{
+    lines.push('### 需单轮微调 (revise)');
+    revise.forEach(u => lines.push(`- **${{u.id}}**：${{u.review_note || '（未填具体意见）'}}`));
+  }}
+  if (fallback.length) {{
+    lines.push('### 需换法救场 (fallback)');
+    fallback.forEach(u => lines.push(`- **${{u.id}}** [${{u.fallback_route || 'scribble'}}]：${{u.review_note || '（未填说明）'}}`));
+  }}
+  if (dirty.length) {{
+    lines.push(`### 上游改版触发标脏 (dirty)：${{dirty.map(u => u.id).join(', ')}}`);
+  }}
+  return lines.join('\\n');
+}}
+
+function dragOver(e, el) {{ e.preventDefault(); el.classList.add('dragover'); }}
+function dragLeave(el) {{ el.classList.remove('dragover'); }}
+function dropImage(e, unitId, el) {{
+  e.preventDefault();
+  el.classList.remove('dragover');
+  const file = e.dataTransfer?.files?.[0];
+  if (file) uploadImage(unitId, file);
+}}
+
+async function uploadImage(id, file) {{
+  if (!file || isOffline()) return;
+  const pv = document.querySelector(`#pv-${{CSS.escape(id)}}`)?.value || '';
+  const mk = document.querySelector(`#mk-${{CSS.escape(id)}}`)?.value || '';
+  const params = new URLSearchParams({{ unit_id: id, filename: file.name }});
+  if (pv) params.set('parent_version', pv);
+  if (mk) params.set('markup_file', mk);
+  const r = await fetch('/api/upload?' + params.toString(), {{ method: 'POST', body: file }});
+  if (!r.ok) return toast('上传失败：' + (await r.text()));
+  const data = await r.json();
+  toast(data.duplicate ? `${{id}} 已有相同内容图片（已跳过重复）` : `${{id}} 已归档为 ${{data.record.version}}`);
+  await load();
+}}
+
+async function uploadMarkup(id, file) {{
+  if (!file || isOffline()) return;
+  const params = new URLSearchParams({{ unit_id: id, filename: file.name }});
+  const r = await fetch('/api/upload-markup?' + params.toString(), {{ method: 'POST', body: file }});
+  if (!r.ok) return toast('涂鸦上传失败：' + (await r.text()));
+  toast(`${{id}} 已挂载 30s 涂鸦图`);
+  await load();
+}}
+
+async function submitReview(id, status, version) {{
+  if (isOffline()) return toast('离线快照为只读');
+  const note = document.querySelector(`#note-${{CSS.escape(id)}}`)?.value || '';
+  const fallbackRoute = status === 'fallback' ? (document.querySelector(`#fb-${{CSS.escape(id)}}`)?.value || 'scribble') : null;
+  const r = await fetch('/api/review', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ unit_id: id, status, version, note, fallback_route: fallbackRoute }}),
+  }});
+  if (!r.ok) return toast('保存失败：' + (await r.text()));
+  toast(`${{id}} 已更新为 ${{status}}${{version ? ' (' + version + ')' : ''}}`);
+  await load();
+}}
+
+async function runLint(mode) {{
+  if (isOffline()) return toast('离线快照无法运行服务端门禁');
+  const r = await fetch('/api/lint', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ mode }}),
+  }});
+  const data = await r.json();
+  toast(`门禁完成 (${{mode}})：${{data.status}} · P0=${{data.p0}} P1=${{data.p1}}`);
+  await load();
+}}
+
+function openZoom(url, caption) {{
+  document.querySelector('#lightboxImg').src = url;
+  document.querySelector('#lightboxCaption').textContent = caption;
+  document.querySelector('#lightbox').showModal();
+}}
+function openZoomEl(el) {{
+  openZoom(el.dataset.zoomSrc || '', el.dataset.zoomCaption || '');
+}}
+
+function showShot(i) {{
+  if (!activeShots.length) return;
+  cursor = (i + activeShots.length) % activeShots.length;
+  const u = activeShots[cursor];
+  const src = latestFile(u);
+  document.querySelector('#playerImage').src = src ? fileUrl(src) : '';
+  document.querySelector('#playerTitle').textContent = `[${{cursor + 1}}/${{activeShots.length}}] ${{u.id}} · ${{u.title || ''}}`;
+  document.querySelector('#playerHud').textContent = `${{u.est_duration_sec || 2}}s · ${{u.shot_function || 'shot'}} · 运镜:${{u.planned_camera_move || 'locked'}} · 声桥:${{u.audio_bridge || 'none'}}${{u.cut_note ? ' · ' + u.cut_note : ''}}`;
+  const dlg = document.querySelector('#playerDialogue');
+  dlg.textContent = u.dialogue_excerpt || '';
+  dlg.style.display = u.dialogue_excerpt ? 'block' : 'none';
+  document.querySelector('#playerProgress').style.width = `${{((cursor + 1) / activeShots.length) * 100}}%`;
+  clearTimeout(timer);
+  const ms = Math.max(250, (Number(u.est_duration_sec || 2) * 1000) / speed);
+  if (!paused) timer = setTimeout(() => showShot(cursor + 1), ms);
+}}
+
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {{
+  document.querySelectorAll('[data-tab], section').forEach(x => x.classList.remove('active'));
+  b.classList.add('active');
+  document.querySelector('#' + b.dataset.tab).classList.add('active');
+}});
+document.querySelector('#safeToggle').onclick = () => document.body.classList.toggle('show-safe');
+document.querySelector('#playerSafeBtn').onclick = () => document.body.classList.toggle('show-safe');
+document.querySelector('#copyAgentSummary').onclick = () => copyText(buildAgentSummary(), '已复制挑片/返工摘要，可直接粘贴给 Agent');
+document.querySelector('#copyAgentSummary2').onclick = () => copyText(buildAgentSummary(), '已复制挑片/返工摘要，可直接粘贴给 Agent');
+document.querySelector('#runLintReady').onclick = () => runLint('ready');
+document.querySelector('#runLintPlan').onclick = () => runLint('plan');
+document.querySelector('#playAnimatic').onclick = () => {{
+  if (!activeShots.length) return toast('本幕尚无可预演镜头');
+  paused = false;
+  document.querySelector('#pause').textContent = '暂停';
+  document.querySelector('#player').showModal();
+  showShot(0);
+}};
+document.querySelector('#pause').onclick = () => {{
+  paused = !paused;
+  document.querySelector('#pause').textContent = paused ? '继续' : '暂停';
+  if (paused) clearTimeout(timer); else showShot(cursor);
+}};
+document.querySelector('#prev').onclick = () => showShot(cursor - 1);
+document.querySelector('#next').onclick = () => showShot(cursor + 1);
+document.querySelector('#speedSelect').onchange = e => {{ speed = Number(e.target.value) || 1; if (!paused) showShot(cursor); }};
+document.querySelector('#closePlayer').onclick = () => {{ clearTimeout(timer); document.querySelector('#player').close(); }};
+window.addEventListener('keydown', e => {{
+  const dlg = document.querySelector('#player');
+  if (!dlg.open) return;
+  if (e.code === 'Space') {{ e.preventDefault(); document.querySelector('#pause').click(); }}
+  else if (e.code === 'ArrowLeft') {{ e.preventDefault(); showShot(cursor - 1); }}
+  else if (e.code === 'ArrowRight') {{ e.preventDefault(); showShot(cursor + 1); }}
+  else if (e.code === 'Escape') {{ clearTimeout(timer); }}
+}});
+
+load();
+</script>
+</body>
+</html>
+"""

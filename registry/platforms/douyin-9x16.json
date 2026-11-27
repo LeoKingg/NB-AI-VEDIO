@@ -1,6 +1,15 @@
 {
-  "id": "douyin-9x16", "name": "抖音竖屏 9:16", "aspect_ratio": "9:16", "recommended_resolution": "1080x1920",
-  "last_verified": "2026-11-27", "stale_after_days": 90,
-  "safe_zone_margins_pct": {"top": 8, "right": 7, "bottom": 15, "left": 7}
+  "id": "douyin-9x16",
+  "name": "抖音/视频号竖屏 9:16",
+  "aspect_ratio": "9:16",
+  "recommended_resolution": "1080x1920",
+  "last_verified": "2026-11-27",
+  "stale_after_days": 90,
+  "safe_zone_margins_pct": {
+    "top": 13,
+    "right": 16,
+    "bottom": 28,
+    "left": 5
+  },
+  "notes": "顶部约13%为状态与搜索栏，右侧约16%为头像/点赞/评论/转发竖列，底部约28%为作者文案、字幕与底部导航栏。"
 }
-

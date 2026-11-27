@@ -1,9 +1,37 @@
 {
   "policy": "approval_required",
   "review_interval_days": 30,
+  "max_guide_lines": 120,
   "sources": [
-    {"name": "OpenAI official documentation", "host": "openai.com", "authority": "official"},
-    {"name": "ByteDance/Seed official product documentation", "host": "volcengine.com", "authority": "official"}
+    {
+      "name": "BytePlus ModelArk Official Docs (Seedream & Seedance)",
+      "host": "docs.byteplus.com",
+      "authority": "official",
+      "scope": ["seedream-5.5", "seedance-2.5", "seedance-2.0"]
+    },
+    {
+      "name": "ByteDance Volcengine / Jimeng Official Docs & CLI",
+      "host": "volcengine.com",
+      "authority": "official",
+      "scope": ["seedream-5.5", "seedance-2.5", "dreamina-cli"]
+    },
+    {
+      "name": "Jimeng / Dreamina Official CLI Distribution",
+      "host": "jimeng.jianying.com",
+      "authority": "official",
+      "scope": ["dreamina-cli"]
+    },
+    {
+      "name": "Google AI Studio / Gemini Nano Banana Docs",
+      "host": "ai.google.dev",
+      "authority": "official",
+      "scope": ["nano-banana-2.1"]
+    },
+    {
+      "name": "OpenAI Developer Image Generation & Prompting Docs",
+      "host": "developers.openai.com",
+      "authority": "official",
+      "scope": ["chatgpt-image"]
+    }
   ]
 }
-

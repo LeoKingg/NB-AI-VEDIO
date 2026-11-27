@@ -1,6 +1,6 @@
 {
   "id": "seedream-5.5",
-  "name": "Seedream 5.5",
+  "name": "Seedream 5.5 (即梦主力生图)",
   "category": "image",
   "role": "primary",
   "status": "active",
@@ -15,11 +15,29 @@
     "supports_multi_turn_edit": true,
     "supports_optional_rgba": true
   },
-  "hard_forbidden_patterns": [{"rule_id": "ENG-TODO", "pattern": "\\b(?:TODO|TBD|FIXME)\\b|\\[待填[^\\]]*\\]|\\{\\{[^}]+\\}\\}", "message": "提示词含未填充的草稿占位符"}],
-  "soft_warning_patterns": [
-    {"rule_id": "ADV-MOTION-IN-STILL", "pattern": "缓慢推镜|慢推镜|推镜头|拉镜头|环绕拍摄|一镜到底|跟拍|甩镜头", "message": "静态底图提示词中出现视频运镜动词，请确认是在描述构图而非要求静态图运动"},
-    {"rule_id": "ADV-BUZZWORD", "pattern": "\\b(?:8K|16K)\\b|masterpiece|best\\s*quality|ultra\\s*detailed", "message": "建议用具体焦段、光源与材质替代低信息量画质词"}
+  "advisory": {
+    "soft_min_chars": 25,
+    "soft_max_chars": 500,
+    "check_ref_role_assignment": true
+  },
+  "hard_forbidden_patterns": [
+    {
+      "rule_id": "ENG-TODO",
+      "pattern": "\\b(?:TODO|TBD|FIXME)\\b|\\[待填[^\\]]*\\]|\\{\\{[^}]+\\}\\}",
+      "message": "提示词含未填充的草稿占位符"
+    }
   ],
-  "hooks": []
+  "soft_warning_patterns": [
+    {
+      "rule_id": "ADV-MOTION-IN-STILL",
+      "pattern": "缓慢推镜|慢推镜|推镜头|拉镜头|环绕拍摄|一镜到底|跟拍|甩镜头",
+      "message": "静态底图提示词中出现视频运镜动词，请确认是在表达静态构图而非要求图片运动"
+    },
+    {
+      "rule_id": "ADV-BUZZWORD",
+      "pattern": "\\b(?:8K|16K)\\b|masterpiece|best\\s*quality|ultra\\s*detailed",
+      "message": "建议用具体焦段、动机光源与材质颗粒替代低信息量画质空词"
+    }
+  ],
+  "hooks": ["camera_prestaging_advisory"]
 }
-

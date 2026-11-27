@@ -1,13 +1,36 @@
 {
   "id": "nano-banana-2.1",
-  "name": "Nano Banana 2.1",
+  "name": "Nano Banana 2.1 (复杂构图/文字/多视角救场)",
   "category": "image",
   "role": "fallback",
   "status": "active",
   "last_verified": "2026-11-27",
   "stale_after_days": 45,
-  "capabilities": {"languages": ["en"], "require_cn_translation_when_en": true, "max_refs": 8, "resolutions": ["1K", "2K"], "aspect_ratios": ["9:16", "16:9", "1:1"]},
-  "hard_forbidden_patterns": [],
-  "soft_warning_patterns": []
+  "capabilities": {
+    "languages": ["en"],
+    "require_cn_translation_when_en": true,
+    "max_refs": 8,
+    "resolutions": ["1K", "2K"],
+    "aspect_ratios": ["1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2"]
+  },
+  "advisory": {
+    "soft_min_chars": 40,
+    "soft_max_chars": 1200,
+    "check_ref_role_assignment": true
+  },
+  "hard_forbidden_patterns": [
+    {
+      "rule_id": "ENG-TODO",
+      "pattern": "\\b(?:TODO|TBD|FIXME)\\b|\\[待填[^\\]]*\\]|\\{\\{[^}]+\\}\\}",
+      "message": "Prompt contains an unfinished placeholder"
+    }
+  ],
+  "soft_warning_patterns": [
+    {
+      "rule_id": "ADV-BUZZWORD",
+      "pattern": "\\b(?:8K|16K|masterpiece|best\\s+quality|ultra\\s+detailed)\\b",
+      "message": "Replace generic quality buzzwords with lens, lighting direction, and material texture"
+    }
+  ],
+  "hooks": ["camera_prestaging_advisory"]
 }
-

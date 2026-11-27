@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import tempfile
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +16,10 @@ from .registry import REGISTRY_ROOT, load_models, load_platforms
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROJECTS_ROOT = REPO_ROOT / "projects"
 SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
+UNIT_ID_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?!\.)){0,62}[A-Za-z0-9_-]?$")
+ENTITY_GROUPS = {"actors", "spaces", "props"}
+VALID_REVIEW_STATUSES = {"approved", "revise", "fallback"}
+VALID_FALLBACK_ROUTES = {"scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"}
 MANIFEST_LOCK = RLock()
 
 
@@ -26,6 +31,13 @@ def utcnow() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def validate_unit_id(unit_id: str) -> str:
+    cleaned = str(unit_id or "").strip()
+    if not cleaned or not UNIT_ID_RE.fullmatch(cleaned) or cleaned.endswith("."):
+        raise ManifestError(f"Invalid unit id: {unit_id!r}")
+    return cleaned
+
+
 def project_dir(slug: str, projects_root: Path | None = None) -> Path:
     if not SLUG_RE.fullmatch(slug):
         raise ManifestError("Project slug must contain only letters, numbers, '_' or '-'")
@@ -34,13 +46,28 @@ def project_dir(slug: str, projects_root: Path | None = None) -> Path:
 
 def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp")
     encoded = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
-    with tmp.open("wb") as handle:
-        handle.write(encoded)
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(tmp, path)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            tmp_path = Path(handle.name)
+            handle.write(encoded)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
     try:
         directory_fd = os.open(path.parent, os.O_RDONLY)
         try:
@@ -65,6 +92,11 @@ def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any
         raise ManifestError(f"Invalid manifest for {slug}: {exc}") from exc
     if not isinstance(data, dict) or data.get("schema_version") != "1.0":
         raise ManifestError(f"Unsupported manifest schema for {slug}")
+    data.setdefault("entities", {"actors": {}, "spaces": {}, "props": {}})
+    for group in ENTITY_GROUPS:
+        data["entities"].setdefault(group, {})
+    data.setdefault("acts", {})
+    data.setdefault("units", {})
     return data
 
 
@@ -83,8 +115,11 @@ def init_project(
     root = registry_root or REGISTRY_ROOT
     if platform not in load_platforms(root):
         raise ManifestError(f"Unknown platform: {platform}")
-    if image_model not in load_models(root):
+    models = load_models(root)
+    if image_model not in models:
         raise ManifestError(f"Unknown image model: {image_model}")
+    if models[image_model].get("category") not in (None, "image"):
+        raise ManifestError(f"Model is not an image model: {image_model}")
     directory = project_dir(slug, projects_root)
     if (directory / "manifest.json").exists():
         raise ManifestError(f"Project already exists: {slug}")
@@ -105,6 +140,7 @@ def init_project(
         "entities": {"actors": {}, "spaces": {}, "props": {}},
         "acts": {},
         "units": {},
+        "last_lint": None,
     }
     save_manifest(slug, data, projects_root)
     script = directory / "01_script_pack.md"
@@ -113,25 +149,108 @@ def init_project(
 
 
 def lock_script(slug: str, projects_root: Path | None = None) -> dict[str, Any]:
-    directory = project_dir(slug, projects_root)
-    script = directory / "01_script_pack.md"
-    try:
-        body = script.read_text(encoding="utf-8")
-    except FileNotFoundError as exc:
-        raise ManifestError("01_script_pack.md does not exist") from exc
-    meaningful = [line for line in body.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-    if not meaningful:
-        raise ManifestError("01_script_pack.md has no script content")
-    data = load_manifest(slug, projects_root)
-    data["project"]["script_locked"] = True
-    data["project"]["script_locked_at"] = utcnow()
-    save_manifest(slug, data, projects_root)
-    return data
+    with MANIFEST_LOCK:
+        directory = project_dir(slug, projects_root)
+        script = directory / "01_script_pack.md"
+        try:
+            body = script.read_text(encoding="utf-8")
+        except FileNotFoundError as exc:
+            raise ManifestError("01_script_pack.md does not exist") from exc
+        meaningful = [line for line in body.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+        if not meaningful:
+            raise ManifestError("01_script_pack.md has no script content")
+        data = load_manifest(slug, projects_root)
+        data["project"]["script_locked"] = True
+        data["project"]["script_locked_at"] = utcnow()
+        save_manifest(slug, data, projects_root)
+        return data
+
+
+def _merge_entity(existing: dict[str, Any] | None, incoming: dict[str, Any], group: str) -> dict[str, Any]:
+    merged = deepcopy(existing) if existing else {}
+    if group == "actors":
+        merged.setdefault("name", incoming.get("name", ""))
+        merged.setdefault("anchors", [])
+        merged.setdefault("voice_profile", {"tone_notes": "", "ref_audio_path": None})
+        if "name" in incoming and incoming["name"]:
+            merged["name"] = str(incoming["name"])
+        if "anchors" in incoming and incoming["anchors"] is not None:
+            merged["anchors"] = [str(item) for item in incoming["anchors"]]
+        voice = incoming.get("voice_profile")
+        if isinstance(voice, dict):
+            if "tone_notes" in voice and voice["tone_notes"] is not None:
+                merged["voice_profile"]["tone_notes"] = str(voice["tone_notes"])
+            if "ref_audio_path" in voice:
+                merged["voice_profile"]["ref_audio_path"] = voice["ref_audio_path"]
+        if "tone_notes" in incoming and incoming["tone_notes"] is not None:
+            merged["voice_profile"]["tone_notes"] = str(incoming["tone_notes"])
+        if "ref_audio_path" in incoming:
+            merged["voice_profile"]["ref_audio_path"] = incoming["ref_audio_path"]
+    elif group == "spaces":
+        merged.setdefault("name", incoming.get("name", ""))
+        merged.setdefault("master_asset", None)
+        merged.setdefault("angle_plates", [])
+        if "name" in incoming and incoming["name"]:
+            merged["name"] = str(incoming["name"])
+        if "master_asset" in incoming:
+            merged["master_asset"] = incoming["master_asset"]
+        if "angle_plates" in incoming and incoming["angle_plates"] is not None:
+            merged["angle_plates"] = [str(item) for item in incoming["angle_plates"]]
+    elif group == "props":
+        merged.setdefault("name", incoming.get("name", ""))
+        merged.setdefault("anchor_asset", None)
+        merged.setdefault("states", {})
+        if "name" in incoming and incoming["name"]:
+            merged["name"] = str(incoming["name"])
+        if "anchor_asset" in incoming:
+            merged["anchor_asset"] = incoming["anchor_asset"]
+        if isinstance(incoming.get("states"), dict):
+            merged["states"].update({str(k): str(v) for k, v in incoming["states"].items()})
+    return merged
+
+
+def upsert_entity(
+    slug: str,
+    group: str,
+    entity_id: str,
+    payload: dict[str, Any],
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    if group not in ENTITY_GROUPS:
+        raise ManifestError(f"Unknown entity group: {group} (expected actors, spaces, or props)")
+    clean_id = validate_unit_id(entity_id)
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        bucket = data["entities"].setdefault(group, {})
+        bucket[clean_id] = _merge_entity(bucket.get(clean_id), payload, group)
+        save_manifest(slug, data, projects_root)
+        return data
+
+
+def _mark_dependents_dirty(units: dict[str, dict[str, Any]], changed_ids: set[str]) -> list[str]:
+    affected: list[str] = []
+    if not changed_ids:
+        return affected
+    for uid, unit in units.items():
+        if uid in changed_ids:
+            continue
+        deps = set(unit.get("depends_on") or []) | set(unit.get("refs") or [])
+        if changed_ids.intersection(deps):
+            unit["dirty"] = True
+            unit["review_status"] = "pending"
+            unit["approved_version"] = None
+            affected.append(uid)
+    return affected
 
 
 def _preserve_runtime_fields(incoming: dict[str, Any], old: dict[str, Any] | None) -> dict[str, Any]:
     merged = deepcopy(incoming)
-    defaults = {
+    defaults: dict[str, Any] = {
+        "layer": "shot",
+        "kind": "image",
+        "refs": [],
+        "depends_on": list(merged.get("refs") or []),
+        "aux_inputs": [],
         "dirty": False,
         "lint_status": "UNRUN",
         "review_status": "pending",
@@ -145,7 +264,21 @@ def _preserve_runtime_fields(incoming: dict[str, Any], old: dict[str, Any] | Non
     if old:
         for key in ("versions", "approved_version", "review_status", "review_note", "fallback_route"):
             merged[key] = deepcopy(old.get(key, merged[key]))
-        if old.get("prompt") == merged.get("prompt") and old.get("refs") == merged.get("refs"):
+        # Preserve runtime-uploaded scribble markups while keeping any explicitly declared aux_inputs.
+        preserved_aux = list(old.get("aux_inputs") or [])
+        for item in merged.get("aux_inputs") or []:
+            if item not in preserved_aux:
+                preserved_aux.append(item)
+        merged["aux_inputs"] = preserved_aux
+        unchanged = (
+            old.get("prompt") == merged.get("prompt")
+            and old.get("prompt_cn") == merged.get("prompt_cn")
+            and old.get("refs") == merged.get("refs")
+            and old.get("model") == merged.get("model")
+            and old.get("aspect_ratio") == merged.get("aspect_ratio")
+            and old.get("resolution") == merged.get("resolution")
+        )
+        if unchanged:
             merged["dirty"] = bool(old.get("dirty", False))
             merged["lint_status"] = old.get("lint_status", "UNRUN")
         else:
@@ -154,38 +287,78 @@ def _preserve_runtime_fields(incoming: dict[str, Any], old: dict[str, Any] | Non
     return merged
 
 
+def _auto_link_unit_to_entity(data: dict[str, Any], unit: dict[str, Any]) -> None:
+    if unit.get("layer") != "entity":
+        return
+    group = str(unit.get("entity_group") or "").strip()
+    entity_id = str(unit.get("entity_id") or "").strip()
+    if group not in ENTITY_GROUPS or not entity_id:
+        return
+    clean_entity_id = validate_unit_id(entity_id)
+    bucket = data["entities"].setdefault(group, {})
+    existing = bucket.get(clean_entity_id)
+    uid = unit["id"]
+    if group == "actors":
+        entry = _merge_entity(existing, {"name": existing.get("name", clean_entity_id) if existing else clean_entity_id}, "actors")
+        if uid not in entry["anchors"]:
+            entry["anchors"].append(uid)
+        bucket[clean_entity_id] = entry
+    elif group == "spaces":
+        entry = _merge_entity(existing, {"name": existing.get("name", clean_entity_id) if existing else clean_entity_id}, "spaces")
+        if "MASTER" in uid.upper() and not entry.get("master_asset"):
+            entry["master_asset"] = uid
+        elif uid != entry.get("master_asset") and uid not in entry["angle_plates"]:
+            entry["angle_plates"].append(uid)
+        bucket[clean_entity_id] = entry
+    elif group == "props":
+        entry = _merge_entity(existing, {"name": existing.get("name", clean_entity_id) if existing else clean_entity_id}, "props")
+        if not entry.get("anchor_asset"):
+            entry["anchor_asset"] = uid
+        bucket[clean_entity_id] = entry
+
+
 def sync_units(
     slug: str,
     units: Iterable[dict[str, Any]],
     arcs: dict[str, list[str]] | None = None,
     projects_root: Path | None = None,
+    entities: Iterable[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    data = load_manifest(slug, projects_root)
-    if not data["project"].get("script_locked"):
-        raise ManifestError("Script must be locked before syncing storyboard prompts")
-    old_units = data.setdefault("units", {})
-    changed_entities: set[str] = set()
-    for incoming in units:
-        unit_id = str(incoming.get("id", ""))
-        if not unit_id:
-            raise ManifestError("Every unit needs an id")
-        old = old_units.get(unit_id)
-        merged = _preserve_runtime_fields(incoming, old)
-        old_units[unit_id] = merged
-        if merged.get("layer") == "entity" and old and (
-            old.get("prompt") != merged.get("prompt") or old.get("refs") != merged.get("refs")
-        ):
-            changed_entities.add(unit_id)
-    if changed_entities:
-        for unit in old_units.values():
-            if changed_entities.intersection(set(unit.get("depends_on", []))):
-                unit["dirty"] = True
-                unit["review_status"] = "pending"
-                unit["approved_version"] = None
-    for act_id, visual_arc in (arcs or {}).items():
-        data.setdefault("acts", {}).setdefault(act_id, {"title": f"Act {act_id}"})["visual_arc"] = visual_arc
-    save_manifest(slug, data, projects_root)
-    return data
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        if not data["project"].get("script_locked"):
+            raise ManifestError("Script must be locked before syncing storyboard prompts")
+        for entity in entities or ():
+            group = str(entity.get("group", "")).strip()
+            eid = validate_unit_id(str(entity.get("id", "")))
+            if group not in ENTITY_GROUPS:
+                raise ManifestError(f"Unknown entity group for {eid}: {group}")
+            bucket = data["entities"].setdefault(group, {})
+            bucket[eid] = _merge_entity(bucket.get(eid), entity, group)
+        old_units = data.setdefault("units", {})
+        changed_entities: set[str] = set()
+        for incoming in units:
+            unit_id = validate_unit_id(str(incoming.get("id", "")))
+            normalized = deepcopy(incoming)
+            normalized["id"] = unit_id
+            if not normalized.get("model"):
+                normalized["model"] = data["project"].get("default_image_model")
+            old = old_units.get(unit_id)
+            merged = _preserve_runtime_fields(normalized, old)
+            old_units[unit_id] = merged
+            _auto_link_unit_to_entity(data, merged)
+            if merged.get("layer") in {"entity", "hero"} and old and (
+                old.get("prompt") != merged.get("prompt")
+                or old.get("refs") != merged.get("refs")
+                or old.get("model") != merged.get("model")
+            ):
+                changed_entities.add(unit_id)
+        _mark_dependents_dirty(old_units, changed_entities)
+        for act_id, visual_arc in (arcs or {}).items():
+            act_key = str(act_id)
+            data.setdefault("acts", {}).setdefault(act_key, {"title": f"Act {act_key}"})["visual_arc"] = visual_arc
+        save_manifest(slug, data, projects_root)
+        return data
 
 
 def known_asset_ids(data: dict[str, Any]) -> set[str]:
@@ -206,24 +379,51 @@ def known_asset_ids(data: dict[str, Any]) -> set[str]:
     return ids
 
 
-def phase4_status(data: dict[str, Any]) -> tuple[bool, list[str]]:
+def _approved_file_missing(unit: dict[str, Any], project_root: Path | None) -> bool:
+    if project_root is None:
+        return False
+    approved = unit.get("approved_version")
+    record = next((item for item in unit.get("versions", []) if item.get("version") == approved), None)
+    if not record or not record.get("file"):
+        return True
+    base = project_root.resolve()
+    target = (base / str(record["file"])).resolve()
+    return (target != base and base not in target.parents) or not target.is_file()
+
+
+def phase4_status(
+    data: dict[str, Any],
+    project_root: Path | None = None,
+    act: str | None = None,
+) -> tuple[bool, list[str]]:
     blockers: list[str] = []
     if not data.get("project", {}).get("script_locked"):
         blockers.append("script-not-locked")
     units = data.get("units", {})
     hero = units.get("HERO-LOOKDEV")
-    if not hero or hero.get("review_status") != "approved" or hero.get("dirty"):
+    if not hero or hero.get("review_status") != "approved" or hero.get("dirty") or not hero.get("approved_version"):
         blockers.append("HERO-LOOKDEV")
     elif hero.get("lint_status") != "PASS":
         blockers.append("HERO-LOOKDEV:lint")
-    shots = [u for u in units.values() if u.get("layer") == "shot" and u.get("kind", "image") == "image"]
+    elif _approved_file_missing(hero, project_root):
+        blockers.append("HERO-LOOKDEV:file-missing")
+    shots = [
+        u
+        for u in units.values()
+        if u.get("layer") == "shot"
+        and u.get("kind", "image") == "image"
+        and (act is None or str(u.get("act", "")) == str(act))
+    ]
     if not shots:
         blockers.append("no-shot-keyframes")
     for unit in shots:
+        uid = str(unit.get("id"))
         if unit.get("review_status") != "approved" or unit.get("dirty") or not unit.get("approved_version"):
-            blockers.append(str(unit.get("id")))
+            blockers.append(uid)
         elif unit.get("lint_status") != "PASS":
-            blockers.append(f"{unit.get('id')}:lint")
+            blockers.append(f"{uid}:lint")
+        elif _approved_file_missing(unit, project_root):
+            blockers.append(f"{uid}:file-missing")
     return not blockers, blockers
 
 
@@ -236,24 +436,35 @@ def set_review(
     fallback_route: str | None = None,
     projects_root: Path | None = None,
 ) -> dict[str, Any]:
-    if status not in {"approved", "revise", "fallback"}:
+    if status not in VALID_REVIEW_STATUSES:
         raise ManifestError(f"Invalid review status: {status}")
-    data = load_manifest(slug, projects_root)
-    try:
-        unit = data["units"][unit_id]
-    except KeyError as exc:
-        raise ManifestError(f"Unknown unit: {unit_id}") from exc
-    if version and version not in {item.get("version") for item in unit.get("versions", [])}:
-        raise ManifestError(f"Unknown version {version} for {unit_id}")
-    if status == "approved" and not version:
-        version = unit.get("versions", [{}])[-1].get("version") if unit.get("versions") else None
-    if status == "approved" and not version:
-        raise ManifestError("Approval requires an ingested version")
-    unit["review_status"] = status
-    unit["review_note"] = note
-    unit["fallback_route"] = fallback_route if status == "fallback" else None
-    unit["approved_version"] = version if status == "approved" else None
-    unit["dirty"] = False if status == "approved" else unit.get("dirty", False)
-    save_manifest(slug, data, projects_root)
-    return data
-
+    if status == "fallback" and fallback_route is not None and fallback_route not in VALID_FALLBACK_ROUTES:
+        raise ManifestError(f"Invalid fallback route: {fallback_route}")
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        try:
+            unit = data["units"][unit_id]
+        except KeyError as exc:
+            raise ManifestError(f"Unknown unit: {unit_id}") from exc
+        if version and version not in {item.get("version") for item in unit.get("versions", [])}:
+            raise ManifestError(f"Unknown version {version} for {unit_id}")
+        if status == "approved" and not version:
+            version = unit.get("versions", [{}])[-1].get("version") if unit.get("versions") else None
+        if status == "approved" and not version:
+            raise ManifestError("Approval requires an ingested version")
+        previous_approved = unit.get("approved_version")
+        unit["review_status"] = status
+        unit["review_note"] = note
+        unit["fallback_route"] = fallback_route if status == "fallback" else None
+        unit["approved_version"] = version if status == "approved" else None
+        unit["dirty"] = False if status == "approved" else unit.get("dirty", False)
+        # If an upstream entity/hero switches to a new approved version, mark downstream dependents dirty.
+        if (
+            status == "approved"
+            and unit.get("layer") in {"entity", "hero"}
+            and previous_approved is not None
+            and previous_approved != version
+        ):
+            _mark_dependents_dirty(data["units"], {unit_id})
+        save_manifest(slug, data, projects_root)
+        return data

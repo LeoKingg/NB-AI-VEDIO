@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+from copy import deepcopy
 from pathlib import Path
 
 from engine.ingest import attach_markup, scan_inbox
@@ -18,8 +19,9 @@ from engine.manifest import (
     save_manifest,
     set_review,
     sync_units,
+    upsert_entity,
 )
-from engine.parser import ParseError, parse_storyboard
+from engine.parser import ParseError, parse_document
 from engine.ref_intake import intake_reference
 from engine.registry import RegistryError, freshness_issues
 from engine.server import export_html, make_server
@@ -42,29 +44,89 @@ def command_lock(args) -> None:
     emit({"status": "locked", "locked_at": data["project"]["script_locked_at"]})
 
 
+def command_entity(args) -> None:
+    payload: dict = {"name": args.name}
+    if args.anchors:
+        payload["anchors"] = [item.strip() for item in args.anchors.split(",") if item.strip()]
+    if args.tone is not None:
+        payload["tone_notes"] = args.tone
+    if args.ref_audio is not None:
+        payload["ref_audio_path"] = args.ref_audio
+    if args.master is not None:
+        payload["master_asset"] = args.master
+    if args.angle_plates:
+        payload["angle_plates"] = [item.strip() for item in args.angle_plates.split(",") if item.strip()]
+    if args.anchor_asset is not None:
+        payload["anchor_asset"] = args.anchor_asset
+    if args.states:
+        try:
+            parsed_states = json.loads(args.states)
+        except json.JSONDecodeError as exc:
+            raise ManifestError(f"Invalid --states JSON: {exc}") from exc
+        if not isinstance(parsed_states, dict):
+            raise ManifestError("--states must be a JSON object")
+        payload["states"] = parsed_states
+    data = upsert_entity(args.slug, args.group, args.entity_id, payload)
+    emit({"status": "upserted", "group": args.group, "entity_id": args.entity_id, "entity": data["entities"][args.group][args.entity_id]})
+
+
 def command_sync(args) -> None:
-    units, arcs = parse_storyboard(Path(args.file))
-    data = sync_units(args.slug, units, arcs)
-    emit({"status": "synced", "units": len(units), "arcs": len(arcs), "total_units": len(data["units"])})
+    units, arcs, entities = parse_document(Path(args.file))
+    data = sync_units(args.slug, units, arcs, entities=entities)
+    emit(
+        {
+            "status": "synced",
+            "units": len(units),
+            "arcs": len(arcs),
+            "entities": len(entities),
+            "total_units": len(data["units"]),
+        }
+    )
 
 
 def command_lint(args) -> None:
     data = load_manifest(args.slug)
+    persist = True
     if args.file:
-        units, arcs = parse_storyboard(Path(args.file))
-        if not data["project"].get("script_locked"):
-            pass
+        units, arcs, entities = parse_document(Path(args.file))
+        if data["project"].get("script_locked"):
+            data = sync_units(args.slug, units, arcs, entities=entities)
         else:
-            data = sync_units(args.slug, units, arcs)
-    findings = lint_manifest(data, project_root=project_dir(args.slug))
+            # Preview-lint unlocked storyboard in memory without writing to manifest.
+            persist = False
+            preview = deepcopy(data)
+            for ent in entities:
+                group = ent.get("group")
+                if group in preview["entities"]:
+                    preview["entities"][group][ent["id"]] = ent
+            for unit in units:
+                preview["units"][unit["id"]] = unit
+            data = preview
+
+    selected_ids: set[str] | None = None
+    if args.unit:
+        selected_ids = {args.unit}
+    elif args.layer:
+        selected_ids = {uid for uid, u in data.get("units", {}).items() if u.get("layer") == args.layer}
+
+    findings = lint_manifest(
+        data,
+        project_root=project_dir(args.slug),
+        mode=args.mode,
+        unit_ids=selected_ids,
+    )
     result = summary(findings)
-    p0_by_unit = {finding.unit_id for finding in findings if finding.level == "P0" and finding.unit_id}
-    for unit_id, unit in data.get("units", {}).items():
-        unit["lint_status"] = "FAIL" if unit_id in p0_by_unit else "PASS"
-    save_manifest(args.slug, data)
+    if persist:
+        p0_by_unit = {finding.unit_id for finding in findings if finding.level == "P0" and finding.unit_id}
+        target_ids = selected_ids if selected_ids is not None else set(data.get("units", {}).keys())
+        for unit_id in target_ids:
+            if unit_id in data.get("units", {}):
+                data["units"][unit_id]["lint_status"] = "FAIL" if unit_id in p0_by_unit else "PASS"
+        data["last_lint"] = {"mode": args.mode, **result}
+        save_manifest(args.slug, data)
     emit(result, args.json)
     if result["status"] != "PASS":
-        raise SystemExit(2)
+        raise SystemExit(1)
 
 
 def command_ingest(args) -> None:
@@ -99,13 +161,26 @@ def command_export(args) -> None:
 
 def command_status(args) -> None:
     data = load_manifest(args.slug)
-    ready, blockers = phase4_status(data)
-    emit({
-        "project": data["project"],
-        "unit_count": len(data.get("units", {})),
-        "phase4_ready": ready,
-        "phase4_blockers": blockers,
-    })
+    ready, blockers = phase4_status(data, project_root=project_dir(args.slug))
+    units = list(data.get("units", {}).values())
+    counts = {
+        "approved": sum(1 for u in units if u.get("review_status") == "approved"),
+        "revise": sum(1 for u in units if u.get("review_status") == "revise"),
+        "fallback": sum(1 for u in units if u.get("review_status") == "fallback"),
+        "pending": sum(1 for u in units if u.get("review_status") == "pending"),
+    }
+    hero = data.get("units", {}).get("HERO-LOOKDEV")
+    emit(
+        {
+            "project": data["project"],
+            "unit_count": len(units),
+            "hero_approved": bool(hero and hero.get("review_status") == "approved" and not hero.get("dirty")),
+            "review_counts": counts,
+            "dirty_units": [u["id"] for u in units if u.get("dirty")],
+            "phase4_ready": ready,
+            "phase4_blockers": blockers,
+        }
+    )
 
 
 def command_freshness(args) -> None:
@@ -122,44 +197,86 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
 
     item = sub.add_parser("init", help="create a creator project")
-    item.add_argument("slug"); item.add_argument("--title", required=True)
-    item.add_argument("--platform", default="douyin-9x16"); item.add_argument("--image-model", default="seedream-5.5")
+    item.add_argument("slug")
+    item.add_argument("--title", required=True)
+    item.add_argument("--platform", default="douyin-9x16")
+    item.add_argument("--image-model", default="seedream-5.5")
     item.set_defaults(func=command_init)
 
     item = sub.add_parser("lock-script", help="lock a non-empty script pack")
-    item.add_argument("slug"); item.set_defaults(func=command_lock)
+    item.add_argument("slug")
+    item.set_defaults(func=command_lock)
 
-    item = sub.add_parser("sync", help="incrementally sync storyboard prompt blocks")
-    item.add_argument("slug"); item.add_argument("--file", required=True); item.set_defaults(func=command_sync)
+    item = sub.add_parser("entity", help="register or update an actor, space, or prop entity")
+    item.add_argument("slug")
+    item.add_argument("group", choices=["actors", "spaces", "props"])
+    item.add_argument("entity_id")
+    item.add_argument("--name", required=True)
+    item.add_argument("--anchors", help="comma-separated actor anchor unit IDs")
+    item.add_argument("--tone", help="voice tone description for actors")
+    item.add_argument("--ref-audio", help="optional local reference audio path for actors")
+    item.add_argument("--master", help="space master asset unit ID")
+    item.add_argument("--angle-plates", help="comma-separated space angle plate unit IDs")
+    item.add_argument("--anchor-asset", help="prop reference asset unit ID")
+    item.add_argument("--states", help='prop state mapping JSON, e.g. \'{"S0":"lit","S1":"off"}\'')
+    item.set_defaults(func=command_entity)
+
+    item = sub.add_parser("sync", help="incrementally sync storyboard units, arcs, and entities")
+    item.add_argument("slug")
+    item.add_argument("--file", required=True)
+    item.set_defaults(func=command_sync)
 
     item = sub.add_parser("lint", help="run deterministic P0 and advisory P1 gates")
-    item.add_argument("slug"); item.add_argument("--file"); item.add_argument("--json", action="store_true"); item.set_defaults(func=command_lint)
+    item.add_argument("slug")
+    item.add_argument("--file")
+    item.add_argument("--mode", default="ready", choices=["ready", "plan"])
+    item.add_argument("--layer", choices=["entity", "hero", "shot"])
+    item.add_argument("--unit", help="lint only a specific unit ID")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_lint)
 
     item = sub.add_parser("ingest", help="scan the project inbox")
-    item.add_argument("slug"); item.set_defaults(func=command_ingest)
+    item.add_argument("slug")
+    item.set_defaults(func=command_ingest)
 
     item = sub.add_parser("attach-markup", help="attach a scribble image")
-    item.add_argument("slug"); item.add_argument("unit_id"); item.add_argument("image_path"); item.set_defaults(func=command_attach_markup)
+    item.add_argument("slug")
+    item.add_argument("unit_id")
+    item.add_argument("image_path")
+    item.set_defaults(func=command_attach_markup)
 
     item = sub.add_parser("review", help="record an approved/revise/fallback decision")
-    item.add_argument("slug"); item.add_argument("unit_id"); item.add_argument("--status", required=True, choices=["approved", "revise", "fallback"])
-    item.add_argument("--version"); item.add_argument("--note", default=""); item.add_argument("--fallback-route", choices=["scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"])
+    item.add_argument("slug")
+    item.add_argument("unit_id")
+    item.add_argument("--status", required=True, choices=["approved", "revise", "fallback"])
+    item.add_argument("--version")
+    item.add_argument("--note", default="")
+    item.add_argument("--fallback-route", choices=["scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"])
     item.set_defaults(func=command_review)
 
     item = sub.add_parser("serve", help="start the local darkroom workbench")
-    item.add_argument("slug"); item.add_argument("--host", default="127.0.0.1"); item.add_argument("--port", type=int, default=8765); item.set_defaults(func=command_serve)
+    item.add_argument("slug")
+    item.add_argument("--host", default="127.0.0.1")
+    item.add_argument("--port", type=int, default=8765)
+    item.set_defaults(func=command_serve)
 
     item = sub.add_parser("export-html", help="export a read-only offline workbench")
-    item.add_argument("slug"); item.set_defaults(func=command_export)
+    item.add_argument("slug")
+    item.set_defaults(func=command_export)
 
     item = sub.add_parser("status", help="show production-gate status")
-    item.add_argument("slug"); item.set_defaults(func=command_status)
+    item.add_argument("slug")
+    item.set_defaults(func=command_status)
 
     item = sub.add_parser("check-freshness", help="check registry verification dates")
     item.set_defaults(func=command_freshness)
 
     item = sub.add_parser("intake-ref", help="extract a reference-video contact sheet")
-    item.add_argument("slug"); item.add_argument("video_path"); item.add_argument("--threshold", type=float, default=0.35); item.add_argument("--interval", type=float, default=2.0); item.set_defaults(func=command_intake_ref)
+    item.add_argument("slug")
+    item.add_argument("video_path")
+    item.add_argument("--threshold", type=float, default=0.35)
+    item.add_argument("--interval", type=float, default=2.0)
+    item.set_defaults(func=command_intake_ref)
     return parser
 
 
@@ -175,4 +292,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
