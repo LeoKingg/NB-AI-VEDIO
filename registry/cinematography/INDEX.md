@@ -22,7 +22,7 @@
 | **支柱 4** | [`04_camera_movement_and_prestaging.md`](04_camera_movement_and_prestaging.md) | 10 类动机运镜图谱、AI 视频安全幅度边界、**M1 静态底图反向预埋硬规则**与双槽 `start + end` 判定 |
 | **支柱 5** | [`05_editing_and_rhythm.md`](05_editing_and_rhythm.md) | 剪辑句法（动作/视线/景别阶梯）、听者反应镜优先、呼吸留白防站桩、J/L-Cut 声画错位预埋、全幕 Visual Arc |
 
-## 六大可扩展特殊场景战术库（`special-scenarios/`）
+## 七大可扩展特殊场景战术库（`special-scenarios/`，按需加载）
 | 物理/光学挑战家族 | 文件 | 覆盖高难实战场景 |
 | :--- | :--- | :--- |
 | **A. 密闭受限空间** | [`confined-spaces.md`](special-scenarios/confined-spaces.md) | 出租车/私家车 4 机位、电梯间、狭窄走廊、楼梯井、小隔间 |
@@ -31,3 +31,4 @@
 | **D. 发光界面与文字交互** | [`screens-and-text.md`](special-scenarios/screens-and-text.md) | 暗环境手机/电脑面光反打、反应镜与信息特写拆镜、双引号短字、纸质文书 |
 | **E. 群像与复杂动作交互** | [`ensemble-and-contact.md`](special-scenarios/ensemble-and-contact.md) | 3+ 人纵深梯次站位、餐桌/会议室防空椅穿帮、递物与肢体接触 `start+end` 拆解 |
 | **F. 非常规与主观视角** | [`subjective-and-angles.md`](special-scenarios/subjective-and-angles.md) | 第一人称 POV、无脸纯手桌面俯拍、极低权力仰拍、门缝/百叶窗前景偷窥 |
+| **G. 动作冲突与高阶视听配方** | [`action-and-directing-patterns.md`](special-scenarios/action-and-directing-patterns.md) | 起势-撞击-反应拆镜、遮挡擦除藏切点、主观受击、6 套大师质感物理配方与抽帧/穿墙降维表 |

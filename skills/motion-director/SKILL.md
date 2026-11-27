@@ -34,5 +34,10 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
    - **同场连续露脸对白**：优先用 `Seedance 2.5` 长段（10–30s）同场装箱连拍，段内声纹天然锁死；
    - **跨段分拍露脸对白**：事先备好 3–5 秒角色标准干声（`voice_profile.ref_audio_path`）走多参考模式绑定，不依赖 `--first-frame` 纯文字跨段盲抽一致声纹。
 
+## 单镜锁首帧 vs 长段多镜连拍路由（M3 装箱判据）
+- **走 4–6 秒单镜首帧直驱（`--first-frame`）**：对首帧构图/文字道具/空间几何要求 100% 像素级锁死（空镜、特写、关键视觉定格、强架构单面窗），或只需极短情绪反应的独立镜头；
+- **走 10–20 秒长段多镜连拍（`Seedance 2.5` + `--ref`）**：同场连续对白（段内天然锁声纹）、需要复合运镜与镜内自然切镜（如前景闯入 → 缓推 → 切近景反应）的连续冲突戏，且可同步挂角色参考干声（`voice_profile.ref_audio_path`）；
+- **高烈度动作/强悬疑场**：按需调取 `registry/cinematography/special-scenarios/action-and-directing-patterns.md` 做短镜防穿模拆解与降维替代。
+
 ## 标准执行闭环
-1. 识图锚定首帧现状 → 2. 按镜头难度分层选模并定整数秒时长 → 3. 按 4 条铁律编译视频提示词并跑台词计时核验 → 4. 交专家 3 独立只读盲审（对照 `skills/gatekeeper-finisher/references/video-audit-rubric.md`）→ 5. 跑 `credit estimate` 报实价余额、经创作者明确同意后试拍/开拍 → 6. 逐秒抽帧与亲耳听审交付，免费本地拼接成片与烧录字幕。
+1. 识图锚定首帧现状 → 2. 判定单镜锁首帧/长段装箱路线并分层选模 → 3. 按 4 条铁律编译视频提示词并跑台词计时核验 → 4. 交专家 3 独立只读盲审（对照 `skills/gatekeeper-finisher/references/video-audit-rubric.md`）→ 5. 跑 `credit estimate` 报实价余额、经创作者明确同意后试拍/开拍 → 6. 逐秒抽帧与亲耳听审交付，免费本地拼接成片与烧录字幕。
