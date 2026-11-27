@@ -1,0 +1,6 @@
+{
+  "id": "cinema-16x9", "name": "横屏 16:9", "aspect_ratio": "16:9", "recommended_resolution": "1920x1080",
+  "last_verified": "2026-11-27", "stale_after_days": 90,
+  "safe_zone_margins_pct": {"top": 5, "right": 5, "bottom": 10, "left": 5}
+}
+

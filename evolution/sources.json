@@ -1,0 +1,9 @@
+{
+  "policy": "approval_required",
+  "review_interval_days": 30,
+  "sources": [
+    {"name": "OpenAI official documentation", "host": "openai.com", "authority": "official"},
+    {"name": "ByteDance/Seed official product documentation", "host": "volcengine.com", "authority": "official"}
+  ]
+}
+

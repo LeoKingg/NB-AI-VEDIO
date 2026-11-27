@@ -1,0 +1,7 @@
+{
+  "id": "seedance-2.0", "name": "Seedance 2.0", "category": "video", "role": "fallback", "status": "stub_m3",
+  "last_verified": "2026-11-27", "stale_after_days": 45,
+  "capabilities": {"languages": ["zh", "en"], "require_cn_translation_when_en": true, "max_refs": 10},
+  "hard_forbidden_patterns": [], "soft_warning_patterns": []
+}
+

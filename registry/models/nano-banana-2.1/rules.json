@@ -1,0 +1,13 @@
+{
+  "id": "nano-banana-2.1",
+  "name": "Nano Banana 2.1",
+  "category": "image",
+  "role": "fallback",
+  "status": "active",
+  "last_verified": "2026-11-27",
+  "stale_after_days": 45,
+  "capabilities": {"languages": ["en"], "require_cn_translation_when_en": true, "max_refs": 8, "resolutions": ["1K", "2K"], "aspect_ratios": ["9:16", "16:9", "1:1"]},
+  "hard_forbidden_patterns": [],
+  "soft_warning_patterns": []
+}
+

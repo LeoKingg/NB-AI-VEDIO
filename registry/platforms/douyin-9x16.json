@@ -1,0 +1,6 @@
+{
+  "id": "douyin-9x16", "name": "抖音竖屏 9:16", "aspect_ratio": "9:16", "recommended_resolution": "1080x1920",
+  "last_verified": "2026-11-27", "stale_after_days": 90,
+  "safe_zone_margins_pct": {"top": 8, "right": 7, "bottom": 15, "left": 7}
+}
+
