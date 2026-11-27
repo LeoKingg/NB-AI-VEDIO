@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import mimetypes
+import socket
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -13,6 +14,9 @@ from .linter import lint_manifest, summary as lint_summary
 from .manifest import (
     MANIFEST_LOCK,
     ManifestError,
+    generate_project_slug,
+    init_project,
+    list_projects,
     load_manifest,
     phase4_status,
     project_dir,
@@ -78,10 +82,27 @@ def _public_models(registry_root: Path | None) -> dict[str, dict[str, Any]]:
     raw = load_models(registry_root or REGISTRY_ROOT)
     sanitized: dict[str, dict[str, Any]] = {}
     for model_id, card in raw.items():
-        sanitized[model_id] = {
-            k: v for k, v in card.items() if k not in {"_path", "guide"}
-        }
+        sanitized[model_id] = {k: v for k, v in card.items() if k not in {"_path", "guide"}}
     return sanitized
+
+
+def _catalog_meta(projects_root: Path | None, registry_root: Path | None) -> dict[str, Any]:
+    platforms = load_platforms(registry_root or REGISTRY_ROOT)
+    models = _public_models(registry_root)
+    image_models = [
+        {"id": mid, "name": card.get("name", mid), "role": card.get("role", "primary")}
+        for mid, card in models.items()
+        if card.get("category") == "image" and card.get("status") == "active"
+    ]
+    platform_list = [
+        {"id": pid, "name": card.get("name", pid), "aspect_ratio": card.get("aspect_ratio", "")}
+        for pid, card in platforms.items()
+    ]
+    return {
+        "projects": list_projects(projects_root),
+        "platforms": platform_list,
+        "image_models": image_models,
+    }
 
 
 def build_state(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> dict[str, Any]:
@@ -99,7 +120,9 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             ),
         )
         platforms = load_platforms(registry_root or REGISTRY_ROOT)
+        catalog = _catalog_meta(projects_root, registry_root)
         return {
+            "empty": False,
             "manifest": manifest,
             "platform": platforms.get(manifest["project"].get("platform")),
             "models": _public_models(registry_root),
@@ -107,7 +130,25 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "phase4_blockers": blockers,
             "storyboard": storyboard,
             "breathing_warnings": _compute_breathing_warnings(storyboard),
+            "projects": catalog["projects"],
+            "platforms": catalog["platforms"],
+            "image_models": catalog["image_models"],
         }
+
+
+def build_empty_state(projects_root: Path | None = None, registry_root: Path | None = None) -> dict[str, Any]:
+    catalog = _catalog_meta(projects_root, registry_root)
+    return {
+        "empty": True,
+        "manifest": None,
+        "platform": None,
+        "models": _public_models(registry_root),
+        "phase4_ready": False,
+        "phase4_blockers": [],
+        "storyboard": [],
+        "breathing_warnings": {},
+        **catalog,
+    }
 
 
 def _extract_filename(query: dict[str, list[str]], headers: Any, default: str) -> str:
@@ -120,7 +161,30 @@ def _extract_filename(query: dict[str, list[str]], headers: Any, default: str) -
     return default
 
 
-def _handler(slug: str, projects_root: Path | None, registry_root: Path | None):
+def _resolve_slug(requested: str | None, default_slug: str | None, projects_root: Path | None) -> str | None:
+    if requested:
+        return requested
+    if default_slug:
+        return default_slug
+    existing = list_projects(projects_root)
+    return existing[0]["slug"] if existing else None
+
+
+def find_available_port(host: str, start_port: int, span: int = 25) -> int:
+    if start_port == 0:
+        return 0
+    for port in range(start_port, start_port + span):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            try:
+                sock.bind((host, port))
+                return port
+            except OSError:
+                continue
+    return start_port
+
+
+def _handler(default_slug: str | None, projects_root: Path | None, registry_root: Path | None):
     class Handler(BaseHTTPRequestHandler):
         server_version = "NB-AI-VEDIO/1.0"
 
@@ -149,8 +213,25 @@ def _handler(slug: str, projects_root: Path | None, registry_root: Path | None):
                 raise ManifestError("Body size must be between 1 byte and 32 MiB")
             return self.rfile.read(length)
 
+        def _serve_project_file(self, slug: str, relative: str) -> None:
+            base = project_dir(slug, projects_root).resolve()
+            target = (base / relative).resolve()
+            if target != base and base not in target.parents:
+                self._error(HTTPStatus.FORBIDDEN, "Path escapes project sandbox")
+                return
+            if not target.is_file():
+                self._error(HTTPStatus.NOT_FOUND, "File not found")
+                return
+            body = target.read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
         def do_GET(self) -> None:
             parsed = urlparse(self.path)
+            query = parse_qs(parsed.query)
             if parsed.path == "/":
                 body = render_workbench().encode("utf-8")
                 self.send_response(200)
@@ -159,28 +240,40 @@ def _handler(slug: str, projects_root: Path | None, registry_root: Path | None):
                 self.end_headers()
                 self.wfile.write(body)
                 return
+            if parsed.path == "/api/projects":
+                catalog = _catalog_meta(projects_root, registry_root)
+                active = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+                self._json({**catalog, "active_slug": active})
+                return
             if parsed.path == "/api/state":
                 try:
-                    self._json(build_state(slug, projects_root, registry_root))
+                    target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        self._json(build_empty_state(projects_root, registry_root))
+                        return
+                    self._json(build_state(target_slug, projects_root, registry_root))
                 except ManifestError as exc:
                     self._error(HTTPStatus.BAD_REQUEST, str(exc))
                 return
+            if parsed.path.startswith("/p/"):
+                rest = parsed.path[len("/p/"):]
+                if "/files/" in rest:
+                    raw_slug, raw_rel = rest.split("/files/", 1)
+                    try:
+                        self._serve_project_file(unquote(raw_slug), unquote(raw_rel))
+                    except ManifestError as exc:
+                        self._error(HTTPStatus.FORBIDDEN, str(exc))
+                    return
             if parsed.path.startswith("/files/"):
-                base = project_dir(slug, projects_root).resolve()
+                target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+                if not target_slug:
+                    self._error(HTTPStatus.NOT_FOUND, "No active project")
+                    return
                 relative = unquote(parsed.path[len("/files/"):])
-                target = (base / relative).resolve()
-                if target != base and base not in target.parents:
-                    self._error(HTTPStatus.FORBIDDEN, "Path escapes project sandbox")
-                    return
-                if not target.is_file():
-                    self._error(HTTPStatus.NOT_FOUND, "File not found")
-                    return
-                body = target.read_bytes()
-                self.send_response(200)
-                self.send_header("Content-Type", mimetypes.guess_type(target.name)[0] or "application/octet-stream")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                try:
+                    self._serve_project_file(target_slug, relative)
+                except ManifestError as exc:
+                    self._error(HTTPStatus.FORBIDDEN, str(exc))
                 return
             self._error(HTTPStatus.NOT_FOUND, "Not found")
 
@@ -188,12 +281,35 @@ def _handler(slug: str, projects_root: Path | None, registry_root: Path | None):
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
             try:
+                if parsed.path == "/api/projects":
+                    payload = json.loads(self._body().decode("utf-8"))
+                    title = str(payload.get("title") or "").strip()
+                    if not title:
+                        raise ManifestError("请填写短片片名")
+                    slug = str(payload.get("slug") or "").strip() or generate_project_slug(title, projects_root)
+                    platform = str(payload.get("platform") or "douyin-9x16")
+                    image_model = str(payload.get("image_model") or "seedream-5.5")
+                    with MANIFEST_LOCK:
+                        data = init_project(
+                            slug,
+                            title,
+                            platform=platform,
+                            image_model=image_model,
+                            projects_root=projects_root,
+                            registry_root=registry_root,
+                        )
+                    self._json({"slug": slug, "project": data["project"]}, HTTPStatus.CREATED)
+                    return
+
                 if parsed.path == "/api/upload":
+                    target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
                     unit_id = query.get("unit_id", [""])[0]
                     filename = _extract_filename(query, self.headers, "upload.png")
                     body = self._body()
                     result = ingest_bytes(
-                        slug,
+                        target_slug,
                         unit_id,
                         body,
                         filename,
@@ -204,19 +320,27 @@ def _handler(slug: str, projects_root: Path | None, registry_root: Path | None):
                     )
                     self._json(result, HTTPStatus.CREATED if not result.get("duplicate") else HTTPStatus.OK)
                     return
+
                 if parsed.path == "/api/upload-markup":
+                    target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
                     unit_id = query.get("unit_id", [""])[0]
                     filename = _extract_filename(query, self.headers, "markup.png")
                     body = self._body()
-                    relative = attach_markup_bytes(slug, unit_id, body, filename, projects_root)
+                    relative = attach_markup_bytes(target_slug, unit_id, body, filename, projects_root)
                     self._json({"file": relative}, HTTPStatus.CREATED)
                     return
+
                 if parsed.path == "/api/review":
                     content = self._body()
                     payload = json.loads(content.decode("utf-8"))
+                    target_slug = _resolve_slug(payload.get("project"), default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
                     unit_id = str(payload.get("unit_id", ""))
                     data = set_review(
-                        slug,
+                        target_slug,
                         unit_id,
                         str(payload.get("status", "")),
                         version=payload.get("version"),
@@ -224,19 +348,23 @@ def _handler(slug: str, projects_root: Path | None, registry_root: Path | None):
                         fallback_route=payload.get("fallback_route"),
                         projects_root=projects_root,
                     )
-                    ready, blockers = phase4_status(data, project_root=project_dir(slug, projects_root))
+                    ready, blockers = phase4_status(data, project_root=project_dir(target_slug, projects_root))
                     self._json({"unit": data["units"][unit_id], "phase4_ready": ready, "phase4_blockers": blockers})
                     return
+
                 if parsed.path == "/api/lint":
                     raw = self._body(allow_empty=True)
                     payload = json.loads(raw.decode("utf-8")) if raw else {}
+                    target_slug = _resolve_slug(payload.get("project") or query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
                     mode = str(payload.get("mode") or "ready")
                     with MANIFEST_LOCK:
-                        data = load_manifest(slug, projects_root)
+                        data = load_manifest(target_slug, projects_root)
                         findings = lint_manifest(
                             data,
                             registry_root=registry_root,
-                            project_root=project_dir(slug, projects_root),
+                            project_root=project_dir(target_slug, projects_root),
                             mode=mode,
                         )
                         result = lint_summary(findings)
@@ -244,9 +372,10 @@ def _handler(slug: str, projects_root: Path | None, registry_root: Path | None):
                         for uid, unit in data.get("units", {}).items():
                             unit["lint_status"] = "FAIL" if uid in p0_by_unit else "PASS"
                         data["last_lint"] = {"mode": mode, **result}
-                        save_manifest(slug, data, projects_root)
+                        save_manifest(target_slug, data, projects_root)
                     self._json(result)
                     return
+
                 self._error(HTTPStatus.NOT_FOUND, "Not found")
             except (ManifestError, ValueError, OSError, json.JSONDecodeError, UnicodeDecodeError) as exc:
                 self._error(HTTPStatus.BAD_REQUEST, str(exc))
@@ -255,13 +384,15 @@ def _handler(slug: str, projects_root: Path | None, registry_root: Path | None):
 
 
 def make_server(
-    slug: str,
+    slug: str | None = None,
     host: str = "127.0.0.1",
     port: int = 8765,
     projects_root: Path | None = None,
     registry_root: Path | None = None,
+    auto_port: bool = False,
 ) -> ThreadingHTTPServer:
-    return ThreadingHTTPServer((host, port), _handler(slug, projects_root, registry_root))
+    chosen_port = find_available_port(host, port) if auto_port else port
+    return ThreadingHTTPServer((host, chosen_port), _handler(slug, projects_root, registry_root))
 
 
 def export_html(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> Path:

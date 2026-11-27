@@ -12,5 +12,6 @@
 3. **人类与 Agent 永不手改 `projects/*/manifest.json`**：所有初始化、锁本、实体登记、分幕同步、入账与挑片裁决一律通过 `studio.py` 或本地暗房看板 HTTP API 完成，确保原子写盘与版本血统完整。
 4. **独立只读上下文盲审**：语义盲审优先派发独立只读子 Agent（或新上下文），仅输出 `PASS / FAIL`、单元 ID 与最小修正坐标。
 5. **双语可读铁律**：凡输出英文提示词（如 Nano Banana 2.1 / ChatGPT）或英文镜头术语，必须在 `prompt_cn` 或正文下方附带忠实中文对照。
+6. **创作者零命令行铁律（导演优先交互）**：创作者是非技术人员，**严禁要求创作者自己敲命令行、手写协议标记或阅读 JSON / 代码报错堆栈**。所有 `studio.py` 脚本调用、项目初始化、锁本、同步、门禁与启动暗房看板均由 AI 在后台自动执行；对话全程使用自然中文影视制片语言沟通，暗房启动后直接给出可点击网址与大白话下一步指引。
 
 Use the existing checkout. Do not create a worktree unless the user explicitly requests one. Runtime code and tests must use Python 3.10–3.13+ standard library only.

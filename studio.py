@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import threading
+import webbrowser
 from copy import deepcopy
 from pathlib import Path
 
@@ -144,9 +146,14 @@ def command_review(args) -> None:
 
 
 def command_serve(args) -> None:
-    server = make_server(args.slug, args.host, args.port)
+    server = make_server(args.slug, args.host, args.port, auto_port=bool(args.open))
     host, port = server.server_address
-    print(f"Workbench for {args.slug}: http://{host}:{port}/", flush=True)
+    url = f"http://{host}:{port}/"
+    label = args.slug or "多剧目工作台"
+    print(f"电影暗房已启动（{label}）：{url}", flush=True)
+    print("提示：保持本窗口开启，在浏览器中即可看图、拖图入账与挑片；关闭窗口即停止暗房。", flush=True)
+    if args.open:
+        threading.Timer(0.4, lambda: webbrowser.open(url)).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -254,10 +261,11 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--fallback-route", choices=["scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"])
     item.set_defaults(func=command_review)
 
-    item = sub.add_parser("serve", help="start the local darkroom workbench")
-    item.add_argument("slug")
+    item = sub.add_parser("serve", help="start the local darkroom workbench (multi-project hub or specific slug)")
+    item.add_argument("slug", nargs="?", default=None)
     item.add_argument("--host", default="127.0.0.1")
     item.add_argument("--port", type=int, default=8765)
+    item.add_argument("--open", action="store_true", help="auto-pick free port if busy and open default browser")
     item.set_defaults(func=command_serve)
 
     item = sub.add_parser("export-html", help="export a read-only offline workbench")

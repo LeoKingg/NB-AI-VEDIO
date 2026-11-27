@@ -104,6 +104,52 @@ def save_manifest(slug: str, data: dict[str, Any], projects_root: Path | None = 
     atomic_write_json(manifest_path(slug, projects_root), data)
 
 
+def generate_project_slug(title: str = "", projects_root: Path | None = None) -> str:
+    root = projects_root or PROJECTS_ROOT
+    ascii_part = re.sub(r"[^a-zA-Z0-9]+", "_", title.strip()).strip("_").lower()[:28]
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    base = f"{ascii_part}_{stamp}" if ascii_part and ascii_part[0].isalnum() else f"film_{stamp}"
+    candidate = base[:60]
+    suffix = 2
+    while (root / candidate / "manifest.json").exists():
+        candidate = f"{base[:54]}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def list_projects(projects_root: Path | None = None) -> list[dict[str, Any]]:
+    root = projects_root or PROJECTS_ROOT
+    if not root.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    for child in sorted(root.iterdir()):
+        if not child.is_dir() or not SLUG_RE.fullmatch(child.name):
+            continue
+        mpath = child / "manifest.json"
+        if not mpath.is_file():
+            continue
+        try:
+            data = json.loads(mpath.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(data, dict) or data.get("schema_version") != "1.0":
+            continue
+        proj = data.get("project") or {}
+        items.append(
+            {
+                "slug": str(proj.get("slug") or child.name),
+                "title": str(proj.get("title") or child.name),
+                "platform": str(proj.get("platform") or "douyin-9x16"),
+                "default_image_model": str(proj.get("default_image_model") or "seedream-5.5"),
+                "script_locked": bool(proj.get("script_locked")),
+                "unit_count": len(data.get("units") or {}),
+                "created_at": str(proj.get("created_at") or ""),
+            }
+        )
+    items.sort(key=lambda item: (item["created_at"], item["slug"]), reverse=True)
+    return items
+
+
 def init_project(
     slug: str,
     title: str,

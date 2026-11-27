@@ -131,6 +131,46 @@ class ServerTests(unittest.TestCase):
             proc = subprocess.run([shutil.which("node"), "--check", str(js_file)], text=True, capture_output=True, check=False)
             self.assertEqual(0, proc.returncode, f"JS syntax error in {label}: {proc.stderr}")
 
+    def test_multi_project_hub_empty_create_switch_and_scoped_files(self):
+        empty_projects = Path(self.temp.name) / "empty_projects"
+        empty_projects.mkdir()
+        hub = make_server(None, port=0, projects_root=empty_projects)
+        t = threading.Thread(target=hub.serve_forever, daemon=True)
+        t.start()
+        base = f"http://127.0.0.1:{hub.server_address[1]}"
+        try:
+            empty_state = json.load(urllib.request.urlopen(base + "/api/state", timeout=3))
+            self.assertTrue(empty_state["empty"])
+            self.assertEqual([], empty_state["projects"])
+
+            # Create a project with Chinese title and NO manual slug.
+            req = urllib.request.Request(
+                base + "/api/projects",
+                data=json.dumps({"title": "夜雨出租车", "platform": "douyin-9x16", "image_model": "seedream-5.5"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            created = json.load(urllib.request.urlopen(req, timeout=3))
+            slug = created["slug"]
+            self.assertTrue(slug.startswith("film_"))
+            self.assertEqual("夜雨出租车", created["project"]["title"])
+
+            # Query switched state and scoped project file route.
+            loaded = json.load(urllib.request.urlopen(f"{base}/api/state?project={urllib.parse.quote(slug)}", timeout=3))
+            self.assertFalse(loaded["empty"])
+            self.assertEqual("夜雨出租车", loaded["manifest"]["project"]["title"])
+            sample_file = empty_projects / slug / "assets" / "generated" / "sample.png"
+            sample_file.write_bytes(b"png-data")
+            fetched = urllib.request.urlopen(f"{base}/p/{urllib.parse.quote(slug)}/files/assets/generated/sample.png", timeout=3).read()
+            self.assertEqual(b"png-data", fetched)
+            with self.assertRaises(urllib.error.HTTPError) as caught:
+                urllib.request.urlopen(f"{base}/p/{urllib.parse.quote(slug)}/files/%2e%2e/%2e%2e/etc/passwd", timeout=3)
+            self.assertEqual(403, caught.exception.code)
+        finally:
+            hub.shutdown()
+            hub.server_close()
+            t.join(timeout=2)
+
 
 if __name__ == "__main__":
     unittest.main()

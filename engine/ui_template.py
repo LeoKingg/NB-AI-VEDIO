@@ -39,13 +39,14 @@ body {{
 }}
 header {{
   position: sticky; top: 0; z-index: 20;
-  background: rgba(11, 13, 17, 0.92);
+  background: rgba(11, 13, 17, 0.94);
   backdrop-filter: blur(10px);
   border-bottom: 1px solid var(--line);
-  padding: 14px 24px;
+  padding: 13px 24px;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
 }}
 header h1 {{ font-size: 17px; margin: 0 0 2px; letter-spacing: 0.3px; }}
+.header-left {{ display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }}
 .header-meta {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
 nav {{
   display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
@@ -61,14 +62,21 @@ button, select, input, textarea {{
 button {{ padding: 7px 12px; cursor: pointer; transition: border-color .15s, background .15s; }}
 button:hover {{ border-color: var(--accent); }}
 button.active {{ border-color: var(--accent); background: #2c281c; color: #ffe29f; }}
+button.btn-accent {{ border-color: var(--accent); background: #312713; color: #ffe5a3; font-weight: 600; }}
 button.btn-ok {{ border-color: #2f7a59; background: #163026; color: #9df2c8; }}
 button.btn-warn {{ border-color: #825b23; background: #302413; color: #ffd48c; }}
 button.btn-bad {{ border-color: #85363a; background: #31171a; color: #ffb3b5; }}
-select, input[type="text"] {{ padding: 6px 9px; }}
+select, input[type="text"] {{ padding: 7px 10px; }}
 textarea {{ width: 100%; min-height: 60px; padding: 8px; resize: vertical; background: #0f1218; }}
 main {{ padding: 16px 24px 56px; }}
 section {{ display: none; }}
 section.active {{ display: block; }}
+.empty-hero {{
+  max-width: 620px; margin: 48px auto; text-align: center;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 36px 28px;
+}}
+.empty-hero h2 {{ margin: 0 0 10px; font-size: 21px; }}
+.empty-hero p {{ color: var(--muted); margin: 0 0 18px; line-height: 1.7; }}
 .toolbar {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }}
 .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }}
 .card {{
@@ -114,7 +122,7 @@ details summary {{ cursor: pointer; color: var(--accent); font-size: 13px; margi
   background: #10141d; border: 1px solid var(--line); border-radius: 8px;
   padding: 5px 8px; font-size: 12px;
 }}
-.ref-chip img {{ width: 42px; height: 42px; object-fit: cover; border-radius: 4px; background: #07080a; }}
+.ref-chip img {{ width: 42px; height: 42px; object-fit: cover; border-radius: 4px; background: #07080a; cursor: zoom-in; }}
 .dropzone {{
   border: 1.5px dashed #3c465a;
   border-radius: 8px;
@@ -134,9 +142,7 @@ details summary {{ cursor: pointer; color: var(--accent); font-size: 13px; margi
 .version-card.approved {{ border-color: var(--ok); box-shadow: 0 0 0 1px rgba(88, 207, 151, 0.35); }}
 .frame-box {{ position: relative; background: #06080b; border-radius: 6px; overflow: hidden; line-height: 0; }}
 .frame-box img {{ width: 100%; max-height: 300px; object-fit: contain; display: block; cursor: zoom-in; }}
-.safe-overlay {{
-  position: absolute; inset: 0; pointer-events: none; display: none;
-}}
+.safe-overlay {{ position: absolute; inset: 0; pointer-events: none; display: none; }}
 body.show-safe .safe-overlay {{ display: block; }}
 .safe-inner {{
   position: absolute;
@@ -165,9 +171,11 @@ dialog {{
   color: var(--text);
   border: 1px solid var(--line);
   border-radius: 12px;
-  padding: 16px;
+  padding: 18px;
 }}
 dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
+.form-stack {{ display: flex; flex-direction: column; gap: 12px; }}
+.form-stack label {{ display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }}
 .player-stage {{
   position: relative; width: 100%; height: min(58vh, 520px);
   background: #040507; border-radius: 8px; overflow: hidden;
@@ -195,9 +203,15 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
 </head>
 <body>
 <header>
-  <div>
-    <h1>NB-AI-VEDIO 电影暗房 · 本地工作台</h1>
-    <div id="projectSubtitle" class="muted">载入中…</div>
+  <div class="header-left">
+    <div>
+      <h1>🎬 电影暗房 · AI 短片制片台</h1>
+      <div id="projectSubtitle" class="muted">载入中…</div>
+    </div>
+    <div id="projectControls" style="display:flex;gap:8px;align-items:center">
+      <select id="projectSelect" title="切换剧目"></select>
+      <button id="openNewProject" class="btn-accent">＋ 新建剧目</button>
+    </div>
   </div>
   <div class="header-meta">
     <span id="statusPills" class="pills"></span>
@@ -206,48 +220,75 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
   </div>
 </header>
 
-<nav>
-  <button data-tab="prompts" class="active">1. 出图复制台</button>
-  <button data-tab="review">2. 单镜挑片室</button>
-  <button data-tab="story">3. 故事板联排 &amp; ▶ 预演</button>
-  <button data-tab="ledger">4. 总账与门禁</button>
-</nav>
+<div id="emptyState" class="empty-hero" style="display:none">
+  <h2>欢迎来到你的本地电影暗房</h2>
+  <p>当前还没有剧目。点下面按钮输入片名就能立刻建档，之后直接回到 AI 对话框用大白话聊故事、出分镜，再回这里拖图挑片和预演——全程零代码。</p>
+  <button id="emptyCreateBtn" class="btn-accent" style="padding:10px 20px;font-size:15px">🎬 创建我的第一部短片</button>
+</div>
 
-<main>
-  <section id="prompts" class="active">
-    <div id="promptFilters" class="toolbar"></div>
-    <div id="promptGrid" class="grid"></div>
-  </section>
+<div id="workspaceShell">
+  <nav>
+    <button data-tab="prompts" class="active">1. 出图复制台</button>
+    <button data-tab="review">2. 单镜挑片室</button>
+    <button data-tab="story">3. 故事板联排 &amp; ▶ 预演</button>
+    <button data-tab="ledger">4. 总账与门禁</button>
+  </nav>
 
-  <section id="review">
-    <div id="reviewFilters" class="toolbar"></div>
-    <div id="reviewGrid" class="grid"></div>
-  </section>
+  <main>
+    <section id="prompts" class="active">
+      <div id="promptFilters" class="toolbar"></div>
+      <div id="promptGrid" class="grid"></div>
+    </section>
 
-  <section id="story">
-    <div class="toolbar">
-      <label class="muted">选择分幕：</label>
-      <select id="actSelect"></select>
-      <button id="playAnimatic" class="btn-ok">▶ Animatic 0积分预演本幕</button>
-      <span id="storyStats" class="muted"></span>
+    <section id="review">
+      <div id="reviewFilters" class="toolbar"></div>
+      <div id="reviewGrid" class="grid"></div>
+    </section>
+
+    <section id="story">
+      <div class="toolbar">
+        <label class="muted">选择分幕：</label>
+        <select id="actSelect"></select>
+        <button id="playAnimatic" class="btn-ok">▶ Animatic 0积分预演本幕</button>
+        <span id="storyStats" class="muted"></span>
+      </div>
+      <div id="breathingBox"></div>
+      <div id="arcBox" class="card" style="margin-bottom:14px"></div>
+      <div id="storyboard" class="storyboard"></div>
+    </section>
+
+    <section id="ledger">
+      <div class="toolbar">
+        <button id="runLintReady" class="btn-ok">运行机械门禁 (ready)</button>
+        <button id="runLintPlan">运行规划期体检 (plan)</button>
+        <button id="copyAgentSummary2">📋 复制本轮挑片摘要给 Agent</button>
+      </div>
+      <div id="gateBox" class="card" style="margin-bottom:14px"></div>
+      <div id="lintBox" class="card" style="margin-bottom:14px"></div>
+      <div id="entitiesBox" class="card" style="margin-bottom:14px"></div>
+      <div id="ledgerGrid" class="grid"></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="newProjectModal" style="width:min(480px,92vw)">
+  <h3 style="margin:0 0 14px">新建一部 AI 剧情短片</h3>
+  <form id="newProjectForm" class="form-stack">
+    <label>短片片名（中文即可）
+      <input id="npTitle" type="text" required placeholder="例如：夜雨出租车">
+    </label>
+    <label>目标发布画幅与安全区
+      <select id="npPlatform"></select>
+    </label>
+    <label>主力生图模型
+      <select id="npModel"></select>
+    </label>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:6px">
+      <button type="button" onclick="document.querySelector('#newProjectModal').close()">取消</button>
+      <button type="submit" class="btn-accent">创建并进入</button>
     </div>
-    <div id="breathingBox"></div>
-    <div id="arcBox" class="card" style="margin-bottom:14px"></div>
-    <div id="storyboard" class="storyboard"></div>
-  </section>
-
-  <section id="ledger">
-    <div class="toolbar">
-      <button id="runLintReady" class="btn-ok">运行机械门禁 (ready)</button>
-      <button id="runLintPlan">运行规划期体检 (plan)</button>
-      <button id="copyAgentSummary2">📋 复制本轮挑片摘要给 Agent</button>
-    </div>
-    <div id="gateBox" class="card" style="margin-bottom:14px"></div>
-    <div id="lintBox" class="card" style="margin-bottom:14px"></div>
-    <div id="entitiesBox" class="card" style="margin-bottom:14px"></div>
-    <div id="ledgerGrid" class="grid"></div>
-  </section>
-</main>
+  </form>
+</dialog>
 
 <dialog id="player">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -295,6 +336,7 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
 <script>
 const EMBEDDED_STATE={state_json};
 let state = null;
+let currentSlug = null;
 let promptFilter = 'all';
 let reviewFilter = 'all';
 let selectedAct = null;
@@ -306,7 +348,11 @@ let speed = 1.0;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({{ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }}[c]));
 const isOffline = () => EMBEDDED_STATE !== null;
-const fileUrl = p => isOffline() ? '../' + p : '/files/' + p.split('/').map(encodeURIComponent).join('/');
+const fileUrl = p => {{
+  if (isOffline()) return '../' + p;
+  const encoded = p.split('/').map(encodeURIComponent).join('/');
+  return currentSlug ? `/p/${{encodeURIComponent(currentSlug)}}/files/${{encoded}}` : `/files/${{encoded}}`;
+}};
 
 function toast(msg) {{
   const el = document.querySelector('#toast');
@@ -350,8 +396,18 @@ async function copyText(text, label = '已复制') {{
   }}
 }}
 
-async function load() {{
-  state = isOffline() ? EMBEDDED_STATE : await (await fetch('/api/state')).json();
+async function load(slugOverride) {{
+  if (slugOverride !== undefined) currentSlug = slugOverride;
+  if (isOffline()) {{
+    state = EMBEDDED_STATE;
+    currentSlug = state?.manifest?.project?.slug || null;
+    render();
+    return;
+  }}
+  const url = currentSlug ? '/api/state?project=' + encodeURIComponent(currentSlug) : '/api/state';
+  const resp = await fetch(url);
+  state = await resp.json();
+  currentSlug = state?.manifest?.project?.slug || null;
   render();
 }}
 
@@ -362,14 +418,45 @@ function statusPillClass(st) {{
   return '';
 }}
 
+function populateNewProjectOptions() {{
+  const platforms = state?.platforms || [{{ id: 'douyin-9x16', name: '抖音/视频号竖屏 9:16' }}, {{ id: 'cinema-16x9', name: '横屏短片 16:9' }}];
+  const models = state?.image_models || [{{ id: 'seedream-5.5', name: 'Seedream 5.5 (即梦主力生图)' }}];
+  document.querySelector('#npPlatform').innerHTML = platforms.map(p => `<option value="${{esc(p.id)}}">${{esc(p.name)}}</option>`).join('');
+  document.querySelector('#npModel').innerHTML = models.map(m => `<option value="${{esc(m.id)}}">${{esc(m.name)}}</option>`).join('');
+}}
+
+function openNewProjectDialog() {{
+  populateNewProjectOptions();
+  document.querySelector('#npTitle').value = '';
+  document.querySelector('#newProjectModal').showModal();
+  document.querySelector('#npTitle').focus();
+}}
+
 function renderHeader() {{
+  const controls = document.querySelector('#projectControls');
+  controls.style.display = isOffline() ? 'none' : 'flex';
+  const projects = state?.projects || [];
+  const select = document.querySelector('#projectSelect');
+  if (projects.length) {{
+    select.style.display = 'inline-block';
+    select.innerHTML = projects.map(p => `<option value="${{esc(p.slug)}}" ${{p.slug === currentSlug ? 'selected' : ''}}>${{esc(p.title)}} (${{p.unit_count}}镜)</option>`).join('');
+  }} else {{
+    select.style.display = 'none';
+  }}
+
+  if (state?.empty || !state?.manifest) {{
+    document.querySelector('#projectSubtitle').textContent = '尚未创建剧目 · 点「＋ 新建剧目」开始你的第一部短片';
+    document.querySelector('#statusPills').innerHTML = '';
+    return;
+  }}
+
   const m = state.manifest;
   const units = Object.values(m.units || {{}});
   const shots = units.filter(u => u.layer === 'shot');
   const approvedShots = shots.filter(u => u.review_status === 'approved' && !u.dirty).length;
   const dirtyCount = units.filter(u => u.dirty).length;
   const platName = state.platform ? `${{state.platform.name}} (${{state.platform.aspect_ratio}})` : m.project.platform;
-  document.querySelector('#projectSubtitle').textContent = `${{m.project.title}} · slug=${{m.project.slug}} · ${{platName}}${{isOffline() ? ' · [离线只读快照]' : ''}}`;
+  document.querySelector('#projectSubtitle').textContent = `${{m.project.title}} · ${{platName}}${{isOffline() ? ' · [离线只读快照]' : ''}}`;
   const pills = [
     `<span class="pill ${{m.project.script_locked ? 'ok' : 'bad'}}">锁本:${{m.project.script_locked ? '已锁' : '未锁'}}</span>`,
     `<span class="pill info">镜头定稿:${{approvedShots}}/${{shots.length}}</span>`,
@@ -455,7 +542,7 @@ function renderPromptDeck() {{
         </div>
       </div>`}}
     </article>`;
-  }}).join('') || '<p class="muted">当前筛选下暂无单元。</p>';
+  }}).join('') || '<p class="muted">当前筛选下暂无出图单元。回到 AI 对话框聊透剧本并锁本，分镜词就会自动出现在这里。</p>';
 }}
 
 function renderReviewRoom() {{
@@ -606,6 +693,10 @@ function renderLedger() {{
 
 function render() {{
   renderHeader();
+  const isEmpty = Boolean(state?.empty || !state?.manifest);
+  document.querySelector('#emptyState').style.display = isEmpty ? 'block' : 'none';
+  document.querySelector('#workspaceShell').style.display = isEmpty ? 'none' : 'block';
+  if (isEmpty) return;
   renderPromptDeck();
   renderReviewRoom();
   renderStoryboard();
@@ -620,6 +711,7 @@ function copyUnitPrompt(id) {{ copyText(state.manifest.units[id]?.prompt || '', 
 function copyUnitPromptCn(id) {{ copyText(state.manifest.units[id]?.prompt_cn || '', `已复制 ${{id}} 中文对照`); }}
 
 function buildAgentSummary() {{
+  if (!state?.manifest) return '当前尚未选择剧目。';
   const m = state.manifest;
   const units = Object.values(m.units || {{}});
   const lines = [`## 挑片与返工摘要 · ${{m.project.title}} (${{m.project.slug}})`, `- 阶段4解锁状态：${{state.phase4_ready ? '已解锁' : '未解锁（阻塞：' + state.phase4_blockers.join(', ') + '）'}}`];
@@ -656,6 +748,7 @@ async function uploadImage(id, file) {{
   const pv = document.querySelector(`#pv-${{CSS.escape(id)}}`)?.value || '';
   const mk = document.querySelector(`#mk-${{CSS.escape(id)}}`)?.value || '';
   const params = new URLSearchParams({{ unit_id: id, filename: file.name }});
+  if (currentSlug) params.set('project', currentSlug);
   if (pv) params.set('parent_version', pv);
   if (mk) params.set('markup_file', mk);
   const r = await fetch('/api/upload?' + params.toString(), {{ method: 'POST', body: file }});
@@ -668,6 +761,7 @@ async function uploadImage(id, file) {{
 async function uploadMarkup(id, file) {{
   if (!file || isOffline()) return;
   const params = new URLSearchParams({{ unit_id: id, filename: file.name }});
+  if (currentSlug) params.set('project', currentSlug);
   const r = await fetch('/api/upload-markup?' + params.toString(), {{ method: 'POST', body: file }});
   if (!r.ok) return toast('涂鸦上传失败：' + (await r.text()));
   toast(`${{id}} 已挂载 30s 涂鸦图`);
@@ -681,7 +775,7 @@ async function submitReview(id, status, version) {{
   const r = await fetch('/api/review', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ unit_id: id, status, version, note, fallback_route: fallbackRoute }}),
+    body: JSON.stringify({{ project: currentSlug, unit_id: id, status, version, note, fallback_route: fallbackRoute }}),
   }});
   if (!r.ok) return toast('保存失败：' + (await r.text()));
   toast(`${{id}} 已更新为 ${{status}}${{version ? ' (' + version + ')' : ''}}`);
@@ -693,7 +787,7 @@ async function runLint(mode) {{
   const r = await fetch('/api/lint', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ mode }}),
+    body: JSON.stringify({{ project: currentSlug, mode }}),
   }});
   const data = await r.json();
   toast(`门禁完成 (${{mode}})：${{data.status}} · P0=${{data.p0}} P1=${{data.p1}}`);
@@ -725,6 +819,27 @@ function showShot(i) {{
   const ms = Math.max(250, (Number(u.est_duration_sec || 2) * 1000) / speed);
   if (!paused) timer = setTimeout(() => showShot(cursor + 1), ms);
 }}
+
+document.querySelector('#projectSelect').onchange = e => load(e.target.value);
+document.querySelector('#openNewProject').onclick = openNewProjectDialog;
+document.querySelector('#emptyCreateBtn').onclick = openNewProjectDialog;
+document.querySelector('#newProjectForm').onsubmit = async e => {{
+  e.preventDefault();
+  const title = document.querySelector('#npTitle').value.trim();
+  const platform = document.querySelector('#npPlatform').value;
+  const image_model = document.querySelector('#npModel').value;
+  if (!title) return;
+  const r = await fetch('/api/projects', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ title, platform, image_model }}),
+  }});
+  if (!r.ok) return toast('创建失败：' + (await r.text()));
+  const created = await r.json();
+  document.querySelector('#newProjectModal').close();
+  toast(`已创建剧目《${{title}}》`);
+  await load(created.slug);
+}};
 
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => {{
   document.querySelectorAll('[data-tab], section').forEach(x => x.classList.remove('active'));
