@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import os
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -158,6 +160,46 @@ class ReferenceAnalysisTests(unittest.TestCase):
         self.analyze.side_effect = None
         self.request()
         self.wait("done")
+
+    def test_another_server_owns_the_job_until_its_process_exits(self):
+        job = self.seed_job("auto_running")
+        locks = self.projects / analysis.WORKER_LOCKS
+        locks.mkdir()
+        script = (
+            "import sys\n"
+            "from pathlib import Path\n"
+            "from engine.reference_analysis import _try_lock\n"
+            "lock = _try_lock(Path(sys.argv[1]), create=True)\n"
+            "print('held' if lock else 'busy', flush=True)\n"
+            "sys.stdin.read(1)\n"
+        )
+        with subprocess.Popen([sys.executable, "-c", script, str(locks / f"{job}.lock")],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as server:
+            try:
+                self.assertEqual("held", server.stdout.readline().strip())
+                self.assertEqual("running", self.request()["status"])
+                self.read_model.assert_not_called()
+            finally:
+                server.kill()
+        self.assertEqual("failed", self.state()["status"])
+        self.assertEqual("queued", self.request()["status"])
+        self.wait("done")
+
+    def test_rebinding_during_analysis_does_not_publish_report_into_new_chat(self):
+        new_thread = str(uuid.uuid4())
+
+        def rebind(*args):
+            with patch.dict(os.environ, {"CODEX_THREAD_ID": new_thread}):
+                analysis.bind_current_chat(self.projects)
+            return self.report
+
+        self.analyze.side_effect = rebind
+        self.request()
+        analysis.WORKERS.shutdown(wait=True)
+        self.assertEqual("idle", self.state()["status"])
+        with analysis._database(self.root, readonly=True) as db:
+            row = db.execute("SELECT thread,status,report FROM jobs").fetchone()
+        self.assertEqual((self.thread, "failed", None), tuple(row))
 
     def test_removed_project_can_be_recreated_during_inference(self):
         def recreate(*args):
