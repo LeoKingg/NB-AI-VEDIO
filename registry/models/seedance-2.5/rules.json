@@ -15,18 +15,23 @@
     "duration_step": 1,
     "resolutions": ["480p", "720p", "1080p", "4k"],
     "default_resolution": "720p",
-    "max_prompt_chars": 5000,
+    "max_prompt_chars": 15000,
     "first_frame_excludes_ref": true,
-    "max_refs": 30,
+    "max_refs": 50,
     "max_refs_by_type": {
       "image": 30,
       "video": 10,
       "audio": 10
     },
-    "supports_edit": true
+    "supports_edit": true,
+    "supports_extension": true,
+    "supports_timestamps": true,
+    "supports_multiview_ref": true,
+    "recommended_v2v_output_format": "mov"
   },
   "advisory": {
-    "long_dialogue_warn_chars": 0
+    "long_dialogue_warn_chars": 0,
+    "glow_eye_guard": true
   },
   "hard_forbidden_patterns": [
     {

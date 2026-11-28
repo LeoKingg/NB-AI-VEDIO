@@ -17,7 +17,7 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
 1. **定稿关键帧真图**：用视觉能力打开 `approved_version` 对应本地图片，先读像素事实再动笔；
 2. **角色声线档案**：从 `manifest.json` 继承 `entities.actors[*].voice_profile`（`tone_notes` 与 `ref_audio_path`）；
 3. **预埋影视意图**：读取镜头单元上的 `est_duration_sec`、`dialogue_excerpt`、`shot_function`、`planned_camera_move`、`audio_bridge`、`cut_note` 与 `motion_intent`；
-4. **目标视频模型卡**：读取 `registry/models/<video_model>/guide.md` 确认时长范围、首帧/多参考互斥边界与分层选模策略。
+4. **目标视频模型卡**：读取 `registry/models/<video_model>/guide.md` 确认时长范围、首帧/多参考互斥边界与分层选模策略，按场景按需查阅同目录 `recipes.md`（官方四段式时间轴、多参考顺位、局部编辑与故障速修）。
 
 ## 实拍沉淀的 4 条核心导戏铁律
 1. **首帧真图物理对齐（先看图再写动作）**：
@@ -32,12 +32,13 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
 4. **跨镜锁声纹三级分流**：
    - **无脸画外音 / `L-Cut` 镜**：严禁让视频模型裸抽新嗓子（缺失脸部视觉先验极易变声），直接出纯净环境声与动作画面，后期从同角色高光镜头抽声克隆或统一配音贴轨；
    - **同场连续露脸对白**：优先用 `Seedance 2.5` 长段（10–30s）同场装箱连拍，段内声纹天然锁死；
-   - **跨段分拍露脸对白**：事先备好 3–5 秒角色标准干声（`voice_profile.ref_audio_path`）走多参考模式绑定，不依赖 `--first-frame` 纯文字跨段盲抽一致声纹。
+   - **跨段分拍露脸对白**：事先备好 3–5 秒角色标准干声（`voice_profile.ref_audio_path`）走多参考模式绑定，**必须叠加音色文字特征描述**（如低沉浑厚带颗粒感的中年男声），不依赖 `--first-frame` 纯文字跨段盲抽一致声纹。
 
 ## 单镜锁首帧 vs 长段多镜连拍路由（M3 装箱判据）
+- **同片防美学漂移硬红线**：同一部正式成片内**严禁混拼 Seedance 2.0 与 2.5 片段**；2.5 成片降本省分仅下沉同族 `Seedance_2.5_flash` / `Seedance_2.5_draft`。
 - **走 4–6 秒单镜首帧直驱（`--first-frame`）**：对首帧构图/文字道具/空间几何要求 100% 像素级锁死（空镜、特写、关键视觉定格、强架构单面窗），或只需极短情绪反应的独立镜头；
-- **走 10–20 秒长段多镜连拍（`Seedance 2.5` + `--ref`）**：同场连续对白（段内天然锁声纹）、需要复合运镜与镜内自然切镜（如前景闯入 → 缓推 → 切近景反应）的连续冲突戏，且可同步挂角色参考干声（`voice_profile.ref_audio_path`）；
+- **走 10–30 秒长段多镜连拍（`Seedance 2.5` + `--ref`）**：按**角色首次出场顺位**上传并 1 对 1 映射图与参考干声，采用 `seedance-2.5/recipes.md` 官方四段式与连续无断档整数秒时间轴（`0s-4s / 4s-9s`），超 4s 单拍可承载复合运镜；
 - **高烈度动作/强悬疑场**：按需调取 `registry/cinematography/special-scenarios/action-and-directing-patterns.md` 做短镜防穿模拆解与降维替代。
 
 ## 标准执行闭环
-1. 识图锚定首帧现状 → 2. 判定单镜锁首帧/长段装箱路线并分层选模 → 3. 按 4 条铁律编译 `shots/E01.md` 并运行 `python3 studio.py lint-video <slug> --file shots/E01.md --json` 做确定性门禁与台词计时核验 → 4. 交专家 3 独立只读盲审（对照 `skills/gatekeeper-finisher/references/video-audit-rubric.md`）→ 5. 跑 `jimeng-novel credit estimate` 报实价余额、经创作者明确同意后试拍/开拍 → 6. 逐秒抽帧与亲耳听审交付，免费本地拼接纯净实景声成片与烧录字幕（配乐留至剪映手工加），并在暗房 Tab 4 记录审片裁决。
+1. 识图锚定首帧现状 → 2. 判定单镜锁首帧/长段装箱路线并分层选模 → 3. 按 4 条铁律与对应 `recipes.md` 编译 `shots/E01.md` 并运行 `python3 studio.py lint-video <slug> --file shots/E01.md --json` 做确定性门禁与台词计时核验 → 4. 交专家 3 独立只读盲审（对照 `skills/gatekeeper-finisher/references/video-audit-rubric.md`）→ 5. 跑 `jimeng-novel credit estimate` 报实价余额、经创作者明确同意后试拍/开拍 → 6. 逐秒抽帧与亲耳听审交付，免费本地拼接纯净实景声成片与烧录字幕（配乐留至剪映手工加），并在暗房 Tab 4 记录审片裁决。

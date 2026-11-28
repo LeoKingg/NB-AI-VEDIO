@@ -17,8 +17,13 @@ SHOT_DUR_RE = re.compile(r"分镜\s*\d+\s*[:：]\s*(\d+(?:\.\d+)?)\s*秒")
 TAIL_LINE_RE = re.compile(r"^声音只有.+不要生成\s*BGM.*$", re.MULTILINE)
 QUOTED_DIALOGUE_RE = re.compile(r'["“]([^"”]{2,})["”]')
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
-SILENT_LOCK_RE = re.compile(r"(?:全程不说话|无任何台词|无人出场|保持嘴唇[^，。；]*闭|嘴唇全程轻闭)")
-LIPSYNC_RE = re.compile(r"(?:嘴唇|一开一合|口型|画外)")
+SILENT_LOCK_RE = re.compile(r"(?:全程不说话|无任何台词|无人出场|保持嘴唇[^，。；]*闭|嘴唇全程轻闭|嘴唇闭合)")
+LIPSYNC_RE = re.compile(r"(?:嘴唇|一开一合|口型|画外|V\.O\.)")
+TIMESTAMP_RANGE_RE = re.compile(r"(?:\[)?(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–—~到至]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)(?:\])?", re.IGNORECASE)
+EDIT_INTENT_RE = re.compile(r"(?:局部修改|编辑视频|修改视频|替换[^，。；\n]{0,12}视频|向后延长|向前延长|续写[^，。；\n]{0,8}视频|延长[^，。；\n]{0,8}视频)")
+EDIT_MISREF_RE = re.compile(r"参考\s*@?(?:视频|Video)\s*\d*", re.IGNORECASE)
+GLOW_EYE_TRIGGER_RE = re.compile(r"(?:狂热膜拜|狂热|极度惊骇|双眼放光|眼神炽热|fanatical|extremely shocked)", re.IGNORECASE)
+GLOW_EYE_GUARD_RE = re.compile(r"(?:眼睛不发光|双目不发光|正常人眼|normal human eyes|no glowing eyes|eyes do not glow)", re.IGNORECASE)
 
 
 def _estimate_dialogue_bounds(lines: list[str]) -> tuple[float, float, int]:
@@ -89,17 +94,24 @@ def parse_video_document(text: str) -> dict[str, Any]:
         style_match = STYLE_LINE_RE.search(body)
         tail_match = TAIL_LINE_RE.search(body)
         body_no_tail = TAIL_LINE_RE.sub("", body).strip()
+        body_no_dialogue = QUOTED_DIALOGUE_RE.sub("", body_no_tail)
         shot_durs = [float(d) for d in SHOT_DUR_RE.findall(body_no_tail)]
+        timestamps = [(float(m.group(1)), float(m.group(2))) for m in TIMESTAMP_RANGE_RE.finditer(body_no_dialogue)]
         dialogues = [d.strip() for d in QUOTED_DIALOGUE_RE.findall(body_no_tail) if d.strip()]
+        total_dur: float | None = round(sum(shot_durs), 2) if shot_durs else None
+        if total_dur is None and timestamps:
+            total_dur = round(max(end for _, end in timestamps), 2)
         sections.append(
             {
                 "id": seg_id,
                 "body": body,
                 "body_no_tail": body_no_tail,
+                "body_no_dialogue": body_no_dialogue,
                 "style": style_match.group(1).strip() if style_match else "",
                 "tail": tail_match.group(0).strip() if tail_match else "",
                 "shot_durations": shot_durs,
-                "total_duration": round(sum(shot_durs), 2) if shot_durs else None,
+                "timestamps": timestamps,
+                "total_duration": total_dur,
                 "dialogues": dialogues,
                 "table": table_meta.get(seg_id),
                 "binding": ref_bindings.get(seg_id),
@@ -181,10 +193,13 @@ def lint_video_text(
         return {"model": chosen_model, "segment_count": 0, "segments": [], **summary(findings)}
 
     caps = card.get("capabilities") or {}
+    advisory = card.get("advisory") or {}
     dur_min = float(caps.get("duration_min", 4))
     dur_max = float(caps.get("duration_max", 15))
     max_chars = int(caps.get("max_prompt_chars", 5000))
-    long_dlg_warn = int((card.get("advisory") or {}).get("long_dialogue_warn_chars", 0) or 0)
+    supports_timestamps = caps.get("supports_timestamps")
+    long_dlg_warn = int(advisory.get("long_dialogue_warn_chars", 0) or 0)
+    glow_eye_guard = bool(advisory.get("glow_eye_guard", False))
 
     baseline_style = ""
     segment_stats: list[dict[str, Any]] = []
@@ -193,6 +208,8 @@ def lint_video_text(
         sid = seg["id"]
         body = seg["body"]
         body_no_tail = seg["body_no_tail"]
+        body_no_dialogue = seg["body_no_dialogue"]
+        timestamps = seg["timestamps"]
         binding = seg["binding"]
         table = seg["table"]
         dialogues = seg["dialogues"]
@@ -294,6 +311,64 @@ def lint_video_text(
                 findings.append(
                     Finding("P1", str(rule.get("rule_id", "VID-SOFT")), str(rule.get("message", "视频提示词建议")), sid)
                 )
+
+        # 6b. Official Seedance 2.0/2.5 model-specific structural guards (CAND-004)
+        if timestamps:
+            if supports_timestamps is False:
+                findings.append(
+                    Finding(
+                        "P1",
+                        "VID-20-TIMESTAMP",
+                        f"{chosen_model} 不响应精确时间戳（如 0s-3s），请改用镜头序号（镜头1/镜头2）让模型自然控节奏",
+                        sid,
+                    )
+                )
+            elif supports_timestamps is True:
+                gap_reported = False
+                for t_start, t_end in timestamps:
+                    if t_end <= t_start:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "VID-25-TIMELINE-GAP",
+                                f"时间戳区间 {t_start:g}s-{t_end:g}s 无效，结束时间须大于起始时间",
+                                sid,
+                            )
+                        )
+                        gap_reported = True
+                        break
+                if not gap_reported and len(timestamps) >= 2:
+                    for (prev_s, prev_e), (cur_s, cur_e) in zip(timestamps, timestamps[1:]):
+                        if abs(cur_s - prev_e) > 0.5:
+                            findings.append(
+                                Finding(
+                                    "P0",
+                                    "VID-25-TIMELINE-GAP",
+                                    f"时间轴存在断档或重叠：{prev_s:g}s-{prev_e:g}s 与 {cur_s:g}s-{cur_e:g}s 不连续，Seedance 2.5 要求连续无空档时间轴",
+                                    sid,
+                                )
+                            )
+                            break
+
+        if EDIT_INTENT_RE.search(body_no_dialogue) and EDIT_MISREF_RE.search(body_no_dialogue):
+            findings.append(
+                Finding(
+                    "P1",
+                    "VID-EDIT-MISREF",
+                    "视频编辑/延长任务误写了「参考视频」，官方要求直接点名「视频1」以免被误分类为普通全模态参考",
+                    sid,
+                )
+            )
+
+        if glow_eye_guard and GLOW_EYE_TRIGGER_RE.search(body_no_tail) and not GLOW_EYE_GUARD_RE.search(body_no_tail):
+            findings.append(
+                Finding(
+                    "P1",
+                    "VID-GLOW-EYE-CUE",
+                    "强情绪词易诱发 Seedance 2.5 瞳孔异常发光，建议换用中性强度词或补写「正常人眼，眼睛不发光」",
+                    sid,
+                )
+            )
 
         # 7. Dialogue pacing & model long-dialogue advisory
         dmin, dmax, dchars = _estimate_dialogue_bounds(dialogues)

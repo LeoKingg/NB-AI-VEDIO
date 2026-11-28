@@ -17,16 +17,21 @@
     "default_resolution": "720p",
     "max_prompt_chars": 5000,
     "first_frame_excludes_ref": true,
-    "max_refs": 9,
+    "max_refs": 15,
     "max_refs_by_type": {
       "image": 9,
       "video": 3,
       "audio": 3
     },
-    "supports_edit": false
+    "supports_edit": false,
+    "supports_extension": true,
+    "supports_timestamps": false,
+    "supports_multiview_ref": false,
+    "one_move_per_shot": true
   },
   "advisory": {
-    "long_dialogue_warn_chars": 11
+    "long_dialogue_warn_chars": 11,
+    "glow_eye_guard": false
   },
   "hard_forbidden_patterns": [
     {

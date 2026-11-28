@@ -201,6 +201,60 @@ S02: first-frame=file:shots_img/missing2.png
         proc2 = subprocess.run([sys.executable, str(REPO_ROOT / "studio.py"), "post", "--help"], capture_output=True, text=True, check=False)
         self.assertEqual(0, proc2.returncode)
 
+    def test_seedance_25_and_20_official_spec_rules(self):
+        models = load_models()
+        self.assertEqual(15000, models["seedance-2.5"]["capabilities"]["max_prompt_chars"])
+        self.assertTrue(models["seedance-2.5"]["capabilities"]["supports_timestamps"])
+        self.assertFalse(models["seedance-2.0"]["capabilities"]["supports_timestamps"])
+        self.assertTrue((REPO_ROOT / "registry/models/seedance-2.5/recipes.md").is_file())
+        self.assertTrue((REPO_ROOT / "registry/models/seedance-2.0/recipes.md").is_file())
+
+        # Clean Seedance 2.5 continuous integer-second timeline passes with 0 P0.
+        clean_25 = """# 《连拍测试》E01（Seedance 2.5）
+
+| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |
+|---|---|---|---|---|---|---|
+| S01 | 9s | 对白 | 复合缓推 | 林晚 | 茶馆 | 林晚："今天不走了。" |
+
+## S01
+
+基础视觉风格：35mm 胶片电影质感。
+镜头1｜0s-4s：中景，林晚深感惊叹（正常人眼，眼睛不发光），嘴唇随每个字清晰地一开一合，说："今天不走了。"
+镜头2｜4s-9s：切近景，林晚嘴唇闭合，雨水敲打窗玻璃。
+声音只有角色台词、环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。
+"""
+        ok25 = lint_video_text(clean_25, model_id="seedance-2.5")
+        self.assertEqual("PASS", ok25["status"])
+        self.assertEqual(9.0, ok25["total_duration_sec"])
+        self.assertEqual(0, ok25["p0"])
+        self.assertNotIn("VID-GLOW-EYE-CUE", {f["rule_id"] for f in ok25["findings"]})
+
+        # Seedance 2.0 rejects/warns timestamps; Seedance 2.5 catches timeline gap, edit misref, and glowing-eye cue.
+        bad_spec = """# 《雷区测试》E01（Seedance 2.5）
+
+| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |
+|---|---|---|---|---|---|---|
+| S01 | 8s | 编辑 | 固定 | 高砚 | 走廊 | 无 |
+
+## S01
+
+基础视觉风格：写实电影质感。
+局部修改：参考视频1，0s-3s 高砚双眼满是狂热膜拜，5s-8s 画面中所有出镜角色全程不说话。
+声音只有环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。
+"""
+        r25 = lint_video_text(bad_spec, model_id="seedance-2.5")
+        rules25 = {f["rule_id"] for f in r25["findings"]}
+        self.assertEqual("FAIL", r25["status"])
+        self.assertIn("VID-25-TIMELINE-GAP", rules25)
+        self.assertIn("VID-EDIT-MISREF", rules25)
+        self.assertIn("VID-GLOW-EYE-CUE", rules25)
+
+        r20 = lint_video_text(bad_spec, model_id="seedance-2.0")
+        rules20 = {f["rule_id"] for f in r20["findings"]}
+        self.assertIn("VID-20-TIMESTAMP", rules20)
+        self.assertIn("VID-EDIT-MISREF", rules20)
+        self.assertNotIn("VID-25-TIMELINE-GAP", rules20)
+
 
 if __name__ == "__main__":
     unittest.main()
