@@ -28,7 +28,7 @@ from engine.parser import ParseError, parse_document
 from engine.post import render_subs_check_sheet, render_title_card
 from engine.ref_intake import intake_reference
 from engine.registry import RegistryError, freshness_issues
-from engine.server import export_html, make_server
+from engine.server import export_bundle, export_html, make_server
 from engine.video_linter import lint_video_file
 
 
@@ -167,6 +167,11 @@ def command_serve(args) -> None:
 
 def command_export(args) -> None:
     emit({"status": "exported", "file": str(export_html(args.slug))})
+
+
+def command_export_bundle(args) -> None:
+    path = export_bundle(args.slug)
+    emit({"status": "exported", "file": str(path), "size_bytes": path.stat().st_size})
 
 
 def command_status(args) -> None:
@@ -354,6 +359,10 @@ def build_parser() -> argparse.ArgumentParser:
     item = sub.add_parser("export-html", help="export a read-only offline workbench")
     item.add_argument("slug")
     item.set_defaults(func=command_export)
+
+    item = sub.add_parser("export-bundle", help="export a self-contained portable offline review ZIP bundle")
+    item.add_argument("slug")
+    item.set_defaults(func=command_export_bundle)
 
     item = sub.add_parser("status", help="show production-gate status")
     item.add_argument("slug")

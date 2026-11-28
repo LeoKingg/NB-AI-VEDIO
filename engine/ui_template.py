@@ -4,238 +4,419 @@ import json
 from typing import Any
 
 
-def render_workbench(embedded_state: dict[str, Any] | None = None) -> str:
+def render_workbench(embedded_state: dict[str, Any] | None = None, asset_prefix: str = "../") -> str:
     state_json = (
         json.dumps(embedded_state, ensure_ascii=False).replace("</", "<\\/")
         if embedded_state is not None
         else "null"
     )
+    prefix_json = json.dumps(asset_prefix, ensure_ascii=False)
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NB-AI-VEDIO 电影暗房工作台</title>
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>NB-AI-VEDIO 电影暗房工作台 · V1.0</title>
 <style>
 :root {{
-  --bg: #0b0d11;
-  --panel: #141820;
-  --panel-2: #1a1f2a;
-  --line: #2a3140;
-  --text: #eef1f6;
-  --muted: #97a2b5;
-  --accent: #e5b85c;
-  --ok: #58cf97;
+  --bg: #080a0e;
+  --surface: #0e121a;
+  --panel: #131823;
+  --panel-2: #19202e;
+  --line: #232b3b;
+  --line-strong: #37445d;
+  --text: #eef1f7;
+  --muted: #8f9bb0;
+  --accent: #eab95c;
+  --accent-soft: rgba(234, 185, 92, 0.14);
+  --ok: #4fd196;
   --warn: #f0a84b;
   --bad: #f06d70;
   --info: #69a7ff;
+  --radius: 11px;
+  --shadow: 0 10px 30px rgba(0, 0, 0, 0.36);
 }}
 * {{ box-sizing: border-box; }}
+html {{ color-scheme: dark; }}
 body {{
   margin: 0;
-  background: var(--bg);
+  min-height: 100vh;
+  background:
+    radial-gradient(ellipse 80% 34% at 50% -12%, rgba(234, 185, 92, 0.08), transparent 65%),
+    var(--bg);
   color: var(--text);
-  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  font: 14px/1.55 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }}
+::-webkit-scrollbar {{ width: 8px; height: 8px; }}
+::-webkit-scrollbar-track {{ background: #0a0d13; }}
+::-webkit-scrollbar-thumb {{ background: #263043; border-radius: 99px; }}
+::-webkit-scrollbar-thumb:hover {{ background: #3b4963; }}
+
 header {{
-  position: sticky; top: 0; z-index: 20;
-  background: rgba(11, 13, 17, 0.94);
-  backdrop-filter: blur(10px);
+  position: sticky; top: 0; z-index: 30;
+  background: rgba(8, 10, 14, 0.9);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
   border-bottom: 1px solid var(--line);
-  padding: 13px 24px;
+  padding: 12px 24px;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px;
 }}
-header h1 {{ font-size: 17px; margin: 0 0 2px; letter-spacing: 0.3px; }}
-.header-left {{ display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }}
-.header-meta {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
-nav {{
-  display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
-  padding: 14px 24px 0;
+.brand-row {{ display: flex; align-items: center; gap: 8px; }}
+header h1 {{
+  font-size: 16.5px; margin: 0; letter-spacing: 0.35px; font-weight: 650;
+  color: #f6f8fc;
 }}
+.ver-badge {{
+  font-size: 10.5px; font-weight: 700; letter-spacing: 0.6px;
+  color: #161209; background: linear-gradient(135deg, #f3ca74, #d99f3c);
+  padding: 1px 6px; border-radius: 4px;
+}}
+.header-left {{ display: flex; flex-wrap: wrap; gap: 14px; align-items: center; }}
+.header-meta {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
+
+.stage-nav {{
+  position: sticky; top: 61px; z-index: 24;
+  background: rgba(11, 14, 21, 0.92);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border-bottom: 1px solid var(--line);
+  padding: 9px 24px;
+  display: flex; gap: 7px; align-items: center;
+  overflow-x: auto; scrollbar-width: none;
+}}
+.stage-nav::-webkit-scrollbar {{ display: none; }}
+.stage-nav button {{
+  flex: 0 0 auto;
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 13px;
+  border-radius: 99px;
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--muted);
+  font-size: 13px; font-weight: 500;
+  white-space: nowrap;
+}}
+.stage-nav button:hover {{ color: var(--text); background: rgba(255, 255, 255, 0.04); border-color: var(--line); }}
+.stage-nav button.active {{
+  color: #ffe7ad;
+  background: var(--accent-soft);
+  border-color: rgba(234, 185, 92, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 232, 176, 0.16);
+}}
+
 button, select, input, textarea {{
   font: inherit;
   color: var(--text);
-  background: #1f2532;
+  background: #181f2c;
   border: 1px solid var(--line);
-  border-radius: 7px;
+  border-radius: 8px;
 }}
-button {{ padding: 7px 12px; cursor: pointer; transition: border-color .15s, background .15s; }}
-button:hover {{ border-color: var(--accent); }}
-button.active {{ border-color: var(--accent); background: #2c281c; color: #ffe29f; }}
-button.btn-accent {{ border-color: var(--accent); background: #312713; color: #ffe5a3; font-weight: 600; }}
-button.btn-ok {{ border-color: #2f7a59; background: #163026; color: #9df2c8; }}
-button.btn-warn {{ border-color: #825b23; background: #302413; color: #ffd48c; }}
-button.btn-bad {{ border-color: #85363a; background: #31171a; color: #ffb3b5; }}
+button {{
+  padding: 7px 12px; cursor: pointer;
+  transition: border-color .15s, background .15s, transform .1s, color .15s;
+}}
+button:hover {{ border-color: var(--line-strong); background: #202838; }}
+button:active {{ transform: translateY(0.5px); }}
+button.active {{ border-color: var(--accent); background: #2c2414; color: #ffe4a4; }}
+button.btn-accent {{
+  border-color: rgba(234, 185, 92, 0.7);
+  background: linear-gradient(180deg, #352a14, #281f0f);
+  color: #ffe6ab; font-weight: 600;
+}}
+button.btn-accent:hover {{ border-color: var(--accent); background: #3f3117; }}
+button.btn-ok {{ border-color: #2b7555; background: #132c22; color: #9df2c8; }}
+button.btn-ok:hover {{ border-color: var(--ok); background: #193b2d; }}
+button.btn-warn {{ border-color: #825b23; background: #2d2111; color: #ffd48c; }}
+button.btn-warn:hover {{ border-color: var(--warn); background: #3a2a15; }}
+button.btn-bad, button.btn-err {{ border-color: #85363a; background: #2f1519; color: #ffb3b5; }}
+button.btn-bad:hover, button.btn-err:hover {{ border-color: var(--bad); background: #3e1b20; }}
 select, input[type="text"] {{ padding: 7px 10px; }}
-textarea {{ width: 100%; min-height: 60px; padding: 8px; resize: vertical; background: #0f1218; }}
-main {{ padding: 16px 24px 56px; }}
-section {{ display: none; }}
-section.active {{ display: block; }}
-.empty-hero {{
-  max-width: 620px; margin: 48px auto; text-align: center;
-  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 36px 28px;
+textarea {{
+  width: 100%; min-height: 60px; padding: 9px 10px; resize: vertical;
+  background: #0c1017; border-color: var(--line);
 }}
-.empty-hero h2 {{ margin: 0 0 10px; font-size: 21px; }}
-.empty-hero p {{ color: var(--muted); margin: 0 0 18px; line-height: 1.7; }}
+textarea:focus, input:focus, select:focus {{ outline: none; border-color: var(--accent); }}
+
+main {{ max-width: 1620px; margin: 0 auto; padding: 18px 24px 64px; }}
+section {{ display: none; }}
+section.active {{ display: block; animation: fadeIn .16s ease-out; }}
+@keyframes fadeIn {{ from {{ opacity: 0; transform: translateY(3px); }} to {{ opacity: 1; transform: none; }} }}
+
+.empty-hero {{
+  max-width: 600px; margin: 56px auto; text-align: center;
+  background: linear-gradient(180deg, var(--panel), var(--surface));
+  border: 1px solid var(--line); border-radius: 16px; padding: 40px 30px;
+  box-shadow: var(--shadow);
+}}
+.empty-hero h2 {{ margin: 0 0 10px; font-size: 22px; color: #fff0c8; }}
+.empty-hero p {{ color: var(--muted); margin: 0 0 20px; line-height: 1.75; }}
+
 .toolbar {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 14px; }}
+.toolbar-spacer {{ flex: 1 1 auto; }}
+.kbd-hint {{
+  font-size: 12px; color: var(--muted);
+  display: inline-flex; flex-wrap: wrap; gap: 6px; align-items: center;
+}}
+kbd {{
+  font: 11px/1.2 ui-monospace, SFMono-Regular, Menlo, monospace;
+  background: #0c1018; border: 1px solid var(--line-strong);
+  border-bottom-width: 2px; border-radius: 4px;
+  padding: 2px 5px; color: #dbe3f2;
+}}
+
 .grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(360px, 1fr)); gap: 16px; }}
 .card {{
-  background: var(--panel);
+  background: linear-gradient(180deg, rgba(25, 32, 46, 0.55), rgba(19, 24, 35, 0.96));
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: var(--radius);
   padding: 15px;
   display: flex; flex-direction: column; gap: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.22);
+  transition: border-color .16s;
 }}
-.card.dirty {{ border-color: var(--warn); }}
-.card h3 {{ margin: 0; font-size: 15px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }}
+.card:hover {{ border-color: #2f3b52; }}
+.card.dirty {{ border-color: var(--warn); box-shadow: 0 0 0 1px rgba(240, 168, 75, 0.25); }}
+.card h3 {{
+  margin: 0; font-size: 14.5px; font-weight: 600;
+  display: flex; justify-content: space-between; align-items: center; gap: 8px;
+}}
 .muted {{ color: var(--muted); font-size: 12.5px; }}
-.pills {{ display: flex; flex-wrap: wrap; gap: 5px; }}
+.pills {{ display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }}
 .pill {{
   display: inline-flex; align-items: center; gap: 4px;
   border: 1px solid var(--line);
   border-radius: 99px;
   padding: 2px 8px;
-  font-size: 12px;
+  font-size: 11.5px;
   color: var(--muted);
-  background: #10141c;
+  background: #0e121a;
+  font-variant-numeric: tabular-nums;
 }}
-.pill.ok {{ border-color: #2c6d51; color: var(--ok); }}
-.pill.warn {{ border-color: #7c5822; color: var(--warn); }}
-.pill.bad {{ border-color: #7e3338; color: var(--bad); }}
-.pill.info {{ border-color: #2f558a; color: var(--info); }}
+.pill.ok {{ border-color: #27684c; color: var(--ok); background: rgba(79, 209, 150, 0.08); }}
+.pill.warn {{ border-color: #7c5822; color: var(--warn); background: rgba(240, 168, 75, 0.08); }}
+.pill.bad, .pill.err {{ border-color: #7e3338; color: var(--bad); background: rgba(240, 109, 112, 0.08); }}
+.pill.info {{ border-color: #2b4e82; color: var(--info); background: rgba(105, 167, 255, 0.08); }}
+
 pre {{
   margin: 0;
   white-space: pre-wrap;
   word-break: break-word;
-  background: #0d1016;
-  border: 1px solid #222836;
+  background: #0b0e15;
+  border: 1px solid #1f2635;
   padding: 10px 12px;
-  border-radius: 7px;
+  border-radius: 8px;
   max-height: 220px;
   overflow: auto;
-  font-size: 13px;
+  font-size: 12.8px;
+  line-height: 1.6;
 }}
-details summary {{ cursor: pointer; color: var(--accent); font-size: 13px; margin-bottom: 6px; }}
+details summary {{ cursor: pointer; color: var(--accent); font-size: 13px; margin-bottom: 6px; font-weight: 500; }}
 .ref-strip {{ display: flex; flex-wrap: wrap; gap: 8px; }}
 .ref-chip {{
   display: flex; align-items: center; gap: 8px;
-  background: #10141d; border: 1px solid var(--line); border-radius: 8px;
+  background: #0e121b; border: 1px solid var(--line); border-radius: 8px;
   padding: 5px 8px; font-size: 12px;
 }}
-.ref-chip img {{ width: 42px; height: 42px; object-fit: cover; border-radius: 4px; background: #07080a; cursor: zoom-in; }}
+.ref-chip img {{ width: 42px; height: 42px; object-fit: cover; border-radius: 5px; background: #050608; cursor: zoom-in; }}
 .dropzone {{
-  border: 1.5px dashed #3c465a;
-  border-radius: 8px;
+  border: 1.5px dashed #37435a;
+  border-radius: 9px;
   padding: 11px;
   text-align: center;
-  background: #10141c;
+  background: #0d1119;
   transition: border-color .15s, background .15s;
 }}
-.dropzone.dragover {{ border-color: var(--accent); background: #231f14; }}
-.dropzone-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; margin-top: 6px; }}
+.dropzone.dragover {{ border-color: var(--accent); background: #231e12; }}
+.dropzone-row {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: center; margin-top: 7px; }}
+
 .versions {{ display: flex; gap: 12px; overflow-x: auto; padding-bottom: 6px; }}
 .version-card {{
-  min-width: 240px; max-width: 280px;
-  background: #10131a; border: 1px solid var(--line); border-radius: 8px;
+  min-width: 244px; max-width: 290px; flex: 0 0 auto;
+  background: #0d1017; border: 1px solid var(--line); border-radius: 9px;
   padding: 9px; display: flex; flex-direction: column; gap: 7px;
 }}
-.version-card.approved {{ border-color: var(--ok); box-shadow: 0 0 0 1px rgba(88, 207, 151, 0.35); }}
-.frame-box {{ position: relative; background: #06080b; border-radius: 6px; overflow: hidden; line-height: 0; }}
+.version-card.approved {{ border-color: var(--ok); box-shadow: 0 0 0 1px rgba(79, 209, 150, 0.35); }}
+.frame-box {{ position: relative; background: #040508; border-radius: 7px; overflow: hidden; line-height: 0; }}
 .frame-box img {{ width: 100%; max-height: 300px; object-fit: contain; display: block; cursor: zoom-in; }}
-.safe-overlay {{ position: absolute; inset: 0; pointer-events: none; display: none; }}
+.safe-overlay {{ position: absolute; inset: 0; pointer-events: none; display: none; z-index: 6; }}
 body.show-safe .safe-overlay {{ display: block; }}
 .safe-inner {{
   position: absolute;
-  border: 1.5px dashed rgba(255, 214, 92, 0.92);
+  border: 1.5px dashed rgba(255, 214, 92, 0.94);
   box-shadow: 0 0 0 9999px rgba(240, 109, 112, 0.14);
 }}
 .safe-label {{
-  position: absolute; top: 3px; left: 5px;
-  background: rgba(11,13,17,0.78); color: #ffd65c;
-  font-size: 10px; line-height: 1.3; padding: 1px 5px; border-radius: 3px;
+  position: absolute; top: 4px; left: 6px;
+  background: rgba(8, 10, 14, 0.82); color: #ffd96b;
+  font-size: 10px; line-height: 1.3; padding: 2px 6px; border-radius: 4px;
+  letter-spacing: 0.2px;
 }}
+
 .storyboard {{ display: flex; gap: 14px; overflow-x: auto; padding-bottom: 14px; align-items: stretch; }}
-.shot-tile {{ min-width: 250px; max-width: 270px; flex: 0 0 auto; }}
+.shot-tile {{ min-width: 256px; max-width: 276px; flex: 0 0 auto; }}
 .shot-tile .frame-box img {{ height: 220px; object-fit: contain; }}
 .warning-banner {{
-  background: #2c2212; border: 1px solid #8a6220; color: #ffd893;
-  border-radius: 8px; padding: 10px 12px; font-size: 13px; margin-bottom: 10px;
+  background: rgba(240, 168, 75, 0.12); border: 1px solid #8a6220; color: #ffd893;
+  border-radius: 9px; padding: 10px 13px; font-size: 13px; margin-bottom: 10px;
 }}
 .ok {{ color: var(--ok); }}
 .bad {{ color: var(--bad); }}
 .warn {{ color: var(--warn); }}
+
 dialog {{
-  width: min(1060px, 94vw);
-  max-height: 92vh;
-  background: #090b0f;
+  width: min(1080px, 95vw);
+  max-height: 94vh;
+  background: #0a0d13;
   color: var(--text);
-  border: 1px solid var(--line);
-  border-radius: 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 14px;
   padding: 18px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72);
 }}
-dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
+dialog::backdrop {{ background: rgba(2, 4, 8, 0.84); backdrop-filter: blur(4px); }}
 .form-stack {{ display: flex; flex-direction: column; gap: 12px; }}
 .form-stack label {{ display: flex; flex-direction: column; gap: 5px; font-size: 13px; color: var(--muted); }}
+
 .player-stage {{
   position: relative; width: 100%; height: min(58vh, 520px);
-  background: #040507; border-radius: 8px; overflow: hidden;
+  background: #030406; border-radius: 9px; overflow: hidden;
   display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--line);
 }}
 .player-stage img {{ max-width: 100%; max-height: 100%; object-fit: contain; display: block; }}
 .player-sub {{
   position: absolute; left: 8%; right: 8%; bottom: 18px;
   text-align: center;
-  background: rgba(0, 0, 0, 0.72);
-  padding: 7px 14px; border-radius: 6px;
-  font-size: 15px; line-height: 1.45;
+  background: rgba(0, 0, 0, 0.76);
+  padding: 7px 14px; border-radius: 7px;
+  font-size: 15px; line-height: 1.45; z-index: 8;
 }}
-.progress-track {{ width: 100%; height: 6px; background: #1e2430; border-radius: 99px; overflow: hidden; margin: 10px 0; }}
-.progress-fill {{ height: 100%; width: 0%; background: var(--accent); transition: width 0.15s linear; }}
+.progress-track {{ width: 100%; height: 5px; background: #1d2433; border-radius: 99px; overflow: hidden; margin: 10px 0; }}
+.progress-fill {{ height: 100%; width: 0%; background: linear-gradient(90deg, #eab95c, #ffe39b); transition: width 0.15s linear; }}
 .player-controls {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; margin-top: 8px; }}
+
+/* Comparison Wipe Slider Stage */
+.compare-stage {{
+  position: relative; width: 100%; height: min(62vh, 560px);
+  background: #030406; border: 1px solid var(--line); border-radius: 10px;
+  overflow: hidden; user-select: none; touch-action: none; cursor: ew-resize;
+}}
+.compare-stage img {{
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  object-fit: contain; pointer-events: none; display: block;
+}}
+.compare-divider {{
+  position: absolute; top: 0; bottom: 0; left: 50%; width: 2px;
+  background: var(--accent); box-shadow: 0 0 12px rgba(234, 185, 92, 0.8);
+  pointer-events: none; z-index: 8;
+}}
+.compare-handle {{
+  position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%);
+  width: 38px; height: 38px; border-radius: 99px;
+  background: rgba(12, 16, 24, 0.92); border: 2px solid var(--accent);
+  color: #ffe7ad; font-weight: 700; font-size: 14px;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65);
+  pointer-events: none; z-index: 9;
+}}
+.compare-badge {{
+  position: absolute; top: 10px; z-index: 7; pointer-events: none;
+  background: rgba(8, 10, 14, 0.82); border: 1px solid var(--line-strong);
+  padding: 3px 9px; border-radius: 99px; font-size: 12px; color: #ffe7ad;
+}}
+.compare-badge.left {{ left: 10px; }}
+.compare-badge.right {{ right: 10px; }}
+.compare-range-row {{ display: flex; align-items: center; gap: 10px; margin: 10px 0; }}
+.compare-range-row input[type="range"] {{
+  flex: 1; accent-color: var(--accent); background: transparent; border: 0; cursor: ew-resize;
+}}
+
+/* Fast-Review Cinema Modal */
+.fast-stage {{
+  position: relative; width: 100%; height: min(52vh, 470px);
+  background: #030406; border: 1px solid var(--line); border-radius: 10px;
+  overflow: hidden; display: flex; align-items: center; justify-content: center;
+}}
+.fast-stage img {{ max-width: 100%; max-height: 100%; object-fit: contain; display: block; }}
+.fast-ver-strip {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 10px 0 8px; }}
+
 #toast {{
-  position: fixed; right: 20px; bottom: 20px; z-index: 60;
-  background: #1c2432; border: 1px solid var(--accent); color: #ffe6aa;
-  padding: 9px 14px; border-radius: 8px; display: none; font-size: 13px;
+  position: fixed; right: 20px; bottom: 20px; z-index: 80;
+  background: rgba(18, 24, 36, 0.96); border: 1px solid var(--accent); color: #ffe7ad;
+  padding: 10px 15px; border-radius: 9px; display: none; font-size: 13px;
+  box-shadow: var(--shadow);
 }}
 .review-form {{ display: flex; flex-direction: column; gap: 8px; padding-top: 8px; border-top: 1px solid var(--line); }}
 .review-actions {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }}
 .mood-strip {{ display: flex; gap: 10px; overflow-x: auto; padding-top: 6px; }}
-.mood-item {{ min-width: 120px; max-width: 160px; text-align: center; }}
+.mood-item {{ min-width: 120px; max-width: 160px; text-align: center; flex: 0 0 auto; }}
 .mood-item img {{ width: 100%; height: 96px; object-fit: cover; border-radius: 6px; cursor: zoom-in; border: 1px solid var(--line); }}
-.scribble-wrap {{ display: flex; justify-content: center; align-items: center; background: #05070a; border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow: auto; max-height: 66vh; }}
+.scribble-wrap {{ display: flex; justify-content: center; align-items: center; background: #04060a; border: 1px solid var(--line); border-radius: 8px; padding: 8px; overflow: auto; max-height: 66vh; }}
 #scribbleCanvas {{ max-width: 100%; max-height: 62vh; cursor: crosshair; background: #fff; border-radius: 4px; touch-action: none; }}
-.script-layout {{ display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(300px, 0.9fr); gap: 16px; align-items: start; }}
+
+.script-layout {{ display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(300px, 0.9fr); gap: 16px; align-items: start; }}
 .script-layout.single-col {{ grid-template-columns: minmax(0, 1fr); max-width: 980px; }}
-@media (max-width: 960px) {{ .script-layout {{ grid-template-columns: minmax(0, 1fr); }} }}
-.script-sidebar {{ position: sticky; top: 78px; display: flex; flex-direction: column; gap: 14px; }}
-@media (max-width: 960px) {{ .script-sidebar {{ position: static; }} }}
-.md-doc {{ font-size: 14.5px; line-height: 1.75; color: var(--text); }}
-.md-doc h1 {{ font-size: 20px; margin: 0 0 12px; color: #ffe5a3; border-bottom: 1px solid var(--line); padding-bottom: 8px; }}
+.script-sidebar {{ position: sticky; top: 118px; display: flex; flex-direction: column; gap: 14px; }}
+.md-doc {{ font-size: 14.5px; line-height: 1.78; color: var(--text); }}
+.md-doc h1 {{ font-size: 20px; margin: 0 0 12px; color: #ffe6ab; border-bottom: 1px solid var(--line); padding-bottom: 8px; }}
 .md-doc h2 {{ font-size: 16.5px; margin: 20px 0 10px; color: var(--accent); }}
 .md-doc h3 {{ font-size: 14.5px; margin: 14px 0 8px; color: #b9d4ff; }}
 .md-doc p {{ margin: 0 0 10px; }}
-.md-doc blockquote {{ margin: 8px 0 12px; padding: 9px 12px; border-left: 3px solid var(--accent); background: #10141d; color: #d3dae8; border-radius: 0 7px 7px 0; }}
+.md-doc blockquote {{ margin: 8px 0 12px; padding: 9px 13px; border-left: 3px solid var(--accent); background: #0e131d; color: #d3dae8; border-radius: 0 8px 8px 0; }}
 .md-doc ul {{ margin: 0 0 12px; padding-left: 20px; }}
 .md-doc li {{ margin: 5px 0; }}
 .md-doc hr {{ border: 0; border-top: 1px solid var(--line); margin: 16px 0; }}
-.md-doc code {{ background: #0d1119; border: 1px solid #263044; padding: 1px 6px; border-radius: 5px; font-size: 12.5px; color: #9dd4ff; }}
+.md-doc code {{ background: #0c1018; border: 1px solid #263044; padding: 1px 6px; border-radius: 5px; font-size: 12.5px; color: #9dd4ff; }}
 .md-table-wrap {{ overflow-x: auto; margin: 10px 0 14px; border: 1px solid var(--line); border-radius: 8px; }}
 .md-doc table {{ width: 100%; border-collapse: collapse; font-size: 13px; }}
-.md-doc th {{ background: #1a2130; color: #ffe5a3; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }}
-.md-doc td {{ padding: 8px 10px; border-bottom: 1px solid #202736; vertical-align: top; }}
+.md-doc th {{ background: #182030; color: #ffe6ab; text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); white-space: nowrap; }}
+.md-doc td {{ padding: 8px 10px; border-bottom: 1px solid #1e2535; vertical-align: top; }}
 .md-doc tr:nth-child(even) td {{ background: rgba(255, 255, 255, 0.02); }}
 .script-editor {{ min-height: 460px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; line-height: 1.65; }}
-.video-theater {{ background: #07090d; border: 1px solid var(--line); border-radius: 12px; padding: 16px; margin-bottom: 18px; }}
-.video-theater video {{ width: 100%; max-height: 62vh; background: #000; border-radius: 8px; display: block; }}
+
+.video-theater {{
+  background: linear-gradient(180deg, #0b0e15, #07090d);
+  border: 1px solid var(--line-strong); border-radius: 13px;
+  padding: 16px; margin-bottom: 18px; box-shadow: var(--shadow);
+}}
+.video-stage {{
+  position: relative; width: 100%; background: #000;
+  border-radius: 9px; overflow: hidden; line-height: 0;
+}}
+.video-theater .video-stage video {{ width: 100%; max-height: 64vh; background: #000; display: block; }}
+.video-safe-overlay {{ inset: 0; }}
 .video-grid {{ display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 16px; margin-bottom: 18px; }}
-.video-card video {{ width: 100%; max-height: 240px; background: #000; border-radius: 7px; display: block; }}
+.video-card .video-stage video {{ width: 100%; max-height: 240px; background: #000; display: block; }}
+
+@media (max-width: 960px) {{
+  header {{ padding: 11px 16px; }}
+  .stage-nav {{ top: 0; position: relative; padding: 8px 16px; }}
+  main {{ padding: 14px 16px 56px; }}
+  .script-layout {{ grid-template-columns: minmax(0, 1fr); }}
+  .script-sidebar {{ position: static; }}
+}}
+@media (max-width: 640px) {{
+  header {{ padding: 10px 12px; gap: 8px; }}
+  .header-left, .header-meta {{ width: 100%; justify-content: space-between; }}
+  main {{ padding: 12px 12px 52px; }}
+  .grid, .video-grid {{ grid-template-columns: minmax(0, 1fr); }}
+  .version-card {{ min-width: 220px; }}
+  .kbd-hint {{ display: none; }}
+  dialog {{ width: 96vw; padding: 13px; }}
+  .compare-stage {{ height: min(50vh, 380px); }}
+  .fast-stage {{ height: min(44vh, 340px); }}
+}}
 </style>
 </head>
 <body>
 <header>
   <div class="header-left">
     <div>
-      <h1>🎬 电影暗房 · AI 短片制片台</h1>
+      <div class="brand-row">
+        <h1>🎬 电影暗房 · AI 短片制片台</h1>
+        <span class="ver-badge">V1.0</span>
+      </div>
       <div id="projectSubtitle" class="muted">载入中…</div>
     </div>
     <div id="projectControls" style="display:flex;gap:8px;align-items:center">
@@ -245,19 +426,20 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
   </div>
   <div class="header-meta">
     <span id="statusPills" class="pills"></span>
-    <button id="safeToggle">安全区线框</button>
+    <button id="safeToggle" class="safe-toggle-btn">📐 安全区线框</button>
+    <button id="exportBundleBtn" onclick="downloadOfflineBundle()">📦 导出离线审片包</button>
     <button id="copyAgentSummary">📋 复制挑片/返工摘要给 Agent</button>
   </div>
 </header>
 
 <div id="emptyState" class="empty-hero" style="display:none">
   <h2>欢迎来到你的本地电影暗房</h2>
-  <p>当前还没有剧目。点下面按钮输入片名就能立刻建档，之后直接回到 AI 对话框用大白话聊故事、出分镜，再回这里拖图挑片和预演——全程零代码。</p>
+  <p>当前还没有剧目。点下面按钮输入片名就能立刻建档，之后直接回到 AI 对话框用大白话聊故事、出分镜，再回这里拖图挑片、滑块对比、预演和审成片——全程零代码。</p>
   <button id="emptyCreateBtn" class="btn-accent" style="padding:10px 20px;font-size:15px">🎬 创建我的第一部短片</button>
 </div>
 
 <div id="workspaceShell">
-  <nav>
+  <nav class="stage-nav">
     <button data-tab="script" id="tabScript">0. 剧本审阅与锁本</button>
     <button data-tab="prompts" id="tabPrompts" class="active">1. 出图复制台</button>
     <button data-tab="review" id="tabReview">2. 单镜挑片室</button>
@@ -337,7 +519,7 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
 </dialog>
 
 <dialog id="player">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
     <strong id="playerTitle">Animatic 预演</strong>
     <span id="playerHud" class="muted"></span>
   </div>
@@ -348,11 +530,11 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
   </div>
   <div class="progress-track"><div id="playerProgress" class="progress-fill"></div></div>
   <div class="player-controls">
-    <div style="display:flex;gap:8px;align-items:center">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
       <button id="prev">◀ 上一镜</button>
       <button id="pause">暂停</button>
       <button id="next">下一镜 ▶</button>
-      <button id="playerSafeBtn">安全区</button>
+      <button id="playerSafeBtn" class="safe-toggle-btn">📐 安全区</button>
     </div>
     <div style="display:flex;gap:8px;align-items:center">
       <label class="muted">倍速</label>
@@ -366,10 +548,89 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
   </div>
 </dialog>
 
-<dialog id="lightbox" style="width:min(920px,92vw)">
-  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+<dialog id="compareModal">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+    <strong id="compareTitle">🔀 多版本滑块对比</strong>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <label class="muted">左侧 <select id="cmpLeftSel"></select></label>
+      <label class="muted">右侧 <select id="cmpRightSel"></select></label>
+      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">📐 安全区</button>
+      <button type="button" onclick="document.querySelector('#compareModal').close()">关闭 (Esc)</button>
+    </div>
+  </div>
+  <div class="compare-stage" id="compareStage">
+    <img id="cmpImgRight" alt="right version">
+    <img id="cmpImgLeft" alt="left version">
+    <div class="safe-overlay"><div id="cmpSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
+    <span class="compare-badge left" id="cmpBadgeLeft"></span>
+    <span class="compare-badge right" id="cmpBadgeRight"></span>
+    <div class="compare-divider" id="cmpDivider"></div>
+    <div class="compare-handle" id="cmpHandle">↔</div>
+  </div>
+  <div class="compare-range-row">
+    <span class="muted" id="cmpLeftCap">左侧</span>
+    <input type="range" id="cmpRange" min="0" max="100" value="50" aria-label="版本对比滑块">
+    <span class="muted" id="cmpRightCap">右侧</span>
+  </div>
+  <div id="cmpActions" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center">
+    <span class="muted">在画面上左右拖动或拉动下方滑杆，实时像素级比对构图、表情与光影</span>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" id="cmpApproveLeft" class="btn-ok">✅ 锁定左侧版本</button>
+      <button type="button" id="cmpApproveRight" class="btn-ok">✅ 锁定右侧版本</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="fastReviewModal">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong id="frTitle">⚡ 逐镜快审</strong>
+      <span id="frStatusPill" class="pill"></span>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <button type="button" id="frCompareBtn" style="display:none">🔀 滑块对比 (C)</button>
+      <button type="button" id="frScribbleBtn">🎨 涂鸦</button>
+      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">📐 安全区 (S)</button>
+      <button type="button" onclick="document.querySelector('#fastReviewModal').close()">关闭 (Esc)</button>
+    </div>
+  </div>
+  <div class="fast-stage">
+    <img id="frImage" alt="fast review preview" style="display:none">
+    <div id="frEmpty" class="muted" style="display:none">本镜尚未入账候选图</div>
+    <div class="safe-overlay"><div id="frSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
+  </div>
+  <div class="fast-ver-strip" id="frVerStrip"></div>
+  <div id="frOfflineNote" class="muted" style="display:none;margin:6px 0"></div>
+  <div id="frLiveControls" class="review-form" style="margin-top:4px">
+    <textarea id="frNote" placeholder="输入单轮微调或换法意见（快捷键 R 聚焦本框）…"></textarea>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+        <button type="button" id="frPrev">◀ 上一镜</button>
+        <button type="button" id="frNext">下一镜 ▶</button>
+        <span class="kbd-hint"><kbd>←</kbd><kbd>→</kbd> 切镜 · <kbd>A</kbd> 通过 · <kbd>R</kbd> 批注 · <kbd>C</kbd> 对比 · <kbd>S</kbd> 安全区</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+        <button type="button" id="frApproveBtn" class="btn-ok">✅ 锁定当前版 (A)</button>
+        <button type="button" id="frReviseBtn" class="btn-warn">🔧 退回微调</button>
+        <select id="frFallback">
+          <option value="scribble">30s 涂鸦定框</option>
+          <option value="nano-banana-2.1">Nano Banana 2.1</option>
+          <option value="chatgpt-image">ChatGPT Image</option>
+          <option value="bridge-to-seedream">跨模桥接回 Seedream</option>
+        </select>
+        <button type="button" id="frFallbackBtn" class="btn-bad">🔀 换法</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="lightbox" style="width:min(960px,94vw)">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">
     <strong id="lightboxCaption"></strong>
-    <button onclick="document.querySelector('#lightbox').close()">关闭</button>
+    <div style="display:flex;gap:6px">
+      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">📐 安全区</button>
+      <button onclick="document.querySelector('#lightbox').close()">关闭</button>
+    </div>
   </div>
   <div class="frame-box" style="max-height:78vh">
     <img id="lightboxImg" style="max-height:76vh;width:100%;object-fit:contain" alt="zoom">
@@ -404,6 +665,7 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
 
 <script>
 const EMBEDDED_STATE={state_json};
+const OFFLINE_ASSET_PREFIX={prefix_json};
 let state = null;
 let currentSlug = null;
 let promptFilter = 'all';
@@ -417,19 +679,50 @@ let speed = 1.0;
 let scriptEditMode = false;
 let lastAutoTabSlug = null;
 
+// Comparison slider & Fast-Review state
+let cmpUnitId = null;
+let cmpSplit = 50;
+let cmpDragging = false;
+let frUnits = [];
+let frIdx = 0;
+let frSelectedVer = null;
+
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({{ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }}[c]));
 const isOffline = () => EMBEDDED_STATE !== null;
 const fileUrl = p => {{
-  if (isOffline()) return '../' + p;
+  if (isOffline()) return OFFLINE_ASSET_PREFIX + p;
   const encoded = p.split('/').map(encodeURIComponent).join('/');
   return currentSlug ? `/p/${{encodeURIComponent(currentSlug)}}/files/${{encoded}}` : `/files/${{encoded}}`;
 }};
+
+function isTypingTarget(el) {{
+  if (!el) return false;
+  const tag = (el.tagName || '').toUpperCase();
+  return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+}}
 
 function formatBytes(n) {{
   const v = Number(n || 0);
   if (!v) return '';
   if (v < 1024 * 1024) return (v / 1024).toFixed(0) + ' KB';
   return (v / (1024 * 1024)).toFixed(1) + ' MB';
+}}
+
+function syncSafeButtons() {{
+  const on = document.body.classList.contains('show-safe');
+  document.querySelectorAll('.safe-toggle-btn').forEach(btn => btn.classList.toggle('active', on));
+}}
+
+function toggleSafeZone() {{
+  document.body.classList.toggle('show-safe');
+  syncSafeButtons();
+}}
+
+function downloadOfflineBundle() {{
+  if (isOffline()) return toast('当前已是离线审片包');
+  if (!currentSlug) return toast('请先选择一部剧目');
+  toast('📦 正在打包完整离线审片包（含剧本、分镜图与视频）…');
+  window.location.href = '/api/export-bundle?project=' + encodeURIComponent(currentSlug);
 }}
 
 function activateTab(tabName) {{
@@ -597,7 +890,7 @@ async function load(slugOverride) {{
 function statusPillClass(st) {{
   if (st === 'approved' || st === 'PASS') return 'ok';
   if (st === 'revise' || st === 'fallback' || st === 'WARN') return 'warn';
-  if (st === 'FAIL') return 'bad';
+  if (st === 'FAIL' || st === 'reshoot') return 'bad';
   return '';
 }}
 
@@ -618,6 +911,8 @@ function openNewProjectDialog() {{
 function renderHeader() {{
   const controls = document.querySelector('#projectControls');
   controls.style.display = isOffline() ? 'none' : 'flex';
+  const expBtn = document.querySelector('#exportBundleBtn');
+  if (expBtn) expBtn.style.display = isOffline() || state?.empty ? 'none' : 'inline-flex';
   const projects = state?.projects || [];
   const select = document.querySelector('#projectSelect');
   if (projects.length) {{
@@ -639,7 +934,7 @@ function renderHeader() {{
   const approvedShots = shots.filter(u => u.review_status === 'approved' && !u.dirty).length;
   const dirtyCount = units.filter(u => u.dirty).length;
   const platName = state.platform ? `${{state.platform.name}} (${{state.platform.aspect_ratio}})` : m.project.platform;
-  document.querySelector('#projectSubtitle').textContent = `${{m.project.title}} · ${{platName}}${{isOffline() ? ' · [离线只读快照]' : ''}}`;
+  document.querySelector('#projectSubtitle').textContent = `${{m.project.title}} · ${{platName}}${{isOffline() ? ' · [离线审片包]' : ''}}`;
   const pills = [
     `<span class="pill ${{m.project.script_locked ? 'ok' : 'bad'}}">锁本:${{m.project.script_locked ? '已锁' : '未锁'}}</span>`,
     `<span class="pill info">镜头定稿:${{approvedShots}}/${{shots.length}}</span>`,
@@ -647,6 +942,11 @@ function renderHeader() {{
     `<span class="pill ${{state.phase4_ready ? 'ok' : 'warn'}}">阶段4:${{state.phase4_ready ? '已解锁' : '未解锁'}}</span>`,
   ].filter(Boolean).join('');
   document.querySelector('#statusPills').innerHTML = pills;
+
+  const tabScript = document.querySelector('#tabScript');
+  if (tabScript) tabScript.textContent = m.project.script_locked ? '0. 剧本审阅 · 已锁' : '0. 剧本审阅与锁本';
+  const tabReview = document.querySelector('#tabReview');
+  if (tabReview) tabReview.textContent = units.length ? `2. 单镜挑片室 (${{approvedShots}}/${{shots.length}})` : '2. 单镜挑片室';
 }}
 
 function renderRefStrip(u) {{
@@ -744,6 +1044,17 @@ function renderPromptDeck() {{
   }}).join('') || '<p class="muted">当前筛选下暂无出图单元。回到 AI 对话框聊透剧本并锁本，分镜词就会自动出现在这里。</p>';
 }}
 
+function getFilteredReviewUnits() {{
+  const units = Object.values(state?.manifest?.units || {{}});
+  return units.filter(u => {{
+    if (reviewFilter === 'pending') return u.review_status === 'pending';
+    if (reviewFilter === 'rework') return u.review_status === 'revise' || u.review_status === 'fallback';
+    if (reviewFilter === 'approved') return u.review_status === 'approved';
+    if (reviewFilter === 'dirty') return !!u.dirty;
+    return true;
+  }});
+}}
+
 function renderReviewRoom() {{
   const units = Object.values(state.manifest.units || {{}});
   const filters = [
@@ -753,20 +1064,14 @@ function renderReviewRoom() {{
     ['approved', '已通过'],
     ['dirty', '已标脏'],
   ];
-  document.querySelector('#reviewFilters').innerHTML = filters.map(([k, l]) =>
-    `<button class="${{reviewFilter === k ? 'active' : ''}}" onclick="setReviewFilter('${{esc(k)}}')">${{esc(l)}}</button>`
-  ).join('');
-
-  const filtered = units.filter(u => {{
-    if (reviewFilter === 'pending') return u.review_status === 'pending';
-    if (reviewFilter === 'rework') return u.review_status === 'revise' || u.review_status === 'fallback';
-    if (reviewFilter === 'approved') return u.review_status === 'approved';
-    if (reviewFilter === 'dirty') return !!u.dirty;
-    return true;
-  }});
+  const filtered = getFilteredReviewUnits();
+  document.querySelector('#reviewFilters').innerHTML =
+    filters.map(([k, l]) => `<button class="${{reviewFilter === k ? 'active' : ''}}" onclick="setReviewFilter('${{esc(k)}}')">${{esc(l)}}</button>`).join('') +
+    (filtered.length ? `<span class="toolbar-spacer"></span><button class="btn-accent" id="openFastReviewBtn" onclick="openFastReview()">⚡ 逐镜快审（键盘模式）</button>` : '');
 
   document.querySelector('#reviewGrid').innerHTML = filtered.map(u => {{
-    const versionsHtml = (u.versions || []).map(v => {{
+    const vers = u.versions || [];
+    const versionsHtml = vers.map(v => {{
       const isApp = u.approved_version === v.version && u.review_status === 'approved';
       const lineage = `${{v.version}} ← ${{v.parent_version || 'root'}}${{v.markup_file ? ' + 涂鸦' : ''}}`;
       return `<div class="version-card ${{isApp ? 'approved' : ''}}">
@@ -784,9 +1089,16 @@ function renderReviewRoom() {{
     }}).join('') || '<p class="muted">尚未上传候选图，请先在「出图复制台」拖拽入账。</p>';
 
     return `<article class="card ${{u.dirty ? 'dirty' : ''}}">
-      <h3><span>${{esc(u.id)}} · ${{esc(u.title || '')}}</span><span class="pill ${{statusPillClass(u.review_status)}}">${{esc(u.review_status)}}${{u.approved_version ? ' · ' + esc(u.approved_version) : ''}}</span></h3>
+      <h3>
+        <span>${{esc(u.id)}} · ${{esc(u.title || '')}}</span>
+        <span class="pills">
+          ${{vers.length >= 2 ? `<button type="button" style="padding:3px 9px;font-size:12px" onclick="openCompareModal('${{esc(u.id)}}')">🔀 滑块对比</button>` : ''}}
+          <button type="button" style="padding:3px 9px;font-size:12px" onclick="openFastReview('${{esc(u.id)}}')">⚡ 快审</button>
+          <span class="pill ${{statusPillClass(u.review_status)}}">${{esc(u.review_status)}}${{u.approved_version ? ' · ' + esc(u.approved_version) : ''}}</span>
+        </span>
+      </h3>
       <div class="versions">${{versionsHtml}}</div>
-      ${{isOffline() ? '' : `
+      ${{isOffline() ? (u.review_note ? `<div class="muted">📝 ${{esc(u.review_note)}}</div>` : '') : `
       <div class="review-form">
         <textarea id="note-${{esc(u.id)}}" placeholder="输入单轮精修意见（微调只改 1 处）或换法说明…">${{esc(u.review_note || '')}}</textarea>
         <div class="review-actions">
@@ -802,6 +1114,157 @@ function renderReviewRoom() {{
       </div>`}}
     </article>`;
   }}).join('') || '<p class="muted">当前筛选下暂无单元。</p>';
+}}
+
+function applyCompareSplit(pct) {{
+  cmpSplit = Math.max(0, Math.min(100, Number(pct)));
+  const leftImg = document.querySelector('#cmpImgLeft');
+  const div = document.querySelector('#cmpDivider');
+  const hdl = document.querySelector('#cmpHandle');
+  const rng = document.querySelector('#cmpRange');
+  if (leftImg) leftImg.style.clipPath = `inset(0 ${{100 - cmpSplit}}% 0 0)`;
+  if (div) div.style.left = `${{cmpSplit}}%`;
+  if (hdl) hdl.style.left = `${{cmpSplit}}%`;
+  if (rng && Number(rng.value) !== Math.round(cmpSplit)) rng.value = String(Math.round(cmpSplit));
+}}
+
+function renderComparePair() {{
+  const u = state?.manifest?.units?.[cmpUnitId];
+  if (!u || !(u.versions || []).length) return;
+  const lv = document.querySelector('#cmpLeftSel').value;
+  const rv = document.querySelector('#cmpRightSel').value;
+  const leftObj = u.versions.find(v => v.version === lv) || u.versions[0];
+  const rightObj = u.versions.find(v => v.version === rv) || u.versions[u.versions.length - 1];
+  document.querySelector('#cmpImgLeft').src = fileUrl(leftObj.file);
+  document.querySelector('#cmpImgRight').src = fileUrl(rightObj.file);
+  document.querySelector('#cmpBadgeLeft').textContent = `左 · ${{leftObj.version}}`;
+  document.querySelector('#cmpBadgeRight').textContent = `右 · ${{rightObj.version}}`;
+  document.querySelector('#cmpLeftCap').textContent = leftObj.version;
+  document.querySelector('#cmpRightCap').textContent = rightObj.version;
+  document.querySelector('#cmpApproveLeft').textContent = `✅ 锁定左侧 (${{leftObj.version}})`;
+  document.querySelector('#cmpApproveRight').textContent = `✅ 锁定右侧 (${{rightObj.version}})`;
+  document.querySelector('#cmpSafeInner').style.cssText = safeMarginStyle();
+  applyCompareSplit(cmpSplit);
+}}
+
+function openCompareModal(unitId) {{
+  const u = state?.manifest?.units?.[unitId];
+  if (!u || (u.versions || []).length < 2) return toast('至少需要 2 个版本才能使用滑块对比');
+  cmpUnitId = unitId;
+  cmpSplit = 50;
+  const vers = u.versions;
+  const defaultRight = vers[vers.length - 1].version;
+  const defaultLeft = (u.approved_version && u.approved_version !== defaultRight)
+    ? u.approved_version
+    : vers[vers.length - 2].version;
+  const opts = vers.map(v => `<option value="${{esc(v.version)}}">${{esc(v.version)}} (${{esc(v.model || '')}})</option>`).join('');
+  const lSel = document.querySelector('#cmpLeftSel');
+  const rSel = document.querySelector('#cmpRightSel');
+  lSel.innerHTML = opts;
+  rSel.innerHTML = opts;
+  lSel.value = defaultLeft;
+  rSel.value = defaultRight;
+  document.querySelector('#compareTitle').textContent = `🔀 多版本滑块对比 · ${{u.id}} · ${{u.title || ''}}`;
+  const actions = document.querySelector('#cmpActions');
+  if (actions) {{
+    document.querySelector('#cmpApproveLeft').style.display = isOffline() ? 'none' : 'inline-block';
+    document.querySelector('#cmpApproveRight').style.display = isOffline() ? 'none' : 'inline-block';
+  }}
+  renderComparePair();
+  document.querySelector('#compareModal').showModal();
+  syncSafeButtons();
+}}
+
+function renderFastReviewCurrent() {{
+  if (!frUnits.length) return;
+  frIdx = (frIdx + frUnits.length) % frUnits.length;
+  const id = frUnits[frIdx];
+  const u = state?.manifest?.units?.[id];
+  if (!u) return;
+  const vers = u.versions || [];
+  if (!frSelectedVer || !vers.some(v => v.version === frSelectedVer)) {{
+    const preferred = vers.find(v => v.version === u.approved_version) || vers[vers.length - 1];
+    frSelectedVer = preferred ? preferred.version : null;
+  }}
+  const curVerObj = vers.find(v => v.version === frSelectedVer) || null;
+  document.querySelector('#frTitle').textContent = `[${{frIdx + 1}}/${{frUnits.length}}] ${{u.id}} · ${{u.title || ''}}`;
+  const pill = document.querySelector('#frStatusPill');
+  pill.className = 'pill ' + statusPillClass(u.review_status);
+  pill.textContent = u.review_status + (u.approved_version ? ' · ' + u.approved_version : '');
+
+  const img = document.querySelector('#frImage');
+  const emp = document.querySelector('#frEmpty');
+  if (curVerObj) {{
+    img.src = fileUrl(curVerObj.file);
+    img.style.display = 'block';
+    emp.style.display = 'none';
+  }} else {{
+    img.style.display = 'none';
+    emp.style.display = 'block';
+  }}
+  document.querySelector('#frSafeInner').style.cssText = safeMarginStyle();
+  document.querySelector('#frCompareBtn').style.display = vers.length >= 2 ? 'inline-block' : 'none';
+  document.querySelector('#frScribbleBtn').style.display = isOffline() ? 'none' : 'inline-block';
+  document.querySelector('#frVerStrip').innerHTML = vers.length
+    ? `<span class="muted">版本切换：</span>` + vers.map(v => {{
+        const active = v.version === frSelectedVer ? 'active' : '';
+        const mark = u.approved_version === v.version && u.review_status === 'approved' ? ' ✅' : '';
+        return `<button type="button" class="${{active}}" onclick="selectFastReviewVer('${{esc(v.version)}}')">${{esc(v.version)}}${{mark}}</button>`;
+      }}).join('')
+    : '<span class="muted">暂无候选版本</span>';
+
+  document.querySelector('#frLiveControls').style.display = isOffline() ? 'none' : 'flex';
+  const offNote = document.querySelector('#frOfflineNote');
+  if (isOffline()) {{
+    offNote.style.display = 'block';
+    offNote.textContent = u.review_note ? '批注：' + u.review_note : '离线只读模式 · 使用左右方向键快速翻阅';
+  }} else {{
+    offNote.style.display = 'none';
+    document.querySelector('#frNote').value = u.review_note || '';
+    document.querySelector('#frFallback').value = u.fallback_route || 'scribble';
+    const appBtn = document.querySelector('#frApproveBtn');
+    appBtn.disabled = !curVerObj;
+    appBtn.textContent = curVerObj ? `✅ 锁定 ${{curVerObj.version}} (A)` : '暂无版本可锁';
+  }}
+  syncSafeButtons();
+}}
+
+function selectFastReviewVer(ver) {{
+  frSelectedVer = ver;
+  renderFastReviewCurrent();
+}}
+
+function openFastReview(startUnitId) {{
+  const list = getFilteredReviewUnits();
+  if (!list.length) return toast('当前筛选下没有可审镜头');
+  frUnits = list.map(u => u.id);
+  const pos = startUnitId ? frUnits.indexOf(startUnitId) : 0;
+  frIdx = pos >= 0 ? pos : 0;
+  frSelectedVer = null;
+  renderFastReviewCurrent();
+  document.querySelector('#fastReviewModal').showModal();
+}}
+
+async function fastReviewAction(status) {{
+  if (isOffline() || !frUnits.length) return;
+  const id = frUnits[frIdx];
+  const note = document.querySelector('#frNote')?.value || '';
+  const fallbackRoute = status === 'fallback' ? (document.querySelector('#frFallback')?.value || 'scribble') : null;
+  const version = status === 'approved' ? frSelectedVer : null;
+  if (status === 'approved' && !version) return toast('该镜头尚无候选图版本');
+  const r = await fetch('/api/review', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ project: currentSlug, unit_id: id, status, version, note, fallback_route: fallbackRoute }}),
+  }});
+  if (!r.ok) return toast('保存失败：' + (await r.text()));
+  toast(`${{id}} 已标记为 ${{status}}${{version ? ' (' + version + ')' : ''}}`);
+  await load();
+  if (status === 'approved' && frIdx + 1 < frUnits.length) {{
+    frIdx += 1;
+    frSelectedVer = null;
+  }}
+  renderFastReviewCurrent();
 }}
 
 function renderStoryboard() {{
@@ -995,6 +1458,7 @@ function renderVideos() {{
     reviseCnt ? `<span class="pill warn">微调 ${{reviseCnt}}</span>` : '',
     reshootCnt ? `<span class="pill err">重拍 ${{reshootCnt}}</span>` : '',
     lintPill,
+    `<button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">📐 视频安全区线框</button>`,
     !isOffline() && scripts.length ? `<button id="runVideoLintBtn" onclick="runVideoLint()">🔍 检查视频提示词门禁 (${{esc(scripts[0])}})</button>` : '',
     allItems.length ? `<button id="copyVideoSummary" class="btn-accent" onclick="copyVideoSummary()">📋 复制视频审片/返工单给 Agent</button>` : '',
   ].filter(Boolean).join('');
@@ -1011,22 +1475,28 @@ function renderVideos() {{
     document.querySelector('#videosLintBox').innerHTML = '';
   }}
 
+  const safeStyle = safeMarginStyle();
+  const safeLbl = esc(safeLabelText());
+
   if (finals.length) {{
-    document.querySelector('#videosFinalBox').innerHTML = finals.map((f, idx) => {{
+    document.querySelector('#videosFinalBox').innerHTML = finals.map(f => {{
       const st = f.review?.status || 'pending';
       const [stLabel, stCls] = videoStatusMeta(st);
       const cid = f.clip_id || f.name;
       return `
       <div class="video-theater" data-video-card="1" data-clip-id="${{esc(cid)}}">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
-          <h3 style="margin:0;color:#ffe5a3">🎬 完整成片放映 · ${{esc(f.filename)}}</h3>
+          <h3 style="margin:0;color:#ffe6ab">🎬 完整成片放映 · ${{esc(f.filename)}}</h3>
           <div class="pills">
             <span class="pill ${{stCls}}">${{stLabel}}</span>
             ${{f.size_bytes ? `<span class="pill">${{formatBytes(f.size_bytes)}}</span>` : ''}}
-            <a href="${{fileUrl(f.file)}}" download="${{esc(f.filename)}}" style="color:var(--accent);font-size:12.5px;text-decoration:none;padding:2px 8px;border:1px solid var(--line);border-radius:99px">⬇ 下载 MP4</a>
+            <a href="${{fileUrl(f.file)}}" download="${{esc(f.filename)}}" style="color:var(--accent);font-size:12.5px;text-decoration:none;padding:2px 9px;border:1px solid var(--line);border-radius:99px">⬇ 下载 MP4</a>
           </div>
         </div>
-        <video controls playsinline preload="metadata" src="${{fileUrl(f.file)}}"></video>
+        <div class="video-stage">
+          <video controls playsinline preload="metadata" src="${{fileUrl(f.file)}}"></video>
+          <div class="safe-overlay video-safe-overlay"><div class="safe-inner" style="${{safeStyle}}"><span class="safe-label">${{safeLbl}}</span></div></div>
+        </div>
         ${{!isOffline() ? `
         <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
           <textarea class="vnote-input" placeholder="记录成片验收意见（如：00:25 字幕偏晚 0.2s、01:05 车铃切点很棒）…">${{esc(f.review?.note || '')}}</textarea>
@@ -1035,7 +1505,7 @@ function renderVideos() {{
             <button class="btn-warn" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'revise')">✂ 需后期微调</button>
             <button class="btn-err" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'reshoot')">🔄 需返工重剪</button>
           </div>
-        </div>` : ''}}
+        </div>` : (f.review?.note ? `<div class="muted" style="margin-top:8px">📝 ${{esc(f.review.note)}}</div>` : '')}}
       </div>`;
     }}).join('');
   }} else {{
@@ -1067,8 +1537,11 @@ function renderVideos() {{
               <span class="pill">${{formatBytes(c.size_bytes)}}</span>
             </span>
           </h3>
-          <video controls playsinline preload="metadata" src="${{fileUrl(c.file)}}"></video>
-          ${{c.dialogue && c.dialogue !== '无' ? `<div style="font-size:12.5px;color:#ffe5a3">💬 ${{esc(c.dialogue)}}</div>` : ''}}
+          <div class="video-stage">
+            <video controls playsinline preload="metadata" src="${{fileUrl(c.file)}}"></video>
+            <div class="safe-overlay video-safe-overlay"><div class="safe-inner" style="${{safeStyle}}"><span class="safe-label">${{safeLbl}}</span></div></div>
+          </div>
+          ${{c.dialogue && c.dialogue !== '无' ? `<div style="font-size:12.5px;color:#ffe6ab">💬 ${{esc(c.dialogue)}}</div>` : ''}}
           <div class="muted">${{esc(c.file)}}${{c.camera_move ? ' · 运镜：' + esc(c.camera_move) : ''}}</div>
           ${{!isOffline() ? `
           <textarea class="vnote-input" style="min-height:46px" placeholder="写下本镜具体秒位问题（如：00:02.1 咬字略轻 / 手部轻微穿模）…">${{esc(c.review?.note || '')}}</textarea>
@@ -1095,6 +1568,7 @@ function renderVideos() {{
          `).join('')}}</div>
        </div>`
     : '';
+  syncSafeButtons();
 }}
 
 function render() {{
@@ -1122,6 +1596,7 @@ function render() {{
   }}
   document.querySelector('#playerSafeInner').style.cssText = safeMarginStyle();
   document.querySelector('#lightboxSafeInner').style.cssText = safeMarginStyle();
+  syncSafeButtons();
 }}
 
 function toggleScriptEdit() {{
@@ -1313,6 +1788,7 @@ function openZoom(url, caption) {{
   document.querySelector('#lightboxImg').src = url;
   document.querySelector('#lightboxCaption').textContent = caption;
   document.querySelector('#lightbox').showModal();
+  syncSafeButtons();
 }}
 function openZoomEl(el) {{
   openZoom(el.dataset.zoomSrc || '', el.dataset.zoomCaption || '');
@@ -1357,8 +1833,8 @@ document.querySelector('#newProjectForm').onsubmit = async e => {{
 }};
 
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => activateTab(b.dataset.tab));
-document.querySelector('#safeToggle').onclick = () => document.body.classList.toggle('show-safe');
-document.querySelector('#playerSafeBtn').onclick = () => document.body.classList.toggle('show-safe');
+document.querySelector('#safeToggle').onclick = toggleSafeZone;
+document.querySelector('#playerSafeBtn').onclick = toggleSafeZone;
 document.querySelector('#copyAgentSummary').onclick = () => copyText(buildAgentSummary(), '已复制挑片/返工摘要，可直接粘贴给 Agent');
 document.querySelector('#copyAgentSummary2').onclick = () => copyText(buildAgentSummary(), '已复制挑片/返工摘要，可直接粘贴给 Agent');
 document.querySelector('#runLintReady').onclick = () => runLint('ready');
@@ -1379,13 +1855,84 @@ document.querySelector('#prev').onclick = () => showShot(cursor - 1);
 document.querySelector('#next').onclick = () => showShot(cursor + 1);
 document.querySelector('#speedSelect').onchange = e => {{ speed = Number(e.target.value) || 1; if (!paused) showShot(cursor); }};
 document.querySelector('#closePlayer').onclick = () => {{ clearTimeout(timer); document.querySelector('#player').close(); }};
+
+// Comparison Slider bindings
+const cmpStageEl = document.querySelector('#compareStage');
+function updateSplitFromPointer(e) {{
+  const rect = cmpStageEl.getBoundingClientRect();
+  if (!rect.width) return;
+  applyCompareSplit(((e.clientX - rect.left) / rect.width) * 100);
+}}
+cmpStageEl.addEventListener('pointerdown', e => {{
+  cmpDragging = true;
+  cmpStageEl.setPointerCapture(e.pointerId);
+  updateSplitFromPointer(e);
+}});
+cmpStageEl.addEventListener('pointermove', e => {{
+  if (cmpDragging) updateSplitFromPointer(e);
+}});
+cmpStageEl.addEventListener('pointerup', () => {{ cmpDragging = false; }});
+document.querySelector('#cmpRange').oninput = e => applyCompareSplit(e.target.value);
+document.querySelector('#cmpLeftSel').onchange = renderComparePair;
+document.querySelector('#cmpRightSel').onchange = renderComparePair;
+document.querySelector('#cmpApproveLeft').onclick = async () => {{
+  const v = document.querySelector('#cmpLeftSel').value;
+  if (!cmpUnitId || !v) return;
+  await submitReview(cmpUnitId, 'approved', v);
+  document.querySelector('#compareModal').close();
+  if (document.querySelector('#fastReviewModal').open) renderFastReviewCurrent();
+}};
+document.querySelector('#cmpApproveRight').onclick = async () => {{
+  const v = document.querySelector('#cmpRightSel').value;
+  if (!cmpUnitId || !v) return;
+  await submitReview(cmpUnitId, 'approved', v);
+  document.querySelector('#compareModal').close();
+  if (document.querySelector('#fastReviewModal').open) renderFastReviewCurrent();
+}};
+
+// Fast-Review bindings
+document.querySelector('#frPrev').onclick = () => {{ frIdx -= 1; frSelectedVer = null; renderFastReviewCurrent(); }};
+document.querySelector('#frNext').onclick = () => {{ frIdx += 1; frSelectedVer = null; renderFastReviewCurrent(); }};
+document.querySelector('#frApproveBtn').onclick = () => fastReviewAction('approved');
+document.querySelector('#frReviseBtn').onclick = () => fastReviewAction('revise');
+document.querySelector('#frFallbackBtn').onclick = () => fastReviewAction('fallback');
+document.querySelector('#frCompareBtn').onclick = () => {{
+  if (frUnits.length) openCompareModal(frUnits[frIdx]);
+}};
+document.querySelector('#frScribbleBtn').onclick = () => {{
+  if (!frUnits.length) return;
+  const id = frUnits[frIdx];
+  const u = state?.manifest?.units?.[id];
+  const vObj = (u?.versions || []).find(v => v.version === frSelectedVer);
+  openScribble(id, vObj?.file || '');
+}};
+
 window.addEventListener('keydown', e => {{
-  const dlg = document.querySelector('#player');
-  if (!dlg.open) return;
-  if (e.code === 'Space') {{ e.preventDefault(); document.querySelector('#pause').click(); }}
-  else if (e.code === 'ArrowLeft') {{ e.preventDefault(); showShot(cursor - 1); }}
-  else if (e.code === 'ArrowRight') {{ e.preventDefault(); showShot(cursor + 1); }}
-  else if (e.code === 'Escape') {{ clearTimeout(timer); }}
+  const playerDlg = document.querySelector('#player');
+  if (playerDlg.open) {{
+    if (e.code === 'Space') {{ e.preventDefault(); document.querySelector('#pause').click(); }}
+    else if (e.code === 'ArrowLeft') {{ e.preventDefault(); showShot(cursor - 1); }}
+    else if (e.code === 'ArrowRight') {{ e.preventDefault(); showShot(cursor + 1); }}
+    else if (e.code === 'KeyS') {{ e.preventDefault(); toggleSafeZone(); }}
+    else if (e.code === 'Escape') {{ clearTimeout(timer); }}
+    return;
+  }}
+  const cmpDlg = document.querySelector('#compareModal');
+  if (cmpDlg.open && !isTypingTarget(e.target)) {{
+    if (e.code === 'ArrowLeft') {{ e.preventDefault(); applyCompareSplit(cmpSplit - 5); }}
+    else if (e.code === 'ArrowRight') {{ e.preventDefault(); applyCompareSplit(cmpSplit + 5); }}
+    else if (e.code === 'KeyS') {{ e.preventDefault(); toggleSafeZone(); }}
+    return;
+  }}
+  const frDlg = document.querySelector('#fastReviewModal');
+  if (frDlg.open && !isTypingTarget(e.target)) {{
+    if (e.code === 'ArrowLeft' || e.code === 'KeyK') {{ e.preventDefault(); frIdx -= 1; frSelectedVer = null; renderFastReviewCurrent(); }}
+    else if (e.code === 'ArrowRight' || e.code === 'KeyJ') {{ e.preventDefault(); frIdx += 1; frSelectedVer = null; renderFastReviewCurrent(); }}
+    else if (e.code === 'KeyA' && !isOffline()) {{ e.preventDefault(); fastReviewAction('approved'); }}
+    else if (e.code === 'KeyR' && !isOffline()) {{ e.preventDefault(); document.querySelector('#frNote')?.focus(); }}
+    else if (e.code === 'KeyC' && frUnits.length) {{ e.preventDefault(); openCompareModal(frUnits[frIdx]); }}
+    else if (e.code === 'KeyS') {{ e.preventDefault(); toggleSafeZone(); }}
+  }}
 }});
 
 let scUnitId = null, scColor = '#ff3b30', scBgImg = null, scOps = [], scDrawing = null;

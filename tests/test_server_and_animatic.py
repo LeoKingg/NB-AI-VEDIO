@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
@@ -10,10 +11,11 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
+import zipfile
 from pathlib import Path
 
 from engine.manifest import init_project, lock_script, sync_units
-from engine.server import export_html, make_server
+from engine.server import export_bundle, export_html, make_server
 
 
 class ServerTests(unittest.TestCase):
@@ -315,6 +317,48 @@ class ServerTests(unittest.TestCase):
             self.assertEqual("bytes", resp.headers.get("Accept-Ranges"))
             self.assertEqual("bytes 2-7/16", resp.headers.get("Content-Range"))
             self.assertEqual(b"234567", resp.read())
+
+        # Verify Darkroom V1.0 UI controls (compare slider, keyboard fast-review, video safe-zone, bundle download).
+        for token in (
+            "compareModal",
+            "openCompareModal",
+            "applyCompareSplit",
+            "fastReviewModal",
+            "openFastReview",
+            "fastReviewAction",
+            "video-safe-overlay",
+            "toggleSafeZone",
+            "downloadOfflineBundle",
+            "exportBundleBtn",
+        ):
+            self.assertIn(token, html)
+
+        # Verify self-contained portable offline review ZIP bundle via HTTP GET & HEAD.
+        (proj / "out" / "E01.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\n你好\n", encoding="utf-8")
+        bhead = urllib.request.Request(f"{self.base}/api/export-bundle?project=yuanque_test", method="HEAD")
+        with urllib.request.urlopen(bhead, timeout=5) as hresp:
+            self.assertEqual(200, hresp.status)
+            self.assertEqual("application/zip", hresp.headers.get("Content-Type"))
+            self.assertEqual(b"", hresp.read())
+
+        with urllib.request.urlopen(f"{self.base}/api/export-bundle?project=yuanque_test", timeout=5) as bresp:
+            self.assertEqual(200, bresp.status)
+            zip_bytes = bresp.read()
+        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
+            names = set(zf.namelist())
+            self.assertIn("index.html", names)
+            self.assertIn("README.txt", names)
+            self.assertIn("out/E01.mp4", names)
+            self.assertIn("out/E01/S01.mp4", names)
+            self.assertIn("out/E01.seams.png", names)
+            self.assertIn("out/E01.srt", names)
+            self.assertIn("reference/ref_demo.mp4", names)
+            self.assertNotIn("out/old/E01.1.mp4", names)
+            bundled_html = zf.read("index.html").decode("utf-8")
+            self.assertIn('OFFLINE_ASSET_PREFIX="./"', bundled_html)
+            self.assertIn("EMBEDDED_STATE={", bundled_html)
+        bundle_disk = export_bundle("yuanque_test", self.projects)
+        self.assertTrue(bundle_disk.is_file())
 
 
 if __name__ == "__main__":

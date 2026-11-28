@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import mimetypes
 import socket
+import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -464,6 +465,29 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 except ManifestError as exc:
                     self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
                 return
+            if parsed.path == "/api/export-bundle":
+                try:
+                    target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        self._error(HTTPStatus.BAD_REQUEST, "请先新建或选择一个剧目", head_only=head_only)
+                        return
+                    bundle_path = export_bundle(target_slug, projects_root, registry_root)
+                    size = bundle_path.stat().st_size
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/zip")
+                    self.send_header("Content-Disposition", f'attachment; filename="{bundle_path.name}"')
+                    self.send_header("Content-Length", str(size))
+                    self.end_headers()
+                    if not head_only:
+                        with bundle_path.open("rb") as fh:
+                            while True:
+                                chunk = fh.read(65536)
+                                if not chunk:
+                                    break
+                                self.wfile.write(chunk)
+                except ManifestError as exc:
+                    self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
+                return
             if parsed.path.startswith("/p/"):
                 rest = parsed.path[len("/p/"):]
                 if "/files/" in rest:
@@ -697,5 +721,72 @@ def export_html(slug: str, projects_root: Path | None = None, registry_root: Pat
     directory = project_dir(slug, projects_root)
     target = directory / "exports" / "workbench.html"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_workbench(build_state(slug, projects_root, registry_root)), encoding="utf-8")
+    target.write_text(render_workbench(build_state(slug, projects_root, registry_root), asset_prefix="../"), encoding="utf-8")
     return target
+
+
+def _collect_bundle_files(root: Path, state: dict[str, Any]) -> list[str]:
+    rels: set[str] = set()
+    manifest = state.get("manifest") or {}
+    for unit in (manifest.get("units") or {}).values():
+        for ver in unit.get("versions") or []:
+            if ver.get("file"):
+                rels.add(str(ver["file"]))
+            if ver.get("markup_file"):
+                rels.add(str(ver["markup_file"]))
+        for aux in unit.get("aux_inputs") or []:
+            if aux:
+                rels.add(str(aux))
+    for group_key in ("moodboard", "contact_sheets", "reference_videos"):
+        for item in state.get(group_key) or []:
+            if item.get("file"):
+                rels.add(str(item["file"]))
+    videos = state.get("videos") or {}
+    for group_key in ("finals", "clips", "qa_sheets"):
+        for item in videos.get(group_key) or []:
+            if item.get("file"):
+                rels.add(str(item["file"]))
+    out_dir = root / "out"
+    if out_dir.is_dir():
+        for srt in out_dir.glob("*.srt"):
+            if srt.is_file():
+                rels.add(srt.relative_to(root).as_posix())
+
+    safe_rels: list[str] = []
+    resolved_root = root.resolve()
+    for rel in sorted(rels):
+        candidate = (resolved_root / rel).resolve()
+        if candidate == resolved_root or resolved_root not in candidate.parents:
+            continue
+        if candidate.is_file():
+            safe_rels.append(candidate.relative_to(resolved_root).as_posix())
+    return safe_rels
+
+
+def export_bundle(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> Path:
+    directory = project_dir(slug, projects_root)
+    state = build_state(slug, projects_root, registry_root)
+    html = render_workbench(state, asset_prefix="./")
+    exports_dir = directory / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    target = exports_dir / f"{slug}_review_bundle.zip"
+    tmp = exports_dir / f".{slug}_review_bundle.zip.tmp"
+
+    media_exts = IMAGE_EXTS | VIDEO_EXTS | {".zip", ".gz", ".mp3", ".aac", ".m4a"}
+    with zipfile.ZipFile(tmp, "w") as zf:
+        zf.writestr("index.html", html.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
+        zf.writestr(
+            "README.txt",
+            (
+                f"NB-AI-VEDIO 离线审片包 · {state.get('manifest', {}).get('project', {}).get('title', slug)}\n"
+                "使用方式：解压本压缩包后，直接双击打开 index.html 即可在电脑/手机浏览器完整离线审阅剧本、分镜图、预演与成片视频。\n"
+            ).encode("utf-8"),
+            compress_type=zipfile.ZIP_DEFLATED,
+        )
+        for rel in _collect_bundle_files(directory, state):
+            src = directory / rel
+            compress = zipfile.ZIP_STORED if src.suffix.lower() in media_exts else zipfile.ZIP_DEFLATED
+            zf.write(src, arcname=rel, compress_type=compress)
+    tmp.replace(target)
+    return target
+
