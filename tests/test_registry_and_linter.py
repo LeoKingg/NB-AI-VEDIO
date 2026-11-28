@@ -43,24 +43,40 @@ class RegistryAndLinterTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def manifest(self, prompt="A full English narrative prompt for testing", prompt_cn=""):
+    def manifest(self, prompt="A full English narrative prompt for testing", prompt_cn="", include_hero=True):
+        units = {
+            "U1": {
+                "id": "U1",
+                "layer": "shot",
+                "kind": "image",
+                "model": "mock-model-z",
+                "aspect_ratio": "9:16",
+                "resolution": "2K",
+                "prompt": prompt,
+                "prompt_cn": prompt_cn,
+                "refs": [],
+            }
+        }
+        if include_hero:
+            units["HERO-LOOKDEV"] = {
+                "id": "HERO-LOOKDEV",
+                "layer": "hero",
+                "kind": "image",
+                "model": "mock-model-z",
+                "aspect_ratio": "9:16",
+                "resolution": "2K",
+                "prompt": "写实定调帧",
+                "refs": [],
+                "review_status": "approved",
+                "approved_version": "v1",
+                "dirty": False,
+                "versions": [{"version": "v1", "file": "assets/generated/HERO-LOOKDEV_v1.png"}],
+            }
         return {
             "schema_version": "1.0",
             "project": {"script_locked": True, "default_image_model": "mock-model-z"},
             "entities": {"actors": {}, "spaces": {}, "props": {}},
-            "units": {
-                "U1": {
-                    "id": "U1",
-                    "layer": "shot",
-                    "kind": "image",
-                    "model": "mock-model-z",
-                    "aspect_ratio": "9:16",
-                    "resolution": "2K",
-                    "prompt": prompt,
-                    "prompt_cn": prompt_cn,
-                    "refs": [],
-                }
-            },
+            "units": units,
         }
 
     def test_dynamic_model_discovery_needs_no_engine_change(self):
@@ -97,6 +113,52 @@ class RegistryAndLinterTests(unittest.TestCase):
         self.assertEqual("FAIL", result["status"])
         passed = summary(lint_manifest(self.manifest("A moody 50mm rainy night film still.", "雨夜 50mm 电影静帧"), self.registry))
         self.assertEqual("PASS", passed["status"])
+
+    def test_ready_mode_blocks_unapproved_hero_dirty_ref_dangling_and_abstract_refs(self):
+        # Missing HERO-LOOKDEV blocks shot in ready mode, warns P1 in plan mode.
+        no_hero = self.manifest("中文写实电影中近景，暖灯斜照。", include_hero=False)
+        ready_no_hero = {f.rule_id for f in lint_manifest(no_hero, self.registry, mode="ready")}
+        plan_no_hero = {f.rule_id for f in lint_manifest(no_hero, self.registry, mode="plan")}
+        self.assertIn("ENG-HERO-NOT-APPROVED", ready_no_hero)
+        self.assertIn("ADV-HERO-PENDING", plan_no_hero)
+        self.assertNotIn("ENG-HERO-NOT-APPROVED", plan_no_hero)
+
+        # Dirty upstream entity, unbuilt declared anchor, abstract entity ID, and unknown speaker_id all trigger P0 in ready mode.
+        data = self.manifest("图1提供人物，50mm 中近景。")
+        data["entities"]["actors"]["ACT-A"] = {"name": "林晚", "anchors": ["ENT-DIRTY", "ENT-UNBUILT"]}
+        data["units"]["ENT-DIRTY"] = {
+            "id": "ENT-DIRTY",
+            "layer": "entity",
+            "model": "mock-model-z",
+            "prompt": "人物洁净基准锚",
+            "refs": [],
+            "review_status": "approved",
+            "approved_version": "v1",
+            "dirty": True,
+            "versions": [{"version": "v1", "file": "assets/generated/ENT-DIRTY_v1.png"}],
+        }
+        data["units"]["U1"]["refs"] = ["ENT-DIRTY"]
+        data["units"]["U1"]["speaker_id"] = "ACT-UNKNOWN"
+        rules_dirty = {f.rule_id for f in lint_manifest(data, self.registry, mode="ready")}
+        self.assertIn("ENG-REF-DIRTY", rules_dirty)
+        self.assertIn("ENG-UNKNOWN-SPEAKER", rules_dirty)
+
+        data["units"]["U1"]["refs"] = ["ENT-UNBUILT"]
+        data["units"]["U1"]["speaker_id"] = "ACT-A"
+        rules_unbuilt = {f.rule_id for f in lint_manifest(data, self.registry, mode="ready")}
+        self.assertIn("ENG-REF-NO-UNIT", rules_unbuilt)
+        self.assertNotIn("ENG-UNKNOWN-SPEAKER", rules_unbuilt)
+
+        data["units"]["U1"]["refs"] = ["ACT-A"]
+        rules_abstract = {f.rule_id for f in lint_manifest(data, self.registry, mode="ready")}
+        self.assertIn("ENG-REF-ABSTRACT-ENTITY", rules_abstract)
+
+        # Parser preserves audio_bridge: none as literal "none" (not None) and parses speaker_id.
+        parsed_units, _, _ = parse_document_text(
+            "<!-- PROMPT_START: S1 -->\nlayer: shot\nspeaker_id: ACT-A\naudio_bridge: none\nprompt: |\n测试画面。\n<!-- PROMPT_END -->\n"
+        )
+        self.assertEqual("none", parsed_units[0]["audio_bridge"])
+        self.assertEqual("ACT-A", parsed_units[0]["speaker_id"])
 
     def test_stub_m3_video_model_blocked_for_m1_image(self):
         data = self.manifest("测试镜头")

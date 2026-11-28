@@ -21,11 +21,11 @@
 
 ## 二、系统架构一览
 
-- **三工位现役流水线 + 外采进化（[`skills/`](skills/)）**：
-  - **专家 1（视觉分镜导演）**：双入口剧本共创锁本、阶段 0 两段式定调（L1/L2/L3 空间一致性树 + `HERO-LOOKDEV`）、阶段 1 全幕静态拆镜与三态返工；
-  - **专家 2（看图动态编导）**：阶段 4 现役视频编导，基于真图像素对齐、可见发声物物理因果锁、对白微律动与三层锁声分流输出纯净人声与实景音效（配乐统一留至剪映手工加）；
-  - **专家 3（门禁与终剪师）**：静态 + 视频双道**先确定性脚本（`lint` / `lint-video`）后独立只读盲审**，以及阶段 5 逐镜听审、20 处接缝/字幕抽检与母版交付；
-  - **外采巡检**：仅向 `evolution/candidates.md` 提议更新与淘汰，须经创作者批准方可合入 `registry/`。
+- **三工位现役流水线（[`skills/`](skills/)）**：
+  - **专家 1（视觉分镜导演）**：双入口剧本共创锁本、阶段 0 L1 极速定调（洁净跨集底座 + `HERO-LOOKDEV`）、阶段 1 按幕滚动拆镜与三态返工；
+  - **专家 2（看图动态编导）**：阶段 4 现役视频编导，基于 `manifest.json` 定稿真图（含 `start + end` 双关键帧槽）、固定风格句与声线锚编译 `shots/EXX.md`，输出纯净人声与实景音效（配乐留至剪映专业版手工加）；
+  - **专家 3（门禁与终剪师）**：静态 + 视频双道**先确定性脚本（`lint` / `lint-video`）后独立只读盲审**，独家负责生图后 5 项几何核对、阶段 5 视觉质检、本地暗房 Tab 4 创作者亲耳听审协同与剪映专业版终剪交接；
+  - **外采巡检（当前冻结独立扩展）**：日常靠 `check-freshness` 与自动化 Docs-as-Tests 守护注册表健康。
 - **可插拔注册表（[`registry/`](registry/)）**：
   - **生图双联卡**：`seedream-5.5`（主力，支持 CLI `{{别名}}` 与同机位编辑）、`nano-banana-2.1` & `chatgpt-image`（救场与跨模桥接）；
   - **视频双联卡（现役激活）**：`seedance-2.5`（主力，4–30s，支持同场装箱连拍与参考干声）、`seedance-2.0`（4–15s，高性价比省分与氛围/短台词档）；
@@ -38,20 +38,19 @@
 ## 三、后台引擎命令速查（供 AI 代理与开发者参考）
 
 ```bash
-python3 studio.py serve --open                                      # 启动多剧目暗房并自动打开浏览器
-python3 studio.py init my_short --title "夜雨出租车"                 # 初始化剧目
-python3 studio.py intake-ref my_short ref.mp4                       # [可选] 抽转场帧与接触表
-python3 studio.py lock-script my_short                              # 锁本
-python3 studio.py sync my_short --file projects/my_short/02_act01.md
-python3 studio.py lint my_short --mode plan --json                  # 静态规划期门禁
-python3 studio.py lint my_short --mode ready --json                 # 静态执行前严格门禁
-python3 studio.py ingest my_short                                   # 扫描 inbox/ 自动入账
-python3 studio.py lint-video my_short --file shots/E01.md --json    # 阶段 4 视频提示词机械门禁
-python3 studio.py video-review my_short E01/S01 --status approved   # 记录单镜/成片视频审片裁决
-python3 studio.py post title-card my_short --title "片名" --out out/E01/S12_title.mp4
+python3 studio.py serve --open                                        # 启动本地多剧目暗房并自动打开浏览器
+python3 studio.py init my_short --title "夜雨出租车"                   # 初始化剧目（自动建 shots/ out/ assets/audio/）
+python3 studio.py intake-ref my_short ref.mp4                         # [可选] 抽转场帧与接触表
+python3 studio.py lock-script my_short                                # 锁本并自动提取全片固定风格句
+python3 studio.py sync my_short --file projects/my_short/02_act01_storyboard.md
+python3 studio.py lint my_short --mode plan --json                    # 静态规划期预检（不写 PASS）
+python3 studio.py lint my_short --mode ready --json                   # 静态执行前严格门禁（拦 HERO/dirty/悬空引用）
+python3 studio.py ingest my_short                                     # 扫描 inbox/ 自动入账
+python3 studio.py status my_short --act 01                            # 按幕/集独立核验阶段 4 闸门解锁
+python3 studio.py lint-video my_short --file shots/E01.md --act 01 --json  # 阶段 4 视频提示词机械门禁
+python3 studio.py video-review my_short E01/S01 --status approved     # 记录单镜/成片视频审片裁决
+python3 studio.py post title-card my_short --title "片名" --size 720x1280 --out out/E01/T00_title.mp4
 python3 studio.py post subs-check my_short --video out/E01.mp4 --srt out/E01.srt --out out/E01_subs_check.png
-python3 studio.py export-html my_short                              # 导出离线只读快照
-python3 studio.py status my_short                                   # 查看全局进度与阶段4闸门
-python3 studio.py check-freshness                                   # 规则卡保鲜度检查
-python3 -m unittest discover -s tests -v                            # 运行全套自动化测试
+python3 studio.py check-freshness                                     # 规则卡保鲜度检查
+python3 -m unittest discover -s tests -v                              # 运行全套自动化与 Docs-as-Tests 防线
 ```

@@ -1,29 +1,129 @@
 from __future__ import annotations
 
 import re
+import shlex
 from pathlib import Path
 from typing import Any
 
 from .linter import BRACE_TOKEN_RE, Finding, summary
-from .registry import REGISTRY_ROOT, load_models
+from .manifest import (
+    find_unit_by_approved_file,
+    normalize_act_id,
+    phase4_status,
+    resolve_approved_unit_file,
+)
+from .registry import REGISTRY_ROOT, RegistryError, load_models, validate_model_patterns
 
 
 SECTION_HEAD_RE = re.compile(r"^##\s+([A-Za-z0-9_.-]+)\s*$", re.MULTILINE)
-TABLE_ROW_RE = re.compile(r"^\|\s*([A-Za-z0-9_.-]+)\s*\|\s*(\d+(?:\.\d+)?)s\s*\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|", re.MULTILINE)
+TABLE_ROW_RE = re.compile(
+    r"^\|\s*([A-Za-z0-9_.-]+)\s*\|\s*(\d+(?:\.\d+)?)s\s*\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|([^|]*)\|",
+    re.MULTILINE,
+)
 REF_COMMENT_RE = re.compile(r"<!--(.*?)-->", re.DOTALL)
 REF_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*:\s*(.+?)\s*$")
 STYLE_LINE_RE = re.compile(r"^基础视觉风格：\s*(.+?)\s*$", re.MULTILINE)
-SHOT_DUR_RE = re.compile(r"分镜\s*\d+\s*[:：]\s*(\d+(?:\.\d+)?)\s*秒")
-TAIL_LINE_RE = re.compile(r"^声音只有.+不要生成\s*BGM.*$", re.MULTILINE)
-QUOTED_DIALOGUE_RE = re.compile(r'["“]([^"”]{2,})["”]')
+SHOT_DUR_RE = re.compile(r"(?:分镜|镜头)\s*\d+\s*[:：|｜]\s*(\d+(?:\.\d+)?)\s*秒")
+SHOT_INDEX_RE = re.compile(r"(?:分镜|镜头|Shot)\s*\d+", re.IGNORECASE)
+TAIL_LINE_RE = re.compile(r"(?:^|[。；])\s*(声音只有[^\n]+不要生成\s*BGM[^\n]*)$", re.MULTILINE)
+SIGNAGE_QUOTE_RE = re.compile(r'(?:写着|标牌|招牌|字样|印着|刻着|门牌)\s*["“][^"”]+["”]')
+QUOTED_DIALOGUE_RE = re.compile(r'["“]([^"”]+)["”]')
+BRACED_DIALOGUE_RE = re.compile(r"(?<!\{)\{([^{}]+)\}(?!\})")
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
-SILENT_LOCK_RE = re.compile(r"(?:全程不说话|无任何台词|无人出场|保持嘴唇[^，。；]*闭|嘴唇全程轻闭|嘴唇闭合)")
-LIPSYNC_RE = re.compile(r"(?:嘴唇|一开一合|口型|画外|V\.O\.)")
-TIMESTAMP_RANGE_RE = re.compile(r"(?:\[)?(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–—~到至]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)(?:\])?", re.IGNORECASE)
-EDIT_INTENT_RE = re.compile(r"(?:局部修改|编辑视频|修改视频|替换[^，。；\n]{0,12}视频|向后延长|向前延长|续写[^，。；\n]{0,8}视频|延长[^，。；\n]{0,8}视频)")
+SILENT_LOCK_RE = re.compile(r"(?:全程不说话|无任何台词|无人出场|保持嘴唇[^，。；]*闭|嘴唇全程轻闭|嘴唇闭合|嘴唇轻闭不说话)")
+LIPSYNC_RE = re.compile(
+    r"(?:嘴唇[^，。；\n]{0,14}(?:一开一合|开合|张合|微动说话|吐字)"
+    r"|口型[^，。；\n]{0,8}(?:清晰|同步|匹配|对齐|自然)"
+    r"|一开一合"
+    r"|画外音"
+    r"|画外[^，。；\n]{0,8}(?:说|独白|声)"
+    r"|V\.O\.)"
+)
+TIMESTAMP_RANGE_RE = re.compile(
+    r"(?:\[)?(\d+(?:\.\d+)?)\s*(?:s|秒)?\s*[-–—~到至]\s*(\d+(?:\.\d+)?)\s*(?:s|秒)(?:\])?",
+    re.IGNORECASE,
+)
+EDIT_INTENT_RE = re.compile(
+    r"(?:局部修改|编辑视频|修改视频|严格编辑|替换[^，。；\n]{0,12}视频|向后延长|向前延长|续写[^，。；\n]{0,8}视频|延长[^，。；\n]{0,8}视频)"
+)
 EDIT_MISREF_RE = re.compile(r"参考\s*@?(?:视频|Video)\s*\d*", re.IGNORECASE)
 GLOW_EYE_TRIGGER_RE = re.compile(r"(?:狂热膜拜|狂热|极度惊骇|双眼放光|眼神炽热|fanatical|extremely shocked)", re.IGNORECASE)
 GLOW_EYE_GUARD_RE = re.compile(r"(?:眼睛不发光|双目不发光|正常人眼|normal human eyes|no glowing eyes|eyes do not glow)", re.IGNORECASE)
+
+AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg"}
+VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
+IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
+LEGACY_PATH_RE = re.compile(r"(?:^|[:/])(?:shots_img|cast)(?:/|$)", re.IGNORECASE)
+
+
+def _classify_media_type(target: str) -> str:
+    cleaned = target.strip()
+    if cleaned.startswith("unit:"):
+        return "image"
+    path_part = cleaned[len("file:"):] if cleaned.startswith("file:") else cleaned
+    suffix = Path(path_part).suffix.lower()
+    if suffix in AUDIO_EXTS or "/audio/" in f"/{path_part.replace(chr(92), '/')}" or path_part.startswith("assets/audio/"):
+        return "audio"
+    if suffix in VIDEO_EXTS:
+        return "video"
+    return "image"
+
+
+def _parse_ref_spec(spec: str) -> dict[str, Any]:
+    try:
+        tokens = shlex.split(spec)
+    except ValueError:
+        tokens = spec.split()
+
+    first_frame: str | None = None
+    last_frame: str | None = None
+    refs: list[dict[str, str | None]] = []
+
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        if tok.startswith("--first-frame="):
+            first_frame = tok.split("=", 1)[1].strip()
+        elif tok.startswith("first-frame="):
+            first_frame = tok.split("=", 1)[1].strip()
+        elif tok == "--first-frame" and idx + 1 < len(tokens):
+            idx += 1
+            first_frame = tokens[idx].strip()
+        elif tok.startswith("--last-frame="):
+            last_frame = tok.split("=", 1)[1].strip()
+        elif tok.startswith("last-frame="):
+            last_frame = tok.split("=", 1)[1].strip()
+        elif tok == "--last-frame" and idx + 1 < len(tokens):
+            idx += 1
+            last_frame = tokens[idx].strip()
+        elif tok in {"--ref", "-ref"} and idx + 1 < len(tokens):
+            idx += 1
+            raw_ref = tokens[idx].strip()
+            alias, target = _split_alias_target(raw_ref)
+            refs.append({"alias": alias, "target": target, "media_type": _classify_media_type(target)})
+        elif tok.startswith("--ref=") or tok.startswith("ref="):
+            raw_ref = tok.split("=", 1)[1].strip()
+            alias, target = _split_alias_target(raw_ref)
+            refs.append({"alias": alias, "target": target, "media_type": _classify_media_type(target)})
+        idx += 1
+
+    return {
+        "raw": spec,
+        "first_frame": first_frame,
+        "last_frame": last_frame,
+        "has_first_frame": bool(first_frame),
+        "has_last_frame": bool(last_frame),
+        "has_ref": bool(refs),
+        "refs": refs,
+    }
+
+
+def _split_alias_target(raw_ref: str) -> tuple[str | None, str]:
+    if "=" in raw_ref:
+        left, right = raw_ref.split("=", 1)
+        if left and not left.startswith(("file:", "unit:", "node:")):
+            return left.strip(), right.strip()
+    return None, raw_ref.strip()
 
 
 def _estimate_dialogue_bounds(lines: list[str]) -> tuple[float, float, int]:
@@ -46,6 +146,22 @@ def _estimate_dialogue_bounds(lines: list[str]) -> tuple[float, float, int]:
             total_min += 0.25
             total_max += 0.40
     return round(total_min, 2), round(total_max, 2), total_chars
+
+
+def _extract_dialogues_and_strip(body_no_tail: str) -> tuple[list[str], str]:
+    cleaned_for_dlg = SIGNAGE_QUOTE_RE.sub("", body_no_tail)
+    dialogues: list[str] = []
+    for m in QUOTED_DIALOGUE_RE.finditer(cleaned_for_dlg):
+        val = m.group(1).strip()
+        if val and CJK_CHAR_RE.search(val):
+            dialogues.append(val)
+    for m in BRACED_DIALOGUE_RE.finditer(cleaned_for_dlg):
+        val = m.group(1).strip()
+        if val and CJK_CHAR_RE.search(val):
+            dialogues.append(val)
+    stripped = QUOTED_DIALOGUE_RE.sub("", body_no_tail)
+    stripped = BRACED_DIALOGUE_RE.sub("", stripped)
+    return dialogues, stripped
 
 
 def parse_video_document(text: str) -> dict[str, Any]:
@@ -72,17 +188,7 @@ def parse_video_document(text: str) -> dict[str, Any]:
             if not m:
                 continue
             seg_id, spec = m.group(1).strip(), m.group(2).strip()
-            has_first = "first-frame=" in spec
-            has_last = "last-frame=" in spec
-            has_ref = bool(re.search(r"(?:^|\s)--?ref\b|(?:^|\s)ref=", spec))
-            first_match = re.search(r"first-frame=(\S+)", spec)
-            ref_bindings[seg_id] = {
-                "raw": spec,
-                "first_frame": first_match.group(1) if first_match else None,
-                "has_first_frame": has_first,
-                "has_last_frame": has_last,
-                "has_ref": has_ref,
-            }
+            ref_bindings[seg_id] = _parse_ref_spec(spec)
 
     sections: list[dict[str, Any]] = []
     matches = list(SECTION_HEAD_RE.finditer(text))
@@ -93,14 +199,17 @@ def parse_video_document(text: str) -> dict[str, Any]:
         body = text[start:end].strip()
         style_match = STYLE_LINE_RE.search(body)
         tail_match = TAIL_LINE_RE.search(body)
-        body_no_tail = TAIL_LINE_RE.sub("", body).strip()
-        body_no_dialogue = QUOTED_DIALOGUE_RE.sub("", body_no_tail)
+        tail_text = tail_match.group(1).strip() if tail_match else ""
+        if tail_match:
+            body_no_tail = (body[: tail_match.start(1)] + body[tail_match.end(1) :]).strip()
+        else:
+            body_no_tail = body
+        dialogues, body_no_dialogue = _extract_dialogues_and_strip(body_no_tail)
         shot_durs = [float(d) for d in SHOT_DUR_RE.findall(body_no_tail)]
         timestamps = [(float(m.group(1)), float(m.group(2))) for m in TIMESTAMP_RANGE_RE.finditer(body_no_dialogue)]
-        dialogues = [d.strip() for d in QUOTED_DIALOGUE_RE.findall(body_no_tail) if d.strip()]
         total_dur: float | None = round(sum(shot_durs), 2) if shot_durs else None
         if total_dur is None and timestamps:
-            total_dur = round(max(end for _, end in timestamps), 2)
+            total_dur = round(max(end_t for _, end_t in timestamps), 2)
         sections.append(
             {
                 "id": seg_id,
@@ -108,7 +217,7 @@ def parse_video_document(text: str) -> dict[str, Any]:
                 "body_no_tail": body_no_tail,
                 "body_no_dialogue": body_no_dialogue,
                 "style": style_match.group(1).strip() if style_match else "",
-                "tail": tail_match.group(0).strip() if tail_match else "",
+                "tail": tail_text,
                 "shot_durations": shot_durs,
                 "timestamps": timestamps,
                 "total_duration": total_dur,
@@ -138,35 +247,131 @@ def _detect_video_model(text: str, explicit_model: str | None, manifest: dict[st
     return "seedance-2.5"
 
 
-def _check_first_frame_exists(first_frame: str, project_root: Path | None, manifest: dict[str, Any] | None) -> bool:
-    if not project_root:
-        return True
-    if first_frame.startswith("file:"):
-        rel = first_frame[len("file:"):].strip()
+def _infer_act_from_path(path: Path, manifest: dict[str, Any] | None) -> str | None:
+    match = re.fullmatch(r"(?:e|ep|act)0*(\d+)", path.stem, re.IGNORECASE)
+    if not match:
+        return None
+    inferred = f"{int(match.group(1)):02d}"
+    if manifest:
+        known_acts = {
+            normalize_act_id(u.get("act"))
+            for u in (manifest.get("units") or {}).values()
+            if u.get("layer") == "shot"
+        }
+        if inferred in known_acts:
+            return inferred
+    return None
+
+
+def resolve_binding_target(
+    target: str,
+    project_root: Path | None,
+    manifest: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Resolve a Stage-4 binding target strictly against manifest.json & assets/generated/ (or assets/audio/).
+
+    Returns (unit, rel_file, error_code):
+      - error_code None => valid and approved on disk
+      - 'legacy-path' => uses deprecated shots_img/, cast/, or node: convention
+      - 'not-approved' | 'dirty' | 'lint' => manifest unit exists but is not approved/clean/lint-passed
+      - 'missing' | 'file-missing' => unknown unit or missing file on disk
+    """
+    cleaned = str(target or "").strip()
+    if not cleaned:
+        return None, None, "missing"
+    if cleaned.startswith("node:") or LEGACY_PATH_RE.search(cleaned):
+        return None, None, "legacy-path"
+
+    if cleaned.startswith("unit:"):
+        uid = cleaned[len("unit:") :].strip()
+        if manifest is None:
+            return None, None, None
+        return resolve_approved_unit_file(manifest, uid, project_root)
+
+    if cleaned.startswith("file:"):
+        rel = cleaned[len("file:") :].strip().replace("\\", "/")
+        if LEGACY_PATH_RE.search(rel):
+            return None, None, "legacy-path"
+        if project_root is not None:
+            base = project_root.resolve()
+            path_obj = (base / rel).resolve()
+            if (path_obj != base and base not in path_obj.parents) or not path_obj.is_file():
+                return None, None, "file-missing"
+        media_type = _classify_media_type(cleaned)
+        if manifest is not None and media_type == "image":
+            unit = find_unit_by_approved_file(manifest, rel)
+            if unit is None:
+                return None, rel, "not-approved"
+            if unit.get("review_status") != "approved" or unit.get("dirty"):
+                return unit, rel, "dirty" if unit.get("dirty") else "not-approved"
+            if unit.get("lint_status") != "PASS":
+                return unit, rel, "lint"
+            return unit, rel, None
+        return None, rel, None
+
+    # Bare unit ID (preferred shorthand, e.g. ACT01-S01-START) or bare relative file path.
+    if manifest is not None:
+        if cleaned in (manifest.get("units") or {}):
+            return resolve_approved_unit_file(manifest, cleaned, project_root)
+        if "/" not in cleaned and "\\" not in cleaned:
+            return None, None, "missing"
+
+    if project_root is not None:
         base = project_root.resolve()
-        target = (base / rel).resolve()
-        return (target == base or base in target.parents) and target.is_file()
-    if first_frame.startswith("node:"):
-        key = first_frame[len("node:"):].strip()
-        stem = key.split("/")[-1]
-        for candidate in (
-            project_root / "shots_img" / f"{stem}.png",
-            project_root / "shots_img" / f"{stem}.jpg",
-            project_root / "cast" / f"{stem}.png",
-        ):
-            if candidate.is_file():
-                return True
-        if manifest:
-            # Match unit IDs like ACT01-S01W from E01.S01W
-            short = stem.split(".")[-1]
-            for uid, unit in (manifest.get("units") or {}).items():
-                if uid == stem or uid.endswith(f"-{short}") or uid == short:
-                    approved = unit.get("approved_version")
-                    rec = next((v for v in unit.get("versions") or [] if v.get("version") == approved), None)
-                    if rec and rec.get("file") and (project_root / str(rec["file"])).is_file():
-                        return True
-        return False
-    return True
+        path_obj = (base / cleaned).resolve()
+        if (path_obj != base and base not in path_obj.parents) or not path_obj.is_file():
+            return None, None, "file-missing"
+        if manifest is not None and _classify_media_type(cleaned) == "image":
+            unit = find_unit_by_approved_file(manifest, cleaned)
+            if unit is None:
+                return None, cleaned, "not-approved"
+            if unit.get("review_status") != "approved" or unit.get("dirty"):
+                return unit, cleaned, "dirty" if unit.get("dirty") else "not-approved"
+            if unit.get("lint_status") != "PASS":
+                return unit, cleaned, "lint"
+            return unit, cleaned, None
+        return None, cleaned, None
+    return None, cleaned, None
+
+
+def _check_frame_binding(
+    label: str,
+    code_prefix: str,
+    target: str,
+    sid: str,
+    project_root: Path | None,
+    manifest: dict[str, Any] | None,
+    findings: list[Finding],
+) -> dict[str, Any] | None:
+    unit, _, err = resolve_binding_target(target, project_root, manifest)
+    if err == "legacy-path":
+        findings.append(
+            Finding(
+                "P0",
+                "VID-LEGACY-PATH",
+                f"{label} 使用了已废弃的旧路径（shots_img/、cast/ 或 node:）：{target}，请改用 manifest.json 的 unit:<UNIT_ID> 或 assets/generated/ 定稿路径",
+                sid,
+            )
+        )
+    elif err in {"not-approved", "dirty", "lint"}:
+        findings.append(
+            Finding(
+                "P0",
+                f"{code_prefix}-NOT-APPROVED",
+                f"{label} 对应静态关键帧未通过审核/未通过 lint 或已标脏（{err}）：{target}",
+                sid,
+            )
+        )
+    elif err in {"missing", "file-missing"}:
+        findings.append(
+            Finding(
+                "P0",
+                f"{code_prefix}-MISSING",
+                f"{label} 参考文件未在 manifest.json 或本地项目找到：{target}",
+                sid,
+            )
+        )
+    return unit
 
 
 def lint_video_text(
@@ -175,6 +380,7 @@ def lint_video_text(
     project_root: Path | None = None,
     manifest: dict[str, Any] | None = None,
     registry_root: Path | None = None,
+    act: str | None = None,
 ) -> dict[str, Any]:
     """Run deterministic P0/P1 mechanical gates on a Stage-4 shots/E01.md video script."""
     parsed = parse_video_document(text)
@@ -186,11 +392,28 @@ def lint_video_text(
 
     if not card or card.get("category") != "video" or card.get("status") != "active":
         findings.append(Finding("P0", "VID-MODEL", f"视频模型 {chosen_model} 未在注册表激活或非视频模型"))
-        return {"model": chosen_model, "segment_count": len(segments), "segments": [], **summary(findings)}
+        return {"model": chosen_model, "act": normalize_act_id(act), "segment_count": len(segments), "segments": [], **summary(findings)}
+
+    validate_model_patterns(card, chosen_model)
+
+    norm_act = normalize_act_id(act) if act is not None else None
+    if manifest is not None:
+        if not manifest.get("project", {}).get("script_locked"):
+            findings.append(Finding("P0", "VID-SCRIPT-LOCK", "剧本尚未锁本（script_locked == false），严禁进入阶段 4 视频门禁"))
+        ready, blockers = phase4_status(manifest, project_root=project_root, act=norm_act)
+        if not ready:
+            scope_lbl = f"幕/集 {norm_act}" if norm_act else "全片"
+            findings.append(
+                Finding(
+                    "P0",
+                    "VID-PHASE4-LOCKED",
+                    f"阶段 4 门禁未解锁（{scope_lbl}），阻塞项：{', '.join(blockers)}",
+                )
+            )
 
     if not segments:
         findings.append(Finding("P0", "VID-EMPTY", "未在文档中解析到任何 `## SXX` 视频分镜段"))
-        return {"model": chosen_model, "segment_count": 0, "segments": [], **summary(findings)}
+        return {"model": chosen_model, "act": norm_act, "segment_count": 0, "segments": [], **summary(findings)}
 
     caps = card.get("capabilities") or {}
     advisory = card.get("advisory") or {}
@@ -201,7 +424,16 @@ def lint_video_text(
     long_dlg_warn = int(advisory.get("long_dialogue_warn_chars", 0) or 0)
     glow_eye_guard = bool(advisory.get("glow_eye_guard", False))
 
-    baseline_style = ""
+    is_flash = chosen_model == "seedance-2.5" and "seedance_2.5_flash" in text[:400].lower()
+    max_refs = 20 if is_flash else int(caps.get("max_refs", 0) or 0)
+    max_refs_by_type = (
+        {"image": 10, "video": 5, "audio": 5}
+        if is_flash
+        else {str(k): int(v) for k, v in (caps.get("max_refs_by_type") or {}).items()}
+    )
+
+    locked_style = str((manifest or {}).get("project", {}).get("fixed_style_sentence") or "").strip()
+    baseline_style = locked_style
     segment_stats: list[dict[str, Any]] = []
 
     for seg in segments:
@@ -214,45 +446,125 @@ def lint_video_text(
         table = seg["table"]
         dialogues = seg["dialogues"]
         has_dialogue = bool(dialogues)
+        is_edit_task = bool(EDIT_INTENT_RE.search(body_no_dialogue))
 
-        # 1. Style consistency
+        # 1. Style consistency (anchored to manifest project.fixed_style_sentence when set)
         style = seg["style"]
         if not style:
             findings.append(Finding("P0", "VID-STYLE-MISSING", "缺少「基础视觉风格：」固定风格句", sid))
         elif not baseline_style:
             baseline_style = style
         elif style != baseline_style:
-            findings.append(Finding("P0", "VID-STYLE-DRIFT", "固定视觉风格句与首段不一致，严禁同义改写", sid))
+            src_lbl = "剧本包锁定的全片固定风格句" if locked_style else "首段固定视觉风格句"
+            findings.append(Finding("P0", "VID-STYLE-DRIFT", f"固定视觉风格句与{src_lbl}不一致，严禁同义改写", sid))
 
-        # 2. First-frame vs --ref / {{alias}} exclusivity
+        # 2. First-frame / last-frame vs --ref / {{alias}} exclusivity & approval checks
         aliases = BRACE_TOKEN_RE.findall(body)
-        if binding and binding["has_first_frame"]:
-            if binding["has_ref"]:
-                findings.append(Finding("P0", "VID-FIRST-FRAME-REF-CONFLICT", "首帧直驱模式（first-frame）严禁与 --ref 混用", sid))
-            if aliases:
+        if binding:
+            has_fl = binding["has_first_frame"] or binding["has_last_frame"]
+            if has_fl and binding["has_ref"]:
+                findings.append(Finding("P0", "VID-FIRST-FRAME-REF-CONFLICT", "首尾帧直驱模式（first-frame / last-frame）严禁与 --ref 混用", sid))
+            if has_fl and aliases:
                 findings.append(
                     Finding(
                         "P0",
                         "VID-FIRST-FRAME-ALIAS",
-                        f"首帧直驱模式正文残留 {{{{别名}}}}（{', '.join(aliases)}），须改为纯文本角色名",
+                        f"首尾帧直驱模式正文残留 {{{{别名}}}}（{', '.join(aliases)}），须改为纯文本角色名",
                         sid,
                     )
                 )
-            if binding["first_frame"] and not _check_first_frame_exists(binding["first_frame"], project_root, manifest):
-                findings.append(
-                    Finding(
-                        "P0",
-                        "VID-FIRST-FRAME-MISSING",
-                        f"首帧参考文件未在本地项目找到或未过审：{binding['first_frame']}",
-                        sid,
-                    )
+            if binding["first_frame"]:
+                ff_unit = _check_frame_binding(
+                    "首帧", "VID-FIRST-FRAME", binding["first_frame"], sid, project_root, manifest, findings
                 )
+                if (
+                    ff_unit
+                    and manifest is not None
+                    and not binding["has_last_frame"]
+                    and not binding["has_ref"]
+                    and ff_unit.get("shot_id")
+                ):
+                    has_approved_end = any(
+                        u.get("shot_id") == ff_unit.get("shot_id")
+                        and str(u.get("keyframe_slot") or "").lower() == "end"
+                        and u.get("review_status") == "approved"
+                        for u in (manifest.get("units") or {}).values()
+                    )
+                    if has_approved_end:
+                        findings.append(
+                            Finding(
+                                "P1",
+                                "VID-END-SLOT-UNUSED",
+                                f"镜头 {ff_unit.get('shot_id')} 在静态阶段已过审 end 尾帧槽，建议通过 last-frame=unit:... 消费尾帧",
+                                sid,
+                            )
+                        )
+            if binding["last_frame"]:
+                _check_frame_binding(
+                    "尾帧", "VID-LAST-FRAME", binding["last_frame"], sid, project_root, manifest, findings
+                )
+            if binding["has_ref"]:
+                ref_items = binding.get("refs") or []
+                if max_refs and len(ref_items) > max_refs:
+                    findings.append(
+                        Finding(
+                            "P0",
+                            "VID-MAX-REFS",
+                            f"--ref 参考总数 {len(ref_items)} 超出 {chosen_model} 上限 {max_refs}",
+                            sid,
+                        )
+                    )
+                by_type: dict[str, int] = {}
+                declared_aliases: set[str] = set()
+                for item in ref_items:
+                    mtype = str(item.get("media_type") or "image")
+                    by_type[mtype] = by_type.get(mtype, 0) + 1
+                    if item.get("alias"):
+                        declared_aliases.add(str(item["alias"]))
+                    _check_frame_binding(
+                        f"--ref ({item.get('alias') or item.get('target')})",
+                        "VID-REF",
+                        str(item.get("target") or ""),
+                        sid,
+                        project_root,
+                        manifest,
+                        findings,
+                    )
+                for mtype, cnt in by_type.items():
+                    cap = max_refs_by_type.get(mtype)
+                    if cap and cnt > cap:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "VID-MAX-REFS",
+                                f"--ref 中 {mtype} 数量 {cnt} 超出 {chosen_model} 分类上限 {cap}",
+                                sid,
+                            )
+                        )
+                if declared_aliases and aliases:
+                    undeclared = sorted({a for a in aliases if a not in declared_aliases})
+                    if undeclared:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "VID-UNDECLARED-ALIAS",
+                                f"正文使用了未在 --ref 声明的 {{{{别名}}}}：{', '.join(undeclared)}",
+                                sid,
+                            )
+                        )
 
         # 3. Duration consistency & model bounds
         shot_total = seg["total_duration"]
         table_dur = table["duration_sec"] if table else None
+        # Seedance 2.0 multi-shot prompts use 镜头1/镜头2 without inline timestamps; fall back to table duration.
+        if shot_total is None and supports_timestamps is False and table_dur is not None and SHOT_INDEX_RE.search(body_no_tail):
+            shot_total = table_dur
+        # Edit prompts reference an inner edit window (e.g. 4s-6s) rather than full clip length.
+        if is_edit_task and not seg["shot_durations"] and len(timestamps) == 1 and table_dur is not None and table_dur >= timestamps[0][1]:
+            shot_total = table_dur
+
         if shot_total is None:
-            findings.append(Finding("P0", "VID-NO-DURATION", "正文缺少「分镜1：X秒」明确时长标注", sid))
+            findings.append(Finding("P0", "VID-NO-DURATION", "正文缺少「分镜1：X秒」或连续时间戳明确时长标注", sid))
         else:
             if table_dur is not None and abs(table_dur - shot_total) > 0.05:
                 findings.append(
@@ -280,39 +592,62 @@ def lint_video_text(
         # 5. Dialogue vs Silent tail + lip-sync / silent lock
         tail = seg["tail"]
         if not tail:
-            findings.append(Finding("P0", "VID-TAIL-MISSING", "缺少标准结尾声明（声音只有...；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。）", sid))
+            findings.append(
+                Finding(
+                    "P0",
+                    "VID-TAIL-MISSING",
+                    "缺少标准结尾声明（声音只有...；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。）",
+                    sid,
+                )
+            )
         elif has_dialogue:
             if "角色台词" not in tail:
                 findings.append(Finding("P0", "VID-DIALOGUE-TAIL", "本段含角色台词，但结尾声轨声明漏写「角色台词、」", sid))
-            if not LIPSYNC_RE.search(body_no_tail):
-                findings.append(Finding("P0", "VID-LIPSYNC-MISSING", "出镜对白段缺少明确口型句式（如「嘴唇随每个字清晰地一开一合」）或画外说明", sid))
+            if not LIPSYNC_RE.search(body_no_dialogue):
+                findings.append(
+                    Finding(
+                        "P0",
+                        "VID-LIPSYNC-MISSING",
+                        "出镜对白段缺少明确口型动作句式（如「嘴唇随每个字清晰地一开一合」/「口型清晰同步」）或画外说明",
+                        sid,
+                    )
+                )
         else:
             if "角色台词" in tail:
                 findings.append(Finding("P0", "VID-SILENT-TAIL", "无台词静默段结尾严禁保留「角色台词、」，防模型自加人声", sid))
             if not SILENT_LOCK_RE.search(body_no_tail):
-                findings.append(Finding("P0", "VID-SILENT-LOCK-MISSING", "无台词段缺少明确静默锁（如「画面中所有出镜角色全程不说话」或「画面中无人出场」）", sid))
+                findings.append(
+                    Finding(
+                        "P0",
+                        "VID-SILENT-LOCK-MISSING",
+                        "无台词段缺少明确静默锁（如「画面中所有出镜角色全程不说话」或「画面中无人出场」）",
+                        sid,
+                    )
+                )
 
-        # 6. Model hard_forbidden_patterns & soft_warning_patterns (scanned on body_no_tail to avoid matching the ending disclaimer)
+        # 6. Model hard_forbidden_patterns & soft_warning_patterns
+        # Scan non-TODO rules against body_no_dialogue so spoken dialogue lines never trigger false positives.
         for rule in card.get("hard_forbidden_patterns", []):
+            pattern = str(rule.get("pattern", ""))
+            rule_id = str(rule.get("rule_id", "VID-HARD"))
+            haystack = body_no_tail if rule_id == "VID-TODO" else body_no_dialogue
             try:
-                matched = re.search(str(rule.get("pattern", "")), body_no_tail, re.IGNORECASE)
-            except re.error:
-                matched = None
+                matched = re.search(pattern, haystack, re.IGNORECASE)
+            except re.error as exc:
+                raise RegistryError(f"Invalid regex in model '{chosen_model}' rule '{rule_id}': {exc}") from exc
             if matched:
-                findings.append(
-                    Finding("P0", str(rule.get("rule_id", "VID-HARD")), str(rule.get("message", "视频硬规违规")), sid)
-                )
+                findings.append(Finding("P0", rule_id, str(rule.get("message", "视频硬规违规")), sid))
         for rule in card.get("soft_warning_patterns", []):
+            pattern = str(rule.get("pattern", ""))
+            rule_id = str(rule.get("rule_id", "VID-SOFT"))
             try:
-                matched = re.search(str(rule.get("pattern", "")), body_no_tail, re.IGNORECASE)
-            except re.error:
-                matched = None
+                matched = re.search(pattern, body_no_dialogue, re.IGNORECASE)
+            except re.error as exc:
+                raise RegistryError(f"Invalid regex in model '{chosen_model}' rule '{rule_id}': {exc}") from exc
             if matched:
-                findings.append(
-                    Finding("P1", str(rule.get("rule_id", "VID-SOFT")), str(rule.get("message", "视频提示词建议")), sid)
-                )
+                findings.append(Finding("P1", rule_id, str(rule.get("message", "视频提示词建议")), sid))
 
-        # 6b. Official Seedance 2.0/2.5 model-specific structural guards (CAND-004)
+        # 6b. Official Seedance 2.0/2.5 model-specific structural guards
         if timestamps:
             if supports_timestamps is False:
                 findings.append(
@@ -337,6 +672,16 @@ def lint_video_text(
                         )
                         gap_reported = True
                         break
+                if not gap_reported and not is_edit_task and timestamps[0][0] > 0.5:
+                    findings.append(
+                        Finding(
+                            "P0",
+                            "VID-25-TIMELINE-GAP",
+                            f"首拍时间戳从 {timestamps[0][0]:g}s 起算而非 0s，Seedance 2.5 要求从 0s 开始的连续无空档时间轴",
+                            sid,
+                        )
+                    )
+                    gap_reported = True
                 if not gap_reported and len(timestamps) >= 2:
                     for (prev_s, prev_e), (cur_s, cur_e) in zip(timestamps, timestamps[1:]):
                         if abs(cur_s - prev_e) > 0.5:
@@ -350,7 +695,7 @@ def lint_video_text(
                             )
                             break
 
-        if EDIT_INTENT_RE.search(body_no_dialogue) and EDIT_MISREF_RE.search(body_no_dialogue):
+        if is_edit_task and EDIT_MISREF_RE.search(body_no_dialogue):
             findings.append(
                 Finding(
                     "P1",
@@ -360,7 +705,7 @@ def lint_video_text(
                 )
             )
 
-        if glow_eye_guard and GLOW_EYE_TRIGGER_RE.search(body_no_tail) and not GLOW_EYE_GUARD_RE.search(body_no_tail):
+        if glow_eye_guard and GLOW_EYE_TRIGGER_RE.search(body_no_dialogue) and not GLOW_EYE_GUARD_RE.search(body_no_dialogue):
             findings.append(
                 Finding(
                     "P1",
@@ -400,11 +745,13 @@ def lint_video_text(
                 "dialogue_chars": dchars,
                 "dialogue_est_sec": [dmin, dmax] if has_dialogue else [0.0, 0.0],
                 "first_frame": binding["first_frame"] if binding else None,
+                "last_frame": binding["last_frame"] if binding else None,
             }
         )
 
     return {
         "model": chosen_model,
+        "act": norm_act,
         "segment_count": len(segments),
         "total_duration_sec": round(sum(s["duration_sec"] for s in segment_stats), 2),
         "segments": segment_stats,
@@ -418,11 +765,24 @@ def lint_video_file(
     project_root: Path | None = None,
     manifest: dict[str, Any] | None = None,
     registry_root: Path | None = None,
+    act: str | None = None,
 ) -> dict[str, Any]:
     try:
         text = path.read_text(encoding="utf-8")
     except OSError as exc:
         raise ValueError(f"Cannot read video script {path}: {exc}") from exc
-    result = lint_video_text(text, model_id=model_id, project_root=project_root, manifest=manifest, registry_root=registry_root)
-    result["file"] = path.relative_to(project_root).as_posix() if project_root and project_root in path.resolve().parents else str(path)
+    resolved_act = act if act is not None else _infer_act_from_path(path, manifest)
+    result = lint_video_text(
+        text,
+        model_id=model_id,
+        project_root=project_root,
+        manifest=manifest,
+        registry_root=registry_root,
+        act=resolved_act,
+    )
+    result["file"] = (
+        path.relative_to(project_root).as_posix()
+        if project_root and project_root in path.resolve().parents
+        else str(path)
+    )
     return result

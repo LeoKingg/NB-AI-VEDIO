@@ -16,8 +16,10 @@ from engine.manifest import (
     init_project,
     load_manifest,
     lock_script,
+    phase4_by_act,
     phase4_status,
     project_dir,
+    resolve_approved_unit_file,
     save_manifest,
     set_review,
     set_video_review,
@@ -40,13 +42,19 @@ def emit(data, as_json: bool = False) -> None:
 
 
 def command_init(args) -> None:
-    data = init_project(args.slug, args.title, args.platform, args.image_model)
+    data = init_project(args.slug, args.title, args.platform, args.image_model, video_model=args.video_model)
     emit({"status": "created", "project": data["project"]})
 
 
 def command_lock(args) -> None:
-    data = lock_script(args.slug)
-    emit({"status": "locked", "locked_at": data["project"]["script_locked_at"]})
+    data = lock_script(args.slug, fixed_style_sentence=args.fixed_style)
+    emit(
+        {
+            "status": "locked",
+            "locked_at": data["project"]["script_locked_at"],
+            "fixed_style_sentence": data["project"].get("fixed_style_sentence", ""),
+        }
+    )
 
 
 def command_entity(args) -> None:
@@ -122,11 +130,16 @@ def command_lint(args) -> None:
     )
     result = summary(findings)
     if persist:
+        has_global_p0 = any(finding.level == "P0" and not finding.unit_id for finding in findings)
         p0_by_unit = {finding.unit_id for finding in findings if finding.level == "P0" and finding.unit_id}
         target_ids = selected_ids if selected_ids is not None else set(data.get("units", {}).keys())
         for unit_id in target_ids:
             if unit_id in data.get("units", {}):
-                data["units"][unit_id]["lint_status"] = "FAIL" if unit_id in p0_by_unit else "PASS"
+                if args.mode == "ready":
+                    data["units"][unit_id]["lint_status"] = "FAIL" if (has_global_p0 or unit_id in p0_by_unit) else "PASS"
+                elif has_global_p0 or unit_id in p0_by_unit:
+                    # Planning mode never promotes lint_status to PASS (prevents bypassing phase4_ready).
+                    data["units"][unit_id]["lint_status"] = "FAIL"
         data["last_lint"] = {"mode": args.mode, **result}
         save_manifest(args.slug, data)
     emit(result, args.json)
@@ -180,7 +193,9 @@ def command_export_artifact(args) -> None:
 
 def command_status(args) -> None:
     data = load_manifest(args.slug)
-    ready, blockers = phase4_status(data, project_root=project_dir(args.slug))
+    root = project_dir(args.slug)
+    ready, blockers = phase4_status(data, project_root=root, act=args.act)
+    by_act = phase4_by_act(data, project_root=root)
     units = list(data.get("units", {}).values())
     counts = {
         "approved": sum(1 for u in units if u.get("review_status") == "approved"),
@@ -188,18 +203,20 @@ def command_status(args) -> None:
         "fallback": sum(1 for u in units if u.get("review_status") == "fallback"),
         "pending": sum(1 for u in units if u.get("review_status") == "pending"),
     }
-    hero = data.get("units", {}).get("HERO-LOOKDEV")
-    emit(
-        {
-            "project": data["project"],
-            "unit_count": len(units),
-            "hero_approved": bool(hero and hero.get("review_status") == "approved" and not hero.get("dirty")),
-            "review_counts": counts,
-            "dirty_units": [u["id"] for u in units if u.get("dirty")],
-            "phase4_ready": ready,
-            "phase4_blockers": blockers,
-        }
-    )
+    _, _, hero_err = resolve_approved_unit_file(data, "HERO-LOOKDEV", root)
+    payload = {
+        "project": data["project"],
+        "unit_count": len(units),
+        "hero_approved": hero_err is None,
+        "review_counts": counts,
+        "dirty_units": [u["id"] for u in units if u.get("dirty")],
+        "phase4_ready": ready,
+        "phase4_blockers": blockers,
+        "phase4_by_act": by_act,
+    }
+    if args.act:
+        payload["act"] = args.act
+    emit(payload)
 
 
 def command_freshness(args) -> None:
@@ -212,8 +229,9 @@ def command_lint_video(args) -> None:
     root = project_dir(args.slug)
     raw_path = Path(args.file)
     target = raw_path if raw_path.is_absolute() or raw_path.exists() else (root / raw_path)
-    result = lint_video_file(target, model_id=args.model, project_root=root, manifest=data)
+    result = lint_video_file(target, model_id=args.model, project_root=root, manifest=data, act=args.act)
     data["last_video_lint"] = result
+    data.setdefault("video_lint_by_file", {})[result.get("file", str(raw_path))] = result
     save_manifest(args.slug, data)
     emit(result, args.json)
     if result["status"] != "PASS":
@@ -286,10 +304,12 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--title", required=True)
     item.add_argument("--platform", default="douyin-9x16")
     item.add_argument("--image-model", default="seedream-5.5")
+    item.add_argument("--video-model", default="seedance-2.5")
     item.set_defaults(func=command_init)
 
     item = sub.add_parser("lock-script", help="lock a non-empty script pack")
     item.add_argument("slug")
+    item.add_argument("--fixed-style", default=None, help="optional explicit whole-film fixed style sentence")
     item.set_defaults(func=command_lock)
 
     item = sub.add_parser("entity", help="register or update an actor, space, or prop entity")
@@ -323,6 +343,7 @@ def build_parser() -> argparse.ArgumentParser:
     item = sub.add_parser("lint-video", help="run deterministic Stage-4 video prompt gates on shots/E01.md")
     item.add_argument("slug")
     item.add_argument("--file", default="shots/E01.md")
+    item.add_argument("--act", default=None, help="target act/episode id (e.g. 01) for scoped Phase-4 unlock check")
     item.add_argument("--model", help="override video model id (e.g. seedance-2.5 or seedance-2.0)")
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_lint_video)
@@ -368,7 +389,7 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("slug")
     item.set_defaults(func=command_export_bundle)
 
-    item = sub.add_parser("export-artifact", help="export a single-file self-contained interactive Darkroom HTML artifact (zero localhost)")
+    item = sub.add_parser("export-artifact", help="export a single-file self-contained interactive Darkroom HTML artifact (optional remote fallback)")
     item.add_argument("slug")
     item.add_argument("--out", default=None, help="optional destination .html path")
     item.add_argument("--no-video", action="store_true", help="skip embedding final MP4 preview")
@@ -376,6 +397,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     item = sub.add_parser("status", help="show production-gate status")
     item.add_argument("slug")
+    item.add_argument("--act", default=None, help="check Phase-4 unlock status for a single act/episode (e.g. 01)")
     item.set_defaults(func=command_status)
 
     item = sub.add_parser("check-freshness", help="check registry verification dates")

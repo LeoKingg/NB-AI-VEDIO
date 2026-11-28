@@ -94,6 +94,7 @@ def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any
         raise ManifestError(f"Invalid manifest for {slug}: {exc}") from exc
     if not isinstance(data, dict) or data.get("schema_version") != "1.0":
         raise ManifestError(f"Unsupported manifest schema for {slug}")
+    data.setdefault("project", {}).setdefault("fixed_style_sentence", "")
     data.setdefault("entities", {"actors": {}, "spaces": {}, "props": {}})
     for group in ENTITY_GROUPS:
         data["entities"].setdefault(group, {})
@@ -101,11 +102,51 @@ def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any
     data.setdefault("units", {})
     data.setdefault("video_reviews", {})
     data.setdefault("last_video_lint", None)
+    data.setdefault("video_lint_by_file", {})
     return data
 
 
 def save_manifest(slug: str, data: dict[str, Any], projects_root: Path | None = None) -> None:
     atomic_write_json(manifest_path(slug, projects_root), data)
+
+
+def extract_fixed_style_sentence(script_text: str) -> str:
+    """Extract the verbatim whole-film fixed style sentence from 01_script_pack.md."""
+    for raw in script_text.splitlines():
+        line = raw.strip()
+        if "全片固定风格句" not in line:
+            continue
+        match = re.search(r"全片固定风格句[^：:]*[：:]\s*(.+)$", line)
+        if not match:
+            continue
+        candidate = match.group(1).strip().strip("`").strip()
+        if not candidate or candidate.startswith(("（例如", "(例如", "例如")):
+            continue
+        return candidate.strip("\"'“”` ")
+    return ""
+
+
+def normalize_act_id(act: str | None) -> str | None:
+    if act is None:
+        return None
+    raw = str(act).strip()
+    if not raw:
+        return None
+    match = re.fullmatch(r"(?:act|ep|e)?0*(\d+)", raw, re.IGNORECASE)
+    if match:
+        return f"{int(match.group(1)):02d}"
+    return raw
+
+
+def _validate_ref_audio_path(raw: Any) -> str | None:
+    if raw is None:
+        return None
+    cleaned = str(raw).strip().replace("\\", "/")
+    if not cleaned:
+        return None
+    if cleaned.startswith("/") or ".." in Path(cleaned).parts:
+        raise ManifestError(f"Invalid ref_audio_path (must be project-relative without '..'): {raw!r}")
+    return cleaned
 
 
 def generate_project_slug(title: str = "", projects_root: Path | None = None) -> str:
@@ -161,6 +202,7 @@ def init_project(
     image_model: str = "seedream-5.5",
     projects_root: Path | None = None,
     registry_root: Path | None = None,
+    video_model: str = "seedance-2.5",
 ) -> dict[str, Any]:
     root = registry_root or REGISTRY_ROOT
     if platform not in load_platforms(root):
@@ -170,10 +212,25 @@ def init_project(
         raise ManifestError(f"Unknown image model: {image_model}")
     if models[image_model].get("category") not in (None, "image"):
         raise ManifestError(f"Model is not an image model: {image_model}")
+    if models[image_model].get("status", "active") != "active":
+        raise ManifestError(f"Image model is not active: {image_model}")
+    if video_model in models and (
+        models[video_model].get("category") != "video" or models[video_model].get("status", "active") != "active"
+    ):
+        raise ManifestError(f"Video model is not active: {video_model}")
     directory = project_dir(slug, projects_root)
     if (directory / "manifest.json").exists():
         raise ManifestError(f"Project already exists: {slug}")
-    for child in ("inbox", "assets/generated", "assets/markups", "reference/moodboard", "exports"):
+    for child in (
+        "inbox",
+        "assets/generated",
+        "assets/markups",
+        "assets/audio",
+        "reference/moodboard",
+        "shots",
+        "out",
+        "exports",
+    ):
         (directory / child).mkdir(parents=True, exist_ok=True)
     data: dict[str, Any] = {
         "schema_version": "1.0",
@@ -182,7 +239,8 @@ def init_project(
             "title": title,
             "platform": platform,
             "default_image_model": image_model,
-            "default_video_model": "seedance-2.5",
+            "default_video_model": video_model,
+            "fixed_style_sentence": "",
             "created_at": utcnow(),
             "script_locked": False,
             "script_locked_at": None,
@@ -193,6 +251,7 @@ def init_project(
         "last_lint": None,
         "video_reviews": {},
         "last_video_lint": None,
+        "video_lint_by_file": {},
     }
     save_manifest(slug, data, projects_root)
     script = directory / "01_script_pack.md"
@@ -200,7 +259,11 @@ def init_project(
     return data
 
 
-def lock_script(slug: str, projects_root: Path | None = None) -> dict[str, Any]:
+def lock_script(
+    slug: str,
+    projects_root: Path | None = None,
+    fixed_style_sentence: str | None = None,
+) -> dict[str, Any]:
     with MANIFEST_LOCK:
         directory = project_dir(slug, projects_root)
         script = directory / "01_script_pack.md"
@@ -214,6 +277,9 @@ def lock_script(slug: str, projects_root: Path | None = None) -> dict[str, Any]:
         data = load_manifest(slug, projects_root)
         data["project"]["script_locked"] = True
         data["project"]["script_locked_at"] = utcnow()
+        extracted = fixed_style_sentence.strip() if fixed_style_sentence is not None else extract_fixed_style_sentence(body)
+        if extracted:
+            data["project"]["fixed_style_sentence"] = extracted
         save_manifest(slug, data, projects_root)
         return data
 
@@ -233,11 +299,11 @@ def _merge_entity(existing: dict[str, Any] | None, incoming: dict[str, Any], gro
             if "tone_notes" in voice and voice["tone_notes"] is not None:
                 merged["voice_profile"]["tone_notes"] = str(voice["tone_notes"])
             if "ref_audio_path" in voice:
-                merged["voice_profile"]["ref_audio_path"] = voice["ref_audio_path"]
+                merged["voice_profile"]["ref_audio_path"] = _validate_ref_audio_path(voice["ref_audio_path"])
         if "tone_notes" in incoming and incoming["tone_notes"] is not None:
             merged["voice_profile"]["tone_notes"] = str(incoming["tone_notes"])
         if "ref_audio_path" in incoming:
-            merged["voice_profile"]["ref_audio_path"] = incoming["ref_audio_path"]
+            merged["voice_profile"]["ref_audio_path"] = _validate_ref_audio_path(incoming["ref_audio_path"])
     elif group == "spaces":
         merged.setdefault("name", incoming.get("name", ""))
         merged.setdefault("master_asset", None)
@@ -322,7 +388,7 @@ def _preserve_runtime_fields(incoming: dict[str, Any], old: dict[str, Any] | Non
             if item not in preserved_aux:
                 preserved_aux.append(item)
         merged["aux_inputs"] = preserved_aux
-        unchanged = (
+        visual_unchanged = (
             old.get("prompt") == merged.get("prompt")
             and old.get("prompt_cn") == merged.get("prompt_cn")
             and old.get("refs") == merged.get("refs")
@@ -330,9 +396,20 @@ def _preserve_runtime_fields(incoming: dict[str, Any], old: dict[str, Any] | Non
             and old.get("aspect_ratio") == merged.get("aspect_ratio")
             and old.get("resolution") == merged.get("resolution")
         )
-        if unchanged:
+        meta_unchanged = (
+            old.get("state_tags") == merged.get("state_tags")
+            and old.get("layer") == merged.get("layer")
+            and old.get("entity_group") == merged.get("entity_group")
+            and old.get("entity_id") == merged.get("entity_id")
+            and old.get("depends_on") == merged.get("depends_on")
+            and old.get("speaker_id") == merged.get("speaker_id")
+            and old.get("shot_id") == merged.get("shot_id")
+            and old.get("keyframe_slot") == merged.get("keyframe_slot")
+            and old.get("planned_camera_move") == merged.get("planned_camera_move")
+        )
+        if visual_unchanged:
             merged["dirty"] = bool(old.get("dirty", False))
-            merged["lint_status"] = old.get("lint_status", "UNRUN")
+            merged["lint_status"] = old.get("lint_status", "UNRUN") if meta_unchanged else "UNRUN"
         else:
             merged["dirty"] = True if old.get("approved_version") else bool(old.get("dirty", False))
             merged["lint_status"] = "UNRUN"
@@ -413,6 +490,14 @@ def sync_units(
         return data
 
 
+def abstract_entity_ids(data: dict[str, Any]) -> set[str]:
+    entities = data.get("entities", {})
+    ids: set[str] = set()
+    for group in ENTITY_GROUPS:
+        ids.update((entities.get(group) or {}).keys())
+    return ids
+
+
 def known_asset_ids(data: dict[str, Any]) -> set[str]:
     ids = set(data.get("units", {}))
     entities = data.get("entities", {})
@@ -443,6 +528,64 @@ def _approved_file_missing(unit: dict[str, Any], project_root: Path | None) -> b
     return (target != base and base not in target.parents) or not target.is_file()
 
 
+def resolve_approved_unit_file(
+    data: dict[str, Any],
+    unit_id: str,
+    project_root: Path | None = None,
+    *,
+    require_lint_pass: bool = True,
+) -> tuple[dict[str, Any] | None, str | None, str | None]:
+    """Resolve a manifest unit ID to its approved assets/generated file path.
+
+    Returns (unit, rel_file, error_code) where error_code is None on success.
+    """
+    unit = (data.get("units") or {}).get(unit_id)
+    if unit is None:
+        return None, None, "missing"
+    approved = unit.get("approved_version")
+    if unit.get("review_status") != "approved" or not approved:
+        return unit, None, "not-approved"
+    if unit.get("dirty"):
+        return unit, None, "dirty"
+    if require_lint_pass and unit.get("lint_status") != "PASS":
+        return unit, None, "lint"
+    record = next((item for item in unit.get("versions", []) if item.get("version") == approved), None)
+    if not record or not record.get("file"):
+        return unit, None, "file-missing"
+    rel_file = str(record["file"]).replace("\\", "/")
+    if project_root is not None:
+        base = project_root.resolve()
+        target = (base / rel_file).resolve()
+        if (target != base and base not in target.parents) or not target.is_file():
+            return unit, None, "file-missing"
+    return unit, rel_file, None
+
+
+def find_unit_by_approved_file(
+    data: dict[str, Any],
+    rel_path: str,
+) -> dict[str, Any] | None:
+    cleaned = rel_path.strip().replace("\\", "/").lstrip("./")
+    for unit in (data.get("units") or {}).values():
+        approved = unit.get("approved_version")
+        if not approved:
+            continue
+        record = next((item for item in unit.get("versions", []) if item.get("version") == approved), None)
+        if record and str(record.get("file") or "").replace("\\", "/").lstrip("./") == cleaned:
+            return unit
+    return None
+
+
+def _unit_blocker(uid: str, unit: dict[str, Any], project_root: Path | None) -> str | None:
+    if unit.get("review_status") != "approved" or unit.get("dirty") or not unit.get("approved_version"):
+        return uid
+    if unit.get("lint_status") != "PASS":
+        return f"{uid}:lint"
+    if _approved_file_missing(unit, project_root):
+        return f"{uid}:file-missing"
+    return None
+
+
 def phase4_status(
     data: dict[str, Any],
     project_root: Path | None = None,
@@ -453,30 +596,78 @@ def phase4_status(
         blockers.append("script-not-locked")
     units = data.get("units", {})
     hero = units.get("HERO-LOOKDEV")
-    if not hero or hero.get("review_status") != "approved" or hero.get("dirty") or not hero.get("approved_version"):
+    if not hero:
         blockers.append("HERO-LOOKDEV")
-    elif hero.get("lint_status") != "PASS":
-        blockers.append("HERO-LOOKDEV:lint")
-    elif _approved_file_missing(hero, project_root):
-        blockers.append("HERO-LOOKDEV:file-missing")
+    else:
+        hero_blocker = _unit_blocker("HERO-LOOKDEV", hero, project_root)
+        if hero_blocker:
+            blockers.append(hero_blocker)
+    target_act = normalize_act_id(act) if act is not None else None
     shots = [
         u
         for u in units.values()
         if u.get("layer") == "shot"
         and u.get("kind", "image") == "image"
-        and (act is None or str(u.get("act", "")) == str(act))
+        and (target_act is None or normalize_act_id(u.get("act")) == target_act)
     ]
     if not shots:
-        blockers.append("no-shot-keyframes")
+        blockers.append(f"no-shot-keyframes:{target_act}" if target_act else "no-shot-keyframes")
+
+    # Collect transitive upstream entity dependencies strictly needed by the selected act's shots (plus HERO).
+    required_entities: list[str] = []
+    seen_deps: set[str] = set()
+    queue: list[str] = []
+    for unit in shots:
+        queue.extend(str(r) for r in (unit.get("refs") or []))
+        queue.extend(str(r) for r in (unit.get("depends_on") or []))
+    if hero:
+        queue.extend(str(r) for r in (hero.get("refs") or []))
+        queue.extend(str(r) for r in (hero.get("depends_on") or []))
+    while queue:
+        dep_id = queue.pop(0)
+        if not dep_id or dep_id in seen_deps:
+            continue
+        seen_deps.add(dep_id)
+        dep_unit = units.get(dep_id)
+        if dep_unit is None:
+            continue
+        if dep_unit.get("layer") == "entity":
+            required_entities.append(dep_id)
+        queue.extend(str(r) for r in (dep_unit.get("refs") or []))
+        queue.extend(str(r) for r in (dep_unit.get("depends_on") or []))
+
+    for eid in sorted(required_entities):
+        ent_blocker = _unit_blocker(eid, units[eid], project_root)
+        if ent_blocker and ent_blocker not in blockers:
+            blockers.append(ent_blocker)
+
     for unit in shots:
         uid = str(unit.get("id"))
-        if unit.get("review_status") != "approved" or unit.get("dirty") or not unit.get("approved_version"):
-            blockers.append(uid)
-        elif unit.get("lint_status") != "PASS":
-            blockers.append(f"{uid}:lint")
-        elif _approved_file_missing(unit, project_root):
-            blockers.append(f"{uid}:file-missing")
+        shot_blocker = _unit_blocker(uid, unit, project_root)
+        if shot_blocker and shot_blocker not in blockers:
+            blockers.append(shot_blocker)
     return not blockers, blockers
+
+
+def phase4_by_act(
+    data: dict[str, Any],
+    project_root: Path | None = None,
+) -> dict[str, dict[str, Any]]:
+    act_keys: set[str] = set()
+    for unit in (data.get("units") or {}).values():
+        if unit.get("layer") == "shot" and unit.get("kind", "image") == "image":
+            norm = normalize_act_id(unit.get("act"))
+            if norm:
+                act_keys.add(norm)
+    for raw_act in (data.get("acts") or {}).keys():
+        norm = normalize_act_id(raw_act)
+        if norm:
+            act_keys.add(norm)
+    result: dict[str, dict[str, Any]] = {}
+    for act_key in sorted(act_keys):
+        ready, blockers = phase4_status(data, project_root=project_root, act=act_key)
+        result[act_key] = {"ready": ready, "blockers": blockers}
+    return result
 
 
 def set_review(

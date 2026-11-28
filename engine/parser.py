@@ -29,6 +29,7 @@ KNOWN_UNIT_KEYS = {
     "depends_on",
     "aux_inputs",
     "est_duration_sec",
+    "speaker_id",
     "dialogue_excerpt",
     "shot_function",
     "planned_camera_move",
@@ -53,6 +54,7 @@ STRING_KEYS = {
     "model",
     "aspect_ratio",
     "resolution",
+    "speaker_id",
     "dialogue_excerpt",
     "shot_function",
     "planned_camera_move",
@@ -110,8 +112,10 @@ def _scalar(value: str, key: str = "") -> Any:
     value = value.strip()
     if not value:
         return ""
-    if value.lower() in {"null", "none"}:
+    if value.lower() == "null":
         return None
+    if value.lower() == "none":
+        return "none" if key == "audio_bridge" else None
     if value.startswith("{") and value.endswith("}"):
         return _parse_mapping(value[1:-1])
     if value.startswith("[") and value.endswith("]"):

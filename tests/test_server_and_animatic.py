@@ -100,11 +100,12 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual("bridge-to-seedream", fb["unit"]["fallback_route"])
 
-        # Trigger live lint endpoint and verify persisted into state.
+        # Trigger live lint endpoint in plan mode and verify persisted last_lint while unit lint_status stays UNRUN.
         lint_res = json.load(self.request("/api/lint", json.dumps({"mode": "plan"}).encode(), {"Content-Type": "application/json"}, "POST"))
         self.assertEqual("PASS", lint_res["status"])
         refreshed = json.load(self.request("/api/state"))
         self.assertEqual("PASS", refreshed["manifest"]["last_lint"]["status"])
+        self.assertEqual("UNRUN", refreshed["manifest"]["units"]["S1-START"]["lint_status"])
 
         with self.assertRaises(urllib.error.HTTPError) as caught:
             self.request("/files/%2e%2e/%2e%2e/etc/passwd")
@@ -254,15 +255,29 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(locked["locked"])
         self.assertTrue(locked["project"]["script_locked"])
 
-        # Add a minimal shots/E01.md + first frame to verify /api/lint-video and /api/video-review end-to-end.
-        (proj / "shots").mkdir(parents=True, exist_ok=True)
-        (proj / "shots_img").mkdir(parents=True, exist_ok=True)
-        (proj / "shots_img" / "E01.S01.png").write_bytes(b"png")
+        # Sync & approve HERO-LOOKDEV + ACT01-S01-START via unified manifest SSOT, then run /api/lint-video and /api/video-review.
+        sync_units(
+            "yuanque_test",
+            [
+                {"id": "HERO-LOOKDEV", "layer": "hero", "act": "00", "kind": "image", "model": "seedream-5.5", "prompt": "写实胶片风格。"},
+                {"id": "ACT01-S01-START", "layer": "shot", "act": "01", "shot_id": "ACT01-S01", "shot_order": 1, "keyframe_slot": "start", "kind": "image", "model": "seedream-5.5", "prompt": "写实胶片风格。空巷静帧。"},
+            ],
+            projects_root=self.projects,
+        )
+        self.request("/api/upload?project=yuanque_test&unit_id=HERO-LOOKDEV&filename=hero.png", b"hero-png", {}, "POST")
+        self.request("/api/review", json.dumps({"project": "yuanque_test", "unit_id": "HERO-LOOKDEV", "status": "approved", "version": "v1"}).encode("utf-8"), {"Content-Type": "application/json"}, "POST")
+        self.request("/api/upload?project=yuanque_test&unit_id=ACT01-S01-START&filename=s01.png", b"s01-png", {}, "POST")
+        self.request("/api/review", json.dumps({"project": "yuanque_test", "unit_id": "ACT01-S01-START", "status": "approved", "version": "v1"}).encode("utf-8"), {"Content-Type": "application/json"}, "POST")
+        ready_lint = json.load(
+            self.request("/api/lint", json.dumps({"project": "yuanque_test", "mode": "ready"}).encode("utf-8"), {"Content-Type": "application/json"}, "POST")
+        )
+        self.assertEqual("PASS", ready_lint["status"])
+
         (proj / "shots" / "E01.md").write_text(
             "# 《圆缺测试》E01（Seedance 2.0 Fast VIP）\n\n"
             "| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |\n|---|---|---|---|---|---|---|\n"
             "| S01 | 4s | 空镜 | 固定 | 无人 | 老巷 | 无 |\n\n"
-            "<!-- 生成参考\nS01: first-frame=file:shots_img/E01.S01.png\n-->\n\n"
+            "<!-- 生成参考\nS01: first-frame=unit:ACT01-S01-START\n-->\n\n"
             "## S01\n\n基础视觉风格：写实胶片风格。\n"
             "分镜1：4秒：固定机位空巷。画面中无人出场，全程静默无任何台词。\n"
             "声音只有环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。\n",
@@ -272,17 +287,18 @@ class ServerTests(unittest.TestCase):
         vlint = json.load(
             self.request(
                 "/api/lint-video",
-                json.dumps({"project": "yuanque_test"}).encode("utf-8"),
+                json.dumps({"project": "yuanque_test", "act": "01"}).encode("utf-8"),
                 {"Content-Type": "application/json"},
                 "POST",
             )
         )
-        self.assertEqual("PASS", vlint["status"])
+        self.assertEqual("PASS", vlint["status"], vlint)
 
+        # Verify leading/trailing slashes on clip_id do not raise KeyError.
         vrev = json.load(
             self.request(
                 "/api/video-review",
-                json.dumps({"project": "yuanque_test", "clip_id": "E01/S01", "status": "revise", "note": "00:02.1 微调裁切"}).encode("utf-8"),
+                json.dumps({"project": "yuanque_test", "clip_id": "/E01/S01/", "status": "revise", "note": "00:02.1 微调裁切"}).encode("utf-8"),
                 {"Content-Type": "application/json"},
                 "POST",
             )
@@ -291,9 +307,11 @@ class ServerTests(unittest.TestCase):
 
         st = json.load(self.request("/api/state?project=yuanque_test"))
         self.assertIn("红砖老巷", st["script_pack"]["content"])
+        self.assertTrue(st["phase4_by_act"]["01"]["ready"])
         self.assertEqual(["reference/ref_demo.mp4"], [v["file"] for v in st["reference_videos"]])
         self.assertEqual(["out/E01.mp4"], [v["file"] for v in st["videos"]["finals"]])
         self.assertEqual(["out/E01/S01.mp4"], [v["file"] for v in st["videos"]["clips"]])
+        self.assertEqual("assets/generated/ACT01-S01-START_v1.png", st["videos"]["clips"][0]["poster_file"])
         self.assertEqual("revise", st["videos"]["clips"][0]["review"]["status"])
         self.assertEqual("00:02.1 微调裁切", st["videos"]["clips"][0]["review"]["note"])
         self.assertEqual("PASS", st["manifest"]["last_video_lint"]["status"])

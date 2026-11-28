@@ -712,13 +712,39 @@ const hasPlayableVideo = p => {{
 }};
 
 function clipPosterFile(clip) {{
-  const units = state?.manifest?.units || {{}};
+  if (clip?.poster_file) return clip.poster_file;
+  const units = Object.values(state?.manifest?.units || {{}});
   const name = String(clip?.name || '');
-  for (const u of Object.values(units)) {{
-    if (u.id === name || u.shot_id === name || String(u.id || '').endsWith('-' + name)) {{
-      const f = latestFile(u);
-      if (f) return f;
+  const groupAct = String(clip?.group || '').replace(/^(?:e|ep|act)/i, '').replace(/^0+/, '');
+  const pickFile = u => {{
+    const approved = u?.approved_version;
+    if (approved) {{
+      const rec = (u.versions || []).find(v => v.version === approved);
+      if (rec?.file) return rec.file;
     }}
+    return latestFile(u);
+  }};
+  const candidates = units.filter(u => {{
+    const uid = String(u.id || '');
+    const sid = String(u.shot_id || '');
+    const uAct = String(u.act || '').replace(/^0+/, '');
+    if (uid === name || sid === name) return true;
+    if (uid === name + '-START' || uid.endsWith('-' + name + '-START')) {{
+      return !groupAct || !uAct || uAct === groupAct;
+    }}
+    if (sid.endsWith('-' + name) || uid.endsWith('-' + name)) {{
+      return !groupAct || !uAct || uAct === groupAct;
+    }}
+    return false;
+  }});
+  candidates.sort((a, b) => {{
+    const sa = String(a.keyframe_slot || 'start') === 'start' ? 0 : 1;
+    const sb = String(b.keyframe_slot || 'start') === 'start' ? 0 : 1;
+    return sa - sb;
+  }});
+  for (const u of candidates) {{
+    const f = pickFile(u);
+    if (f) return f;
   }}
   return null;
 }}
@@ -730,11 +756,15 @@ function recomputePhase4Local() {{
   if (!m.project?.script_locked) blockers.push('剧本尚未锁本');
   const units = Object.values(m.units || {{}});
   const hero = m.units?.['HERO-LOOKDEV'];
-  if (!hero || hero.review_status !== 'approved' || hero.dirty) blockers.push('HERO-LOOKDEV 未过审定调');
+  if (!hero || hero.review_status !== 'approved' || hero.dirty || !hero.approved_version || hero.lint_status !== 'PASS') {{
+    blockers.push('HERO-LOOKDEV 未过审定调或未通过 lint');
+  }}
   const shots = units.filter(u => u.layer === 'shot');
   if (!shots.length) blockers.push('尚无分镜镜头');
   shots.forEach(s => {{
-    if (s.review_status !== 'approved' || s.dirty) blockers.push(`${{s.id}} 未过审`);
+    if (s.review_status !== 'approved' || s.dirty || !s.approved_version || s.lint_status !== 'PASS') {{
+      blockers.push(`${{s.id}} 未过审或未通过 lint`);
+    }}
   }});
   state.phase4_ready = blockers.length === 0;
   state.phase4_blockers = blockers;
@@ -1452,7 +1482,9 @@ function renderLedger() {{
     const items = Object.entries(ent[group] || {{}});
     if (!items.length) return `<div class="muted">${{group}}：暂无登记</div>`;
     return `<div><b>${{group}}</b>：` + items.map(([id, obj]) => {{
-      const detail = group === 'actors' ? (obj.voice_profile?.tone_notes || '') : group === 'props' ? JSON.stringify(obj.states || {{}}) : (obj.angle_plates || []).join(',');
+      const detail = group === 'actors'
+        ? [obj.voice_profile?.tone_notes, obj.voice_profile?.ref_audio_path ? `干声:${{obj.voice_profile.ref_audio_path}}` : ''].filter(Boolean).join(' · ')
+        : group === 'props' ? JSON.stringify(obj.states || {{}}) : (obj.angle_plates || []).join(',');
       return `<span class="pill">${{esc(id)}} · ${{esc(obj.name || '')}} ${{detail ? '(' + esc(detail) + ')' : ''}}</span>`;
     }}).join(' ') + '</div>';
   }}).join('');

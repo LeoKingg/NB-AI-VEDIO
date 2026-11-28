@@ -19,11 +19,14 @@ from .linter import lint_manifest, summary as lint_summary
 from .manifest import (
     MANIFEST_LOCK,
     ManifestError,
+    extract_fixed_style_sentence,
     generate_project_slug,
     init_project,
     list_projects,
     load_manifest,
     lock_script,
+    normalize_act_id,
+    phase4_by_act,
     phase4_status,
     project_dir,
     save_manifest,
@@ -32,7 +35,7 @@ from .manifest import (
 )
 from .registry import REGISTRY_ROOT, load_models, load_platforms
 from .ui_template import render_workbench
-from .video_linter import lint_video_file, parse_video_document
+from .video_linter import lint_video_file, parse_video_document, resolve_binding_target
 
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -172,7 +175,53 @@ def _scan_video_scripts(root: Path) -> list[str]:
     ]
 
 
-def _load_video_script_meta(root: Path) -> dict[tuple[str, str], dict[str, Any]]:
+def _resolve_clip_poster(
+    group: str,
+    stem: str,
+    first_frame: str | None,
+    root: Path,
+    manifest: dict[str, Any] | None,
+) -> str | None:
+    if first_frame:
+        _, rel, err = resolve_binding_target(first_frame, root, manifest)
+        if err is None and rel:
+            return rel
+    if not manifest:
+        return None
+    group_act = normalize_act_id(group) if group else None
+    units = list((manifest.get("units") or {}).values())
+
+    def _pick_file(u: dict[str, Any]) -> str | None:
+        approved = u.get("approved_version")
+        if approved:
+            rec = next((v for v in (u.get("versions") or []) if v.get("version") == approved), None)
+            if rec and rec.get("file"):
+                return str(rec["file"])
+        vers = u.get("versions") or []
+        return str(vers[-1]["file"]) if vers and vers[-1].get("file") else None
+
+    matches: list[dict[str, Any]] = []
+    for u in units:
+        uid = str(u.get("id") or "")
+        sid = str(u.get("shot_id") or "")
+        u_act = normalize_act_id(u.get("act")) if u.get("act") else None
+        if uid == stem or sid == stem:
+            matches.append(u)
+        elif uid == f"{stem}-START" or uid.endswith(f"-{stem}-START"):
+            if not group_act or not u_act or u_act == group_act:
+                matches.append(u)
+        elif sid.endswith(f"-{stem}") or uid.endswith(f"-{stem}"):
+            if not group_act or not u_act or u_act == group_act:
+                matches.append(u)
+    matches.sort(key=lambda u: _slot_rank(u.get("keyframe_slot")))
+    for u in matches:
+        found = _pick_file(u)
+        if found:
+            return found
+    return None
+
+
+def _load_video_script_meta(root: Path, manifest: dict[str, Any] | None = None) -> dict[tuple[str, str], dict[str, Any]]:
     meta: dict[tuple[str, str], dict[str, Any]] = {}
     shots_dir = root / "shots"
     if not shots_dir.is_dir():
@@ -186,6 +235,7 @@ def _load_video_script_meta(root: Path) -> dict[tuple[str, str], dict[str, Any]]
             continue
         ep = path.stem
         table = parsed.get("table") or {}
+        bindings = parsed.get("bindings") or {}
         ordered_ids = [seg["id"] for seg in (parsed.get("segments") or [])]
         for seg_id in table:
             if seg_id not in ordered_ids:
@@ -193,6 +243,10 @@ def _load_video_script_meta(root: Path) -> dict[tuple[str, str], dict[str, Any]]
         for idx, seg_id in enumerate(ordered_ids):
             row = dict(table.get(seg_id) or {})
             row["script_order"] = idx
+            binding = bindings.get(seg_id) or {}
+            row["first_frame"] = binding.get("first_frame")
+            row["last_frame"] = binding.get("last_frame")
+            row["poster_file"] = _resolve_clip_poster(ep, seg_id, binding.get("first_frame"), root, manifest)
             meta[(ep, seg_id)] = row
             meta.setdefault(("", seg_id), row)
     return meta
@@ -211,12 +265,16 @@ def _clip_sort_key(entry: dict[str, Any], script_order: int | None) -> tuple[str
     return (group, 2, 0, name)
 
 
-def _scan_output_videos(root: Path, video_reviews: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
+def _scan_output_videos(
+    root: Path,
+    video_reviews: dict[str, Any] | None = None,
+    manifest: dict[str, Any] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     finals: list[dict[str, Any]] = []
     clips_with_keys: list[tuple[tuple[str, int, int, str], dict[str, Any]]] = []
     qa_sheets: list[dict[str, str]] = []
     reviews = video_reviews or {}
-    script_meta = _load_video_script_meta(root)
+    script_meta = _load_video_script_meta(root, manifest=manifest)
     out_dir = root / "out"
     if not out_dir.is_dir():
         return {"finals": finals, "clips": [], "qa_sheets": qa_sheets}
@@ -233,6 +291,7 @@ def _scan_output_videos(root: Path, video_reviews: dict[str, Any] | None = None)
             clip_id = f"{group}/{path.stem}" if group else path.stem
             row = script_meta.get((group, path.stem)) or script_meta.get(("", path.stem)) or {}
             rev = reviews.get(clip_id) or reviews.get(path.stem) or {"clip_id": clip_id, "status": "pending", "note": ""}
+            poster_file = row.get("poster_file") or _resolve_clip_poster(group, path.stem, row.get("first_frame"), root, manifest)
             entry = {
                 "clip_id": clip_id,
                 "group": group,
@@ -243,6 +302,9 @@ def _scan_output_videos(root: Path, video_reviews: dict[str, Any] | None = None)
                 "duration_sec": row.get("duration_sec"),
                 "camera_move": row.get("camera_move", ""),
                 "dialogue": row.get("dialogue", ""),
+                "first_frame": row.get("first_frame"),
+                "last_frame": row.get("last_frame"),
+                "poster_file": poster_file,
                 "review": rev,
             }
             if len(rel.parts) == 1:
@@ -260,6 +322,7 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
         manifest = load_manifest(slug, projects_root)
         root = project_dir(slug, projects_root)
         ready, blockers = phase4_status(manifest, project_root=root)
+        by_act = phase4_by_act(manifest, project_root=root)
         storyboard = sorted(
             (unit for unit in manifest.get("units", {}).values() if unit.get("layer") == "shot"),
             key=lambda unit: (
@@ -279,13 +342,14 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "models": _public_models(registry_root),
             "phase4_ready": ready,
             "phase4_blockers": blockers,
+            "phase4_by_act": by_act,
             "storyboard": storyboard,
             "breathing_warnings": _compute_breathing_warnings(storyboard),
             "script_pack": _read_script_pack(root),
             "moodboard": moodboard,
             "contact_sheets": contact_sheets,
             "reference_videos": ref_videos,
-            "videos": _scan_output_videos(root, manifest.get("video_reviews")),
+            "videos": _scan_output_videos(root, manifest.get("video_reviews"), manifest=manifest),
             "video_scripts": _scan_video_scripts(root),
             "projects": catalog["projects"],
             "platforms": catalog["platforms"],
@@ -302,6 +366,7 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "models": _public_models(registry_root),
         "phase4_ready": False,
         "phase4_blockers": [],
+        "phase4_by_act": {},
         "storyboard": [],
         "breathing_warnings": {},
         "script_pack": {"exists": False, "file": "01_script_pack.md", "content": "", "has_body": False},
@@ -558,6 +623,12 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         tmp = root / "01_script_pack.md.tmp"
                         tmp.write_text(content, encoding="utf-8")
                         tmp.replace(script_path)
+                        extracted_style = extract_fixed_style_sentence(content)
+                        if extracted_style:
+                            mdata = load_manifest(target_slug, projects_root)
+                            if not mdata["project"].get("script_locked") or not mdata["project"].get("fixed_style_sentence"):
+                                mdata["project"]["fixed_style_sentence"] = extracted_style
+                                save_manifest(target_slug, mdata, projects_root)
                         info = _read_script_pack(root)
                     self._json({"saved": True, "script_pack": info})
                     return
@@ -625,8 +696,16 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         fallback_route=payload.get("fallback_route"),
                         projects_root=projects_root,
                     )
-                    ready, blockers = phase4_status(data, project_root=project_dir(target_slug, projects_root))
-                    self._json({"unit": data["units"][unit_id], "phase4_ready": ready, "phase4_blockers": blockers})
+                    root_dir = project_dir(target_slug, projects_root)
+                    ready, blockers = phase4_status(data, project_root=root_dir)
+                    self._json(
+                        {
+                            "unit": data["units"][unit_id],
+                            "phase4_ready": ready,
+                            "phase4_blockers": blockers,
+                            "phase4_by_act": phase4_by_act(data, project_root=root_dir),
+                        }
+                    )
                     return
 
                 if parsed.path == "/api/video-review":
@@ -635,7 +714,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     target_slug = _resolve_slug(payload.get("project") or query.get("project", [None])[0], default_slug, projects_root)
                     if not target_slug:
                         raise ManifestError("请先新建或选择一个剧目")
-                    clip_id = str(payload.get("clip_id", "")).strip()
+                    clip_id = str(payload.get("clip_id", "")).strip().strip("/")
                     data = set_video_review(
                         target_slug,
                         clip_id,
@@ -662,9 +741,14 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                             mode=mode,
                         )
                         result = lint_summary(findings)
+                        has_global_p0 = any(f.level == "P0" and not f.unit_id for f in findings)
                         p0_by_unit = {f.unit_id for f in findings if f.level == "P0" and f.unit_id}
                         for uid, unit in data.get("units", {}).items():
-                            unit["lint_status"] = "FAIL" if uid in p0_by_unit else "PASS"
+                            if mode == "ready":
+                                unit["lint_status"] = "FAIL" if (has_global_p0 or uid in p0_by_unit) else "PASS"
+                            elif has_global_p0 or uid in p0_by_unit:
+                                # Planning mode never promotes lint_status to PASS (prevents bypassing phase4_ready).
+                                unit["lint_status"] = "FAIL"
                         data["last_lint"] = {"mode": mode, **result}
                         save_manifest(target_slug, data, projects_root)
                     self._json(result)
@@ -688,6 +772,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                             raise ManifestError("本项目尚未生成 shots/*.md 视频分镜提示词文件")
                         target_file = (root / scripts[0]).resolve()
                     model_id = str(payload.get("model") or "").strip() or None
+                    act_id = str(payload.get("act") or "").strip() or None
                     with MANIFEST_LOCK:
                         data = load_manifest(target_slug, projects_root)
                         result = lint_video_file(
@@ -696,8 +781,10 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                             project_root=root,
                             manifest=data,
                             registry_root=registry_root,
+                            act=act_id,
                         )
                         data["last_video_lint"] = result
+                        data.setdefault("video_lint_by_file", {})[result.get("file", target_file.name)] = result
                         save_manifest(target_slug, data, projects_root)
                     self._json(result)
                     return

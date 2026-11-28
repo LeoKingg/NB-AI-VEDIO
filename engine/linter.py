@@ -5,8 +5,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .manifest import known_asset_ids
-from .registry import REGISTRY_ROOT, load_models
+from .manifest import _approved_file_missing, abstract_entity_ids, known_asset_ids
+from .registry import REGISTRY_ROOT, RegistryError, load_models, validate_model_patterns
 
 
 PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b|\[待填[^\]]*\]|<<[^>]+>>", re.IGNORECASE)
@@ -150,7 +150,19 @@ def lint_manifest(
         findings.append(Finding("P0", "ENG-SCRIPT-LOCK", "Script is not locked"))
     models = load_models(registry_root or REGISTRY_ROOT)
     known = known_asset_ids(data)
-    for unit_id, unit in data.get("units", {}).items():
+    abstract_ids = abstract_entity_ids(data)
+    units_map = data.get("units", {})
+    hero = units_map.get("HERO-LOOKDEV")
+    hero_approved = bool(
+        hero
+        and hero.get("review_status", "approved") == "approved"
+        and hero.get("approved_version")
+        and not hero.get("dirty")
+        and not _approved_file_missing(hero, project_root)
+    )
+    hero_plan_warned = False
+
+    for unit_id, unit in units_map.items():
         if unit_ids is not None and unit_id not in unit_ids:
             continue
         prompt = str(unit.get("prompt") or "")
@@ -160,7 +172,8 @@ def lint_manifest(
         if not card:
             findings.append(Finding("P0", "ENG-MODEL", f"Unknown model: {model_id}", unit_id))
             continue
-        if card.get("status") == "stub_m3" or (card.get("category") and card.get("category") != unit_kind):
+        validate_model_patterns(card, model_id)
+        if card.get("status", "active") != "active" or (card.get("category") and card.get("category") != unit_kind):
             findings.append(
                 Finding(
                     "P0",
@@ -169,6 +182,27 @@ def lint_manifest(
                     unit_id,
                 )
             )
+        if unit.get("layer") == "shot" and not hero_approved:
+            if mode == "ready":
+                findings.append(
+                    Finding(
+                        "P0",
+                        "ENG-HERO-NOT-APPROVED",
+                        "HERO-LOOKDEV must be approved (non-dirty, on disk) before ready-mode shot lint",
+                        unit_id,
+                    )
+                )
+            elif not hero_plan_warned:
+                findings.append(
+                    Finding(
+                        "P1",
+                        "ADV-HERO-PENDING",
+                        "HERO-LOOKDEV 尚未定稿过审，请先完成阶段 0 定调帧再放行整幕静态出图",
+                        "HERO-LOOKDEV",
+                    )
+                )
+                hero_plan_warned = True
+
         if not prompt.strip():
             findings.append(Finding("P0", "ENG-EMPTY-PROMPT", "Prompt is empty", unit_id))
         refs = unit.get("refs", []) or []
@@ -189,7 +223,6 @@ def lint_manifest(
                 Finding("P0", "ENG-RESOLUTION", f"Resolution {resolution} not supported by {model_id}", unit_id)
             )
 
-        refs = unit.get("refs", []) or []
         max_refs = int(caps.get("max_refs", 0) or 0)
         if max_refs and len(refs) > max_refs:
             findings.append(Finding("P0", "ENG-MAX-REFS", f"Reference count {len(refs)} exceeds {max_refs}", unit_id))
@@ -197,25 +230,63 @@ def lint_manifest(
             if ref not in known:
                 findings.append(Finding("P0", "ENG-MISSING-REF", f"Unknown reference: {ref}", unit_id))
                 continue
-            referenced = data.get("units", {}).get(ref)
-            if referenced is not None:
-                approved = referenced.get("approved_version")
-                record = next((item for item in referenced.get("versions", []) if item.get("version") == approved), None)
-                if not approved or record is None:
-                    if mode == "plan":
-                        findings.append(Finding("P1", "ADV-REF-PENDING", f"Reference not approved yet: {ref}", unit_id))
-                    else:
-                        findings.append(
-                            Finding("P0", "ENG-REF-NOT-APPROVED", f"Reference has no approved version: {ref}", unit_id)
+            referenced = units_map.get(ref)
+            if referenced is None:
+                if ref in abstract_ids:
+                    findings.append(
+                        Finding(
+                            "P0",
+                            "ENG-REF-ABSTRACT-ENTITY",
+                            f"Reference {ref} is an abstract entity ID; bind a concrete asset unit ID instead",
+                            unit_id,
                         )
-                elif project_root is not None:
-                    relative = record.get("file")
-                    base = project_root.resolve()
-                    target = (base / str(relative)).resolve() if relative else None
-                    if target is None or (target != base and base not in target.parents) or not target.is_file():
-                        findings.append(
-                            Finding("P0", "ENG-REF-NOT-ON-DISK", f"Approved reference file is missing: {ref}", unit_id)
+                    )
+                elif mode == "plan":
+                    findings.append(Finding("P1", "ADV-REF-PENDING", f"Reference has no unit in manifest yet: {ref}", unit_id))
+                else:
+                    findings.append(
+                        Finding(
+                            "P0",
+                            "ENG-REF-NO-UNIT",
+                            f"Reference {ref} is declared in entities but has no prompt unit in manifest",
+                            unit_id,
                         )
+                    )
+                continue
+
+            if referenced.get("dirty"):
+                if mode == "plan":
+                    findings.append(Finding("P1", "ADV-REF-PENDING", f"Reference is dirty and pending re-approval: {ref}", unit_id))
+                else:
+                    findings.append(
+                        Finding("P0", "ENG-REF-DIRTY", f"Reference is dirty and must be re-approved: {ref}", unit_id)
+                    )
+                continue
+
+            approved = referenced.get("approved_version")
+            record = next((item for item in referenced.get("versions", []) if item.get("version") == approved), None)
+            is_approved = bool(approved and record is not None and referenced.get("review_status", "approved") == "approved")
+            if not is_approved:
+                if mode == "plan":
+                    findings.append(Finding("P1", "ADV-REF-PENDING", f"Reference not approved yet: {ref}", unit_id))
+                else:
+                    findings.append(
+                        Finding("P0", "ENG-REF-NOT-APPROVED", f"Reference has no approved version: {ref}", unit_id)
+                    )
+            elif project_root is not None:
+                relative = record.get("file")
+                base = project_root.resolve()
+                target = (base / str(relative)).resolve() if relative else None
+                if target is None or (target != base and base not in target.parents) or not target.is_file():
+                    findings.append(
+                        Finding("P0", "ENG-REF-NOT-ON-DISK", f"Approved reference file is missing: {ref}", unit_id)
+                    )
+
+        speaker_id = str(unit.get("speaker_id") or "").strip()
+        if speaker_id:
+            actors_bucket = data.get("entities", {}).get("actors", {})
+            if speaker_id not in actors_bucket:
+                findings.append(Finding("P0", "ENG-UNKNOWN-SPEAKER", f"Unknown speaker_id actor: {speaker_id}", unit_id))
 
         state_tags = unit.get("state_tags") or {}
         if not isinstance(state_tags, dict):
@@ -232,20 +303,22 @@ def lint_manifest(
             findings.append(Finding("P0", "ENG-BILINGUAL", "English prompt requires a Chinese translation", unit_id))
 
         for rule in card.get("hard_forbidden_patterns", []):
+            pattern = str(rule.get("pattern", ""))
             try:
-                matched = re.search(str(rule.get("pattern", "")), prompt, re.IGNORECASE)
-            except re.error:
-                matched = None
+                matched = re.search(pattern, prompt, re.IGNORECASE)
+            except re.error as exc:
+                raise RegistryError(f"Invalid regex in model '{model_id}' rule '{rule.get('rule_id', 'MODEL-HARD')}': {exc}") from exc
             if matched and rule.get("rule_id") != "ENG-TODO":
                 findings.append(
                     Finding("P0", str(rule.get("rule_id", "MODEL-HARD")), str(rule.get("message", "Model rule violation")), unit_id)
                 )
 
         for rule in card.get("soft_warning_patterns", []):
+            pattern = str(rule.get("pattern", ""))
             try:
-                matched = re.search(str(rule.get("pattern", "")), prompt, re.IGNORECASE)
-            except re.error:
-                matched = None
+                matched = re.search(pattern, prompt, re.IGNORECASE)
+            except re.error as exc:
+                raise RegistryError(f"Invalid regex in model '{model_id}' rule '{rule.get('rule_id', 'MODEL-SOFT')}': {exc}") from exc
             if matched:
                 findings.append(
                     Finding("P1", str(rule.get("rule_id", "MODEL-SOFT")), str(rule.get("message", "Model advisory")), unit_id)
