@@ -23,9 +23,9 @@ description: AI剧情短片制片系统专家1——视觉分镜导演（兼前�
 
 ### 态 A｜前置创意孵化、改编共创与锁本
 按需查阅 [`references/story-craft-playbook.md`](references/story-craft-playbook.md)：
-- **入口 A（参考视频改编）**：后台跑 `studio.py intake-ref` 拆接触表与时间点，提炼原片节奏骨架并做人物/空间减法。
-- **入口 B（原创共创）**：打磨黄金 3 秒双钩、12–15 秒信息反转、≥30% 视觉潜台词与单集结尾（留白余韵或连载集尾 3 秒悬念卡点）。
-- **交付锁本**：按 [`references/script-pack-template.md`](references/script-pack-template.md)（可结合 [`references/visual-bible-starter.md`](references/visual-bible-starter.md) 先定好全片与灰底两句风格句）写入 `projects/<slug>/01_script_pack.md`，请创作者在暗房 Tab 0 或对话确认「锁本」后后台跑 `studio.py lock-script`。
+- **入口 A（参考视频 2.0 拆片改编）**：后台跑 `studio.py prepare-ref` 抽取真实切镜高清帧（`S01/S02...`）、内嵌字幕/静音节拍与可选转写证据包，看图拉片后通过 `studio.py save-breakdown` 双格式落盘 5 大制片模块至 `reference/breakdown/`（片核与钩子 / 节拍骨架 / 逐镜表 / 风格 DNA 与 AI 减法 / 留骨架换血肉蓝图）。
+- **入口 B（原创共创 & 三步剧本工坊）**：统一走暗房与对话双轨互通的三步共创流：① 简报与留/换配置（`studio.py workshop-status` 读取）→ ② 结构化故事蓝图与节拍大纲（`studio.py save-outline` 落盘，先确认片核、风格句、人物/单空间减法与节拍）→ ③ 按 [`references/script-pack-template.md`](references/script-pack-template.md)（结合 [`references/visual-bible-starter.md`](references/visual-bible-starter.md)）交付拍摄定稿剧本并跑 P0/P1 分级体检（`studio.py save-script-draft`，支持局部定向改稿与锁本后追加第 N≥2 幕 4 维交接卡）。
+- **交付锁本**：确认 `projects/<slug>/01_script_pack.md` 通过 P0 必检后，请创作者在本地暗房「新剧本工坊」或对话确认「锁本」，后台执行 `studio.py lock-script`。
 
 ### 态 B｜阶段 0：全剧底座定调（默认「L1 极速通道」）
 1. **情绪板校准**：如有 `reference/moodboard/` 截图，按 [`02_lighting_and_color.md`](../../registry/cinematography/02_lighting_and_color.md) 提炼物理光源与反 AI 糖水肌理。

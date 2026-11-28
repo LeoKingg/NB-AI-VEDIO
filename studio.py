@@ -31,8 +31,10 @@ from engine.manifest import (
 from engine.parser import ParseError, parse_document
 from engine.post import render_subs_check_sheet, render_title_card
 from engine.ref_intake import intake_reference
-from engine.reference_analysis import bind_current_chat
+from engine.reference_analysis import bind_current_chat, prepare_evidence_for_reference
+from engine.reference_breakdown import save_breakdown
 from engine.registry import RegistryError, freshness_issues
+from engine.script_workshop import get_workshop, save_outline_direct, save_script_draft_direct
 from engine.server import export_artifact, export_bundle, export_html, make_server
 from engine.video_linter import lint_video_file
 
@@ -307,6 +309,57 @@ def command_intake_ref(args) -> None:
     emit(intake_reference(args.slug, Path(args.video_path), args.threshold, args.interval))
 
 
+def command_prepare_ref(args) -> None:
+    transcript = Path(args.transcript_file).read_text(encoding="utf-8-sig") if args.transcript_file else ""
+    srt_text = Path(args.srt_file).read_text(encoding="utf-8-sig") if args.srt_file else ""
+    emit(
+        prepare_evidence_for_reference(
+            args.slug,
+            args.reference_file,
+            focus_note=args.focus or "",
+            transcript=transcript,
+            srt_text=srt_text,
+            enable_local_asr=not args.no_asr,
+        )
+    )
+
+
+def command_save_breakdown(args) -> None:
+    raw = json.loads(Path(args.json_file).read_text(encoding="utf-8-sig"))
+    emit(
+        save_breakdown(
+            args.slug,
+            args.reference_file,
+            raw,
+            model=args.model or "agent-handoff",
+            focus_note=args.focus or "",
+        )
+    )
+
+
+def command_workshop_status(args) -> None:
+    emit(get_workshop(args.slug))
+
+
+def command_save_outline(args) -> None:
+    raw = json.loads(Path(args.json_file).read_text(encoding="utf-8-sig"))
+    emit(save_outline_direct(args.slug, raw))
+
+
+def command_save_script_draft(args) -> None:
+    content = Path(args.file).read_text(encoding="utf-8-sig")
+    emit(
+        save_script_draft_direct(
+            args.slug,
+            content,
+            summary=args.summary or "Agent 提交剧本草稿",
+            scope=args.scope or "full",
+            append_act=args.append_act,
+            accept=bool(args.accept),
+        )
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="NB-AI-VEDIO local production studio")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -424,6 +477,41 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--threshold", type=float, default=0.35)
     item.add_argument("--interval", type=float, default=2.0)
     item.set_defaults(func=command_intake_ref)
+
+    item = sub.add_parser("prepare-ref", help="extract shot-cut frames, contact sheets, and audio/subtitle evidence")
+    item.add_argument("slug")
+    item.add_argument("reference_file", help="project-relative path like reference/sample.mp4")
+    item.add_argument("--transcript-file", default=None, help="optional plain-text transcript file")
+    item.add_argument("--srt-file", default=None, help="optional SRT subtitle file")
+    item.add_argument("--focus", default="", help="optional breakdown focus note")
+    item.add_argument("--no-asr", action="store_true", help="skip optional local ASR detection")
+    item.set_defaults(func=command_prepare_ref)
+
+    item = sub.add_parser("save-breakdown", help="validate and dual-save 5-module reference breakdown JSON & Markdown")
+    item.add_argument("slug")
+    item.add_argument("reference_file", help="project-relative path like reference/sample.mp4")
+    item.add_argument("--json-file", required=True, help="path to structured 5-module breakdown JSON")
+    item.add_argument("--model", default="agent-handoff", help="model or agent label")
+    item.add_argument("--focus", default="", help="optional breakdown focus note")
+    item.set_defaults(func=command_save_breakdown)
+
+    item = sub.add_parser("workshop-status", help="inspect 3-step Script Workshop state, versions, and handoff prompts")
+    item.add_argument("slug")
+    item.set_defaults(func=command_workshop_status)
+
+    item = sub.add_parser("save-outline", help="save Step 2 structured story outline JSON into Script Workshop")
+    item.add_argument("slug")
+    item.add_argument("--json-file", required=True, help="path to structured outline JSON")
+    item.set_defaults(func=command_save_outline)
+
+    item = sub.add_parser("save-script-draft", help="validate and publish a Step 3 script draft (or append new act)")
+    item.add_argument("slug")
+    item.add_argument("--file", required=True, help="path to Markdown screenplay draft")
+    item.add_argument("--summary", default="", help="version summary note")
+    item.add_argument("--scope", default="full", help="revision scope (full, style, cast_space, act:01, adaptation_table)")
+    item.add_argument("--append-act", default=None, help="append as act N>=2 when script is already locked")
+    item.add_argument("--accept", action="store_true", help="immediately write into 01_script_pack.md after P0 check")
+    item.set_defaults(func=command_save_script_draft)
 
     post_cmd = sub.add_parser("post", help="zero-credit local cinema post-production tools")
     post_sub = post_cmd.add_subparsers(dest="post_command", required=True)

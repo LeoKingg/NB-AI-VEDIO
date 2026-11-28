@@ -48,8 +48,15 @@ from .manifest import (
 from .media import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, Inventory, project_inventory, valid_component, visible_output
 from .ref_intake import intake_reference
 from .rough_cut import canvas_binding, compose_rough_cut, connect_canvas, episode_segments
-from .reference_analysis import get_analysis, request_analysis
+from .reference_analysis import get_analysis, prepare_evidence_for_reference, request_analysis
+from .reference_breakdown import (
+    cleanup_breakdown,
+    list_reference_breakdowns,
+    save_breakdown,
+    save_breakdown_markdown,
+)
 from .registry import REGISTRY_ROOT, load_models, load_platforms
+from .script_workshop import get_workshop, save_script_draft_direct, workshop_action
 from .ui_template import render_workbench
 from .video_linter import lint_video_file, parse_video_document, resolve_binding_target
 
@@ -394,6 +401,7 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
         )
         platforms = load_platforms(registry_root or REGISTRY_ROOT)
         catalog = _catalog_meta(projects_root, registry_root, inventories=inventories)
+        ref_videos = _media_rows(files, "reference", VIDEO_EXTS)
         return {
             "empty": False,
             "manifest": manifest,
@@ -407,7 +415,9 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "script_pack": _read_script_pack(root),
             "moodboard": _media_rows(files, "reference/moodboard", IMAGE_EXTS),
             "contact_sheets": _media_rows(files, "reference/contact", IMAGE_EXTS, "contact_sheet"),
-            "reference_videos": _media_rows(files, "reference", VIDEO_EXTS),
+            "reference_videos": ref_videos,
+            "reference_breakdowns": list_reference_breakdowns(root, ref_videos),
+            "script_workshop": get_workshop(slug, projects_root),
             "audio_assets": _media_rows(files, "assets/audio", AUDIO_EXTS, recursive=True),
             "available_version_files": sorted({
                 record["file"] for unit in manifest["units"].values() for record in unit.get("versions", [])
@@ -439,6 +449,8 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "moodboard": [],
         "contact_sheets": [],
         "reference_videos": [],
+        "reference_breakdowns": {},
+        "script_workshop": None,
         "audio_assets": [],
         "available_version_files": [],
         "canvas_layout": {},
@@ -607,6 +619,8 @@ def _delete_asset(slug: str, relative: str, projects_root: Path | None) -> None:
                     previous_meta.replace(ledger)
                 hidden.rename(target)
                 raise
+        if len(parts) == 2 and parts[0] == "reference" and target.suffix.lower() in VIDEO_EXTS:
+            cleanup_breakdown(root, relative)
 
 
 def find_available_port(host: str, start_port: int, span: int = 25) -> int:
@@ -841,7 +855,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
         def _handle_read(self, head_only: bool = False) -> None:
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
-            if parsed.path in {"/api/script-generation", "/api/production-prepare", "/api/generation-status", "/api/artifact-review", "/api/production-episode"}:
+            if parsed.path in {"/api/script-generation", "/api/script-workshop", "/api/production-prepare", "/api/generation-status", "/api/artifact-review", "/api/production-episode"}:
                 try:
                     if not self._local_cli_access():
                         self._error(HTTPStatus.FORBIDDEN, "请在本机暗房查看制作任务", head_only=head_only)
@@ -851,6 +865,8 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     if parsed.path == "/api/script-generation":
                         from .script_generation import get_script_generation
                         result = get_script_generation(slug, projects_root)
+                    elif parsed.path == "/api/script-workshop":
+                        result = get_workshop(slug, projects_root)
                     elif parsed.path == "/api/production-prepare":
                         from .production_prepare import get_prepare
                         result = get_prepare(slug, act, projects_root)
@@ -1030,6 +1046,69 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         raise ManifestError("即梦连接检查无需参数")
                     self._json(jimeng_connection())
                     return
+                if parsed.path == "/api/reference-evidence":
+                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房抽取镜头证据")
+                        return
+                    if self.headers.get_content_type() != "application/json":
+                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请求格式无效")
+                        return
+                    payload = json.loads(self._body(max_bytes=65536))
+                    allowed = {"project", "file", "focus_note", "transcript", "srt_text"}
+                    if (not isinstance(payload, dict) or not {"project", "file"}.issubset(payload)
+                            or set(payload) - allowed
+                            or not all(isinstance(v, str) for v in payload.values())):
+                        raise ManifestError("请选择剧目中已入库的对标原片")
+                    result = prepare_evidence_for_reference(
+                        payload["project"],
+                        payload["file"],
+                        focus_note=payload.get("focus_note", ""),
+                        transcript=payload.get("transcript", ""),
+                        srt_text=payload.get("srt_text", ""),
+                        projects_root=projects_root,
+                    )
+                    self._json(result)
+                    return
+                if parsed.path == "/api/reference-breakdown-save":
+                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房保存拉片修改")
+                        return
+                    if self.headers.get_content_type() != "application/json":
+                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请求格式无效")
+                        return
+                    payload = json.loads(self._body(max_bytes=512 * 1024))
+                    if not isinstance(payload, dict) or not isinstance(payload.get("project"), str) or not isinstance(payload.get("file"), str):
+                        raise ManifestError("保存拉片请求无效")
+                    if isinstance(payload.get("breakdown"), dict):
+                        result = save_breakdown(
+                            payload["project"],
+                            payload["file"],
+                            payload["breakdown"],
+                            projects_root=projects_root,
+                        )
+                    elif isinstance(payload.get("markdown"), str):
+                        result = save_breakdown_markdown(
+                            payload["project"],
+                            payload["file"],
+                            payload["markdown"],
+                            projects_root=projects_root,
+                        )
+                    else:
+                        raise ManifestError("请提供结构化拉片数据或 Markdown 正文")
+                    self._json(result)
+                    return
+                if parsed.path == "/api/script-workshop":
+                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房操作剧本工坊")
+                        return
+                    if self.headers.get_content_type() != "application/json":
+                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请求格式无效")
+                        return
+                    payload = json.loads(self._body(max_bytes=512 * 1024))
+                    result = workshop_action(payload, projects_root)
+                    active_status = (result.get("active_job") or {}).get("status") if isinstance(result, dict) else None
+                    self._json(result, HTTPStatus.ACCEPTED if active_status in ("queued", "running") else HTTPStatus.OK)
+                    return
                 if parsed.path == "/api/reference-analysis":
                     if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
                         self._error(HTTPStatus.FORBIDDEN, "请在本机暗房开始拆解")
@@ -1037,11 +1116,31 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     if self.headers.get_content_type() != "application/json":
                         self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "拆解请求格式无效")
                         return
-                    payload = json.loads(self._body(max_bytes=8192))
-                    if (not isinstance(payload, dict) or set(payload) != {"project", "file"}
-                            or not all(isinstance(value, str) for value in payload.values())):
+                    payload = json.loads(self._body(max_bytes=65536))
+                    allowed_keys = {"project", "file", "force", "focus_note", "transcript", "srt_text"}
+                    if (
+                        not isinstance(payload, dict)
+                        or not {"project", "file"}.issubset(payload)
+                        or set(payload) - allowed_keys
+                        or not isinstance(payload.get("project"), str)
+                        or not isinstance(payload.get("file"), str)
+                        or ("force" in payload and not isinstance(payload["force"], bool))
+                        or any(k in payload and not isinstance(payload[k], str) for k in ("focus_note", "transcript", "srt_text"))
+                    ):
                         raise ManifestError("请选择剧目中已入库的对标原片")
-                    result = request_analysis(payload["project"], payload["file"], projects_root)
+                    extra_keys = set(payload) - {"project", "file"}
+                    if extra_keys:
+                        result = request_analysis(
+                            payload["project"],
+                            payload["file"],
+                            projects_root,
+                            force=bool(payload.get("force", False)),
+                            focus_note=payload.get("focus_note", ""),
+                            transcript=payload.get("transcript", ""),
+                            srt_text=payload.get("srt_text", ""),
+                        )
+                    else:
+                        result = request_analysis(payload["project"], payload["file"], projects_root)
                     self._json(result, HTTPStatus.ACCEPTED if result["status"] == "queued" else HTTPStatus.OK)
                     return
                 if parsed.path == "/api/projects":
@@ -1114,12 +1213,17 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         tmp = root / "01_script_pack.md.tmp"
                         tmp.write_text(content, encoding="utf-8")
                         tmp.replace(script_path)
+                        mdata = load_manifest(target_slug, projects_root)
                         extracted_style = extract_fixed_style_sentence(content)
                         if extracted_style:
-                            mdata = load_manifest(target_slug, projects_root)
                             if not mdata["project"].get("script_locked") or not mdata["project"].get("fixed_style_sentence"):
                                 mdata["project"]["fixed_style_sentence"] = extracted_style
                                 save_manifest(target_slug, mdata, projects_root)
+                        from .script_workshop import _read_state, _record_version, _save_state, validate_script_pack
+                        ws_state = _read_state(root, mdata, content)
+                        qa = validate_script_pack(content)
+                        _record_version(root, ws_state, content, source="manual", summary="手动编辑保存", qa=qa)
+                        _save_state(root, ws_state)
                         info = _read_script_pack(root)
                     self._json({"saved": True, "script_pack": info})
                     return
@@ -1328,6 +1432,11 @@ def _collect_bundle_files(root: Path, state: dict[str, Any]) -> list[str]:
         for srt in out_dir.glob("*.srt"):
             if srt.is_file():
                 rels.add(srt.relative_to(root).as_posix())
+    bd_dir = root / "reference" / "breakdown"
+    if bd_dir.is_dir():
+        for item in bd_dir.rglob("*"):
+            if item.is_file() and not any(part.startswith(".") for part in item.relative_to(bd_dir).parts):
+                rels.add(item.relative_to(root).as_posix())
 
     safe_rels: list[str] = []
     resolved_root = root.resolve()
@@ -1475,6 +1584,11 @@ def export_artifact(
     for item in state.get("contact_sheets") or []:
         if item.get("file"):
             image_rels[str(item["file"])] = 1280
+    bd_dir = directory / "reference" / "breakdown"
+    if bd_dir.is_dir():
+        for img in sorted(bd_dir.rglob("*.jpg")):
+            if img.is_file():
+                image_rels[img.relative_to(directory).as_posix()] = 768
     videos = state.get("videos") or {}
     for item in videos.get("qa_sheets") or []:
         if item.get("file"):

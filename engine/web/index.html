@@ -77,7 +77,16 @@
 </section>
     </section>
     <section id="script" class="work-panel" hidden>
-  <div class="room-title"><h2>剧本与对标</h2><div id="scriptToolbar" class="toolbar"></div></div>
+  <div class="room-title">
+    <div class="script-head-left">
+      <h2>剧本与对标</h2>
+      <div class="segmented" role="tablist" aria-label="剧本与对标子视图">
+        <button type="button" id="subTabBreakdown" role="tab" data-script-sub="breakdown" aria-selected="false">对标拉片室</button>
+        <button type="button" id="subTabWorkshop" role="tab" data-script-sub="workshop" aria-selected="true">新剧本工坊</button>
+      </div>
+    </div>
+    <div id="scriptToolbar" class="toolbar"></div>
+  </div>
   <div id="scriptContainer"></div>
 </section>
 <section id="assets" class="work-panel" hidden>
