@@ -176,6 +176,10 @@ function resolveDefaultView() {
 }
 function topOfWork() { byId('workContent').scrollTop = 0; }
 function scriptPage(sub, step) {
+  if (sub === 'workshop') {
+    showGeneratedScript = step === 3 || (!step && Boolean(scriptEditDraft || readableScript()));
+    if (!step && scriptEditDraft) scriptEditMode = true;
+  }
   view = 'script';
   scriptSubView = sub;
   if (step && state.script_workshop) state.script_workshop.step = step;
@@ -204,10 +208,16 @@ function computeNextStep() {
   if (stage === 'script') {
     if (view === 'script' && scriptSubView === 'workshop' && scriptEditMode)
       return step('保存剧本修改','正在编辑正文',prefix+'协助整理并检查剧本正文。',saveProjectScript);
+    if (ws.saved_draft) {
+      const canEdit = view === 'script' && scriptSubView === 'workshop' && byId('generatedScript') &&
+        !isOffline() && ws.active_job?.status !== 'running';
+      return step(canEdit ? '修改这版剧本' : '查看已生成的剧本','上次保存的草稿仍在',ws.handoff_prompts?.script,
+        ()=>canEdit ? toggleScriptEdit() : scriptPage('workshop',3));
+    }
     if (ws.active_job?.kind === 'script' && ws.active_job.status === 'ready')
       return step('审阅候选剧本','新稿已就绪',ws.handoff_prompts?.script,()=>scriptPage('workshop',3));
     if (state.script_pack?.has_body) {
-      const reading = view === 'script' && scriptSubView === 'workshop' && (isOffline() || ws.step === 3);
+      const reading = view === 'script' && scriptSubView === 'workshop' && (isOffline() || showGeneratedScript || ws.step === 3);
       return step(reading ? '确认定稿并锁本' : '审阅定稿剧本','正文已保存',prefix+'按当前正文检查人物、场景和分幕节奏，等我确认锁本。',
         ()=>reading ? lockProjectScript() : scriptPage('workshop',3));
     }
@@ -440,6 +450,7 @@ function bindShell() {
     if (target.tagName === 'SELECT') target.dataset.edited = 'true';
   });
   byId('workContent').addEventListener('input',({target})=>{
+    if (target.id === 'scriptEditorBox' && scriptEditDraft) scriptEditDraft.text = target.value;
     if (target.closest('#replicaPanel')) captureReplicaDraft();
     if (view === 'script' && target.closest('.ws-main,#replicaPanel')) renderNextActionBar();
   });
@@ -460,7 +471,7 @@ function bindShell() {
   };
   byId('autoProductionDialog').addEventListener('close',()=>{ productionView=null; });
   byId('copyInstruction').onclick = ()=>copyText(byId('agentText').textContent,'指令已复制，贴给当前对话里的 AI 助手即可');
-  byId('lockFill').onclick = ()=>{ byId('lockConfirmDialog').close(); if (!scriptEditMode) toggleScriptEdit(); };
+  byId('lockFill').onclick = ()=>{ byId('lockConfirmDialog').close(); if (!scriptEditMode) toggleScriptEdit(true); };
   byId('lockAnyway').onclick = ()=>{ byId('lockConfirmDialog').close(); shellAction(()=>lockProjectScript(true)); };
   document.addEventListener('click',event=>{
     const button = event.target.closest('button');
@@ -512,6 +523,12 @@ let timer = null;
 let paused = false;
 let speed = 1.0;
 let scriptEditMode = false;
+let scriptEditDraft = null;
+let showGeneratedScript = false;
+function readableScript() {
+  const ws = state?.script_workshop;
+  return ws?.active_job?.content || state?.script_pack?.has_body || ws?.saved_draft?.content;
+}
 let inspectedUnit = null;
 let inspectorVersion = null;
 let directorUnit = null;
@@ -1333,7 +1350,7 @@ async function chooseReferenceRoute(profile) {
     if (state.reference_replica) state.reference_replica.enabled = false;
     replicaDraft = null;
     refDrawerOpen = false;
-    scriptPage('workshop');
+    scriptPage('workshop',1);
     toast('已进入自由原创，原片可随时打开速查');
   } catch (err) { toast(err.message || '切换创作方式失败'); }
   finally { if (currentSlug === slug) routeSaving = false; }
@@ -1499,13 +1516,18 @@ function renderReplicaPanel(file, bd) {
     <label class="ws-field">导演微调说明<textarea id="repDirectorNote" rows="2" placeholder="写下你想保留或调整的细节">${esc(draft.note)}</textarea></label>
     ${reskin ? `<div class="ws-form-grid">${Object.entries(names).map(([id,label])=>
       `<label class="ws-field">${label}<input id="${id}" value="${esc(draft.overrides[replicaFields[id]] || '')}"></label>`).join('')}</div>` : ''}
-    <label class="ws-field">台词处理<select id="repDialoguePolicy">
-      ${[['keep','保留原片台词节奏'],['rewrite_same_beat','按同样节奏重写'],['silent','仅用动作与实景音效']].map(([v,label])=>
+    <label class="ws-field">新剧本里的角色怎么说话？<select id="repDialoguePolicy" aria-describedby="repDialogueHelp" onchange="byId('repDialogueHelp').textContent=dialogueHelp[this.value]">
+      ${[['keep','保留原意和停顿'],['rewrite_same_beat','按新人物重写对白'],['silent','全片无人物对白']].map(([v,label])=>
         `<option value="${v}" ${(draft.overrides.dialogue_policy || 'keep') === v ? 'selected' : ''}>${label}</option>`).join('')}
-    </select></label><div class="toolbar"><button type="button" onclick="createReplicaFromBreakdown(selectedRefFile)" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>${state.capabilities?.codex ? '按此方向起草剧本' : '保存要求并交给 AI 助手'}</button></div>`}
+    </select></label><small id="repDialogueHelp" class="muted">${esc(dialogueHelp[draft.overrides.dialogue_policy || 'keep'])}</small><div class="toolbar"><button type="button" onclick="createReplicaFromBreakdown(selectedRefFile)" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>${state.capabilities?.codex ? '按此方向起草剧本' : '保存要求并交给 AI 助手'}</button></div>`}
     </section>`;
 }
 
+const dialogueHelp = {
+  keep:'写新剧本时，保留原片每句话的意思和停顿。有逐字稿时可参照原话。',
+  rewrite_same_beat:'保留原片情绪转折的时机，让新人物用自己的话表达。',
+  silent:'角色全程不说话，用动作、眼神和现场声音讲故事。'
+};
 function refreshReferenceAnalyses() {
   if (document.hidden || view !== 'script' || !currentSlug || isOffline()) return;
   if (referenceRenderPending && !busyForRefresh()) { renderScriptRoom(); return; }
@@ -1552,10 +1574,13 @@ async function postWorkshop(payload, successToast = '') {
       body: JSON.stringify({ project: currentSlug, ...payload }),
     });
     if (currentSlug !== slug) return null;
-    if (payload.action === 'diff_versions') return res;
+    if (payload.action === 'diff_versions' || payload.action === 'read_version') return res;
     state.script_workshop = res;
     if (payload.action === 'save_outline' || payload.outline || payload.action === 'set_step') outlineDraftDirty = false;
-    if (payload.action === 'set_step' && res.step !== 3) scriptEditMode = false;
+    if (payload.action === 'set_step') {
+      showGeneratedScript = res.step === 3;
+      scriptEditMode = res.step === 3 && Boolean(scriptEditDraft);
+    }
     if (payload.action === 'accept_candidate' || payload.action === 'restore_version') {
       await load(currentSlug);
     } else {
@@ -1710,6 +1735,14 @@ async function openVersionDiff() {
     workshopVersionDiff = res;
     renderScriptRoom();
   }
+}
+
+async function readScriptVersion() {
+  const version = await postWorkshop({action:'read_version',version_id:byId('wsDiffLeft').value});
+  if (!version || view !== 'script' || scriptSubView !== 'workshop') return;
+  byId('historyTitle').textContent = '历史剧本 · '+version.version_id;
+  byId('historyBody').innerHTML = renderMarkdown(version.content);
+  byId('scriptHistoryDialog').showModal();
 }
 
 const scriptChecks = {
@@ -2170,28 +2203,31 @@ function renderWorkshopStep3(ws) {
   const sp = state.script_pack || { exists: false, content: '', has_body: false };
   const locked = Boolean(ws.script_locked);
   const job = ws.active_job || {};
-  const hasCandidate = job.kind === 'script' && Boolean(job.content);
+  const hasCandidate = job.kind === 'script' && job.status === 'ready' && Boolean(job.content);
+  const saved = ws.saved_draft;
+  const draftContent = hasCandidate ? job.content : saved?.content;
   const isRunning = job.status === 'running';
   const isCodex = state.capabilities?.codex && ws.execution_mode === 'codex';
   const versions = ws.versions || [];
   const existingActs = ws.existing_acts || ['01'];
 
-  const candidateCard = hasCandidate ? `<div class="card" style="display:grid;gap:12px;border-color:rgba(96,165,250,.5)">
+  const candidateCard = draftContent ? `<div class="card" id="generatedScript" style="display:grid;gap:12px;border-color:rgba(96,165,250,.5)">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-      <strong>新候选剧本已就绪（${esc(job.scope || 'full')}）</strong>
+      <strong>已生成的剧本${saved ? ' · '+esc(saved.version_id) : ''}</strong>
       <div class="segmented">
+        ${!locked && !isOffline() ? '<button type="button" onclick="toggleScriptEdit()" '+(isRunning || job.outdated ? 'disabled' : '')+'>修改这版剧本</button>' : ''}
         <button type="button" class="${workshopCandidateTab === 'preview' ? 'active' : ''}" onclick="workshopCandidateTab='preview';renderScriptRoom()">排版预览</button>
-        <button type="button" class="${workshopCandidateTab === 'diff' ? 'active' : ''}" onclick="workshopCandidateTab='diff';renderScriptRoom()">逐行差异 Diff</button>
+        ${hasCandidate && sp.has_body ? `<button type="button" class="${workshopCandidateTab === 'diff' ? 'active' : ''}" onclick="workshopCandidateTab='diff';renderScriptRoom()">与当前正文对比</button>` : ''}
       </div>
     </div>
     ${renderQaBanner(ws.candidate_validation, '候选稿制片体检')}
     ${job.outdated ? '<p class="warn" style="margin:0">提示：当前剧本在生成期间已被修改，建议对照 Diff 手动合并或基于最新剧本重新生成。</p>' : ''}
-    ${workshopCandidateTab === 'diff'
+    ${hasCandidate && sp.has_body && workshopCandidateTab === 'diff'
       ? renderDiffHtml(ws.candidate_diff)
-      : `<div class="md-doc" style="max-height:460px;overflow:auto;padding-right:6px">${renderMarkdown(job.content)}</div>`}
+      : `<div class="md-doc" style="max-height:460px;overflow:auto;padding-right:6px">${renderMarkdown(draftContent)}</div>`}
     <div class="toolbar">
-      <button type="button" class="btn-ok" ${(job.outdated || job.status !== 'ready') ? 'disabled' : ''} onclick="postWorkshop({action:'accept_candidate',job_id:'${esc(job.job_id)}'},'已采用这版剧本，请审阅后锁本')">采用这版剧本</button>
-      <button type="button" onclick="copyText(state.script_workshop.active_job.content || '', '已复制候选稿全文')">复制候选稿</button>
+      ${hasCandidate && !isOffline() ? `<button type="button" class="btn-ok" ${(job.outdated || ws.candidate_validation?.p0?.length) ? 'disabled' : ''} onclick="postWorkshop({action:'accept_candidate',job_id:'${esc(job.job_id)}'},'已采用这版剧本，请审阅后锁本')">采用这版剧本</button>` : ''}
+      <button type="button" onclick="copyText(state.script_workshop.active_job?.content || state.script_workshop.saved_draft?.content, '已复制剧本全文')">复制这版剧本</button>
     </div>
   </div>` : '';
 
@@ -2234,6 +2270,7 @@ function renderWorkshopStep3(ws) {
         ${versions.slice().reverse().map(v => `<option value="${esc(v.version_id)}">${esc(v.version_id)} · ${esc(v.summary || v.source)} (${esc((v.created_at || '').slice(5, 16).replace('T', ' '))})</option>`).join('')}
       </select>
       <button type="button" onclick="openVersionDiff()">对比与当前稿差异</button>
+      <button type="button" onclick="readScriptVersion()">查看这版全文</button>
       ${!locked ? `<button type="button" onclick="postWorkshop({action:'restore_version',version_id:byId('wsDiffLeft').value},'已回退到所选历史版本')">一键回退到此版本</button>` : ''}
       ${workshopVersionDiff ? `<button type="button" onclick="workshopVersionDiff=null;renderScriptRoom()">关闭对比</button>` : ''}
     </div>
@@ -2242,20 +2279,21 @@ function renderWorkshopStep3(ws) {
 
   const mainDoc = scriptEditMode
     ? `<div class="card" style="display:grid;gap:10px">
-        <h3><span>编辑剧本正文</span><span class="muted">保存后自动留存版本快照</span></h3>
-        <textarea id="scriptEditorBox" class="script-editor">${esc(sp.content || '')}</textarea>
+        <h3><span>${scriptEditDraft?.source ? '修改生成的剧本' : '编辑剧本正文'}</span><span class="muted">保存后可在版本历史中查看</span></h3>
+        <textarea id="scriptEditorBox" aria-label="剧本全文" class="script-editor">${esc(scriptEditDraft?.text ?? sp.content ?? '')}</textarea>
         <div style="display:flex;gap:8px;justify-content:flex-end">
           <button type="button" onclick="toggleScriptEdit()">取消</button>
-          <button type="button" class="btn-accent" onclick="saveProjectScript()">保存剧本修改</button>
+          <button type="button" class="btn-accent" onclick="saveProjectScript()">${scriptEditDraft?.source ? '保存修改稿' : '保存剧本修改'}</button>
         </div>
       </div>`
     : `<div class="card">
         ${sp.has_body
-          ? `<div class="md-doc">${renderMarkdown(sp.content)}</div>`
+          ? `<div class="toolbar"><strong>当前剧本正文</strong>${!locked ? '<button type="button" onclick="toggleScriptEdit(true)">修改正文</button>' : ''}</div><div class="md-doc">${renderMarkdown(sp.content)}</div>`
           : `<div class="muted" style="padding:24px 0;text-align:center">还没有剧本正文。点击「编辑剧本」开始写，也可以先整理故事蓝图。</div>`}
       </div>`;
 
-  return `${sp.has_body ? renderQaBanner(ws.validation, '剧本完整度') : ''}${mainDoc}${candidateCard}${localReviseCard}${versionCard}`;
+  if (scriptEditMode) return mainDoc;
+  return `${candidateCard}${sp.has_body ? renderQaBanner(ws.validation, '剧本完整度') : ''}${sp.has_body || !draftContent ? mainDoc : ''}${localReviseCard}${versionCard}`;
 }
 
 function renderScriptWorkshop() {
@@ -2264,7 +2302,7 @@ function renderScriptWorkshop() {
     brief: {}, outline: null, versions: [], active_job: { status: 'idle' },
     validation: null, handoff_prompts: { outline: '', script: '' },
   };
-  const step = Number(ws.step || 1);
+  const step = showGeneratedScript || scriptEditMode ? 3 : Number(ws.step || 1);
   const hasRefs = (state.reference_videos || []).length > 0;
   const stepper = `<div class="ws-stepper" role="tablist" aria-label="剧本共创三步流程">
     <button type="button" class="ws-step-btn ${step === 1 ? 'active' : (ws.brief?.premise || ws.brief?.reference_file ? 'done' : '')}" onclick="postWorkshop({action:'set_step',step:1})">
@@ -2304,8 +2342,9 @@ function renderScriptRoom() {
   const locked = Boolean(m.project.script_locked);
   const refVids = state.reference_videos || [];
   if (!scriptSubView) {
+    showGeneratedScript = Boolean(readableScript()) && (!locked || state.script_workshop?.step === 3);
     scriptSubView = (!locked && refVids.length && !sp.has_body && !activeReplica() &&
-      !state.script_workshop?.brief?.premise && !state.script_workshop?.outline &&
+      !readableScript() && !state.script_workshop?.brief?.premise && !state.script_workshop?.outline &&
       !state.script_workshop?.brief?.direction_id && !state.script_workshop?.free_reference) ? 'breakdown' : 'workshop';
   }
 
@@ -2325,7 +2364,7 @@ function renderScriptRoom() {
     !isOffline() ? `<button type="button" class="quiet" onclick="byId('refImportDialog').showModal()">+ 导入参考片</button>` : '',
     scriptSubView === 'workshop' && refVids.length ? `<button type="button" onclick="refDrawerOpen=!refDrawerOpen;renderScriptRoom()">${refDrawerOpen ? '收起原片速查' : '原片速查抽屉'}</button>` : '',
     !locked && !scriptEditMode && sp.has_body && state.script_workshop?.step !== 3 ? `<button id="lockScriptBtn" onclick="lockProjectScript()">确认定稿并锁本</button>` : '',
-    !locked && scriptSubView === 'workshop' ? `<button onclick="toggleScriptEdit()">${scriptEditMode ? '返回排版阅读' : '编辑剧本'}</button>` : '',
+    !locked && scriptSubView === 'workshop' ? `<button onclick="toggleScriptEdit()">${scriptEditMode ? '取消本次修改' : '编辑剧本'}</button>` : '',
     sp.has_body ? `<button onclick="copyText(state.script_pack?.content || '', '已复制完整剧本原文')">复制剧本原文</button>` : '',
   ].filter(Boolean).join('');
   document.querySelector('#scriptToolbar').innerHTML = tb;
@@ -2498,9 +2537,19 @@ function renderVideos() {
 }
 
 
-function toggleScriptEdit() {
+function toggleScriptEdit(bodyOnly = false) {
   if (state.manifest.project.script_locked) return;
   scriptEditMode = !scriptEditMode;
+  if (scriptEditMode) {
+    const ws = state.script_workshop || {};
+    const job = ws.active_job || {};
+    const candidate = !bodyOnly && !isOffline() && job.kind === 'script' && job.status === 'ready' && job.content;
+    const saved = !bodyOnly && !isOffline() && ws.saved_draft;
+    const source = candidate ? {job_id:job.job_id} : saved ? {version_id:saved.version_id} : null;
+    scriptEditDraft = {source, text:candidate || saved?.content || state.script_pack?.content || ''};
+  } else {
+    scriptEditDraft = null;
+  }
   scriptPage('workshop',3);
   if (scriptEditMode) byId('scriptEditorBox')?.focus({preventScroll:true});
 }
@@ -2508,12 +2557,29 @@ function toggleScriptEdit() {
 async function saveProjectScript() {
   const content = document.querySelector('#scriptEditorBox')?.value || '';
   if (!content.trim()) { toast('请先写下剧本正文，再保存。'); byId('scriptEditorBox')?.focus(); return; }
+  if (scriptEditDraft?.source) {
+    const draft = scriptEditDraft;
+    const res = await postWorkshop({action:'save_candidate_edit', ...draft.source, content});
+    if (!res || draft !== scriptEditDraft) return;
+    if (draft.text !== content) {
+      draft.source = {job_id:res.active_job.job_id};
+      toast('上一份修改已保存，新输入的文字可以继续保存。');
+      return;
+    }
+    scriptEditMode = false;
+    scriptEditDraft = null;
+    workshopCandidateTab = 'preview';
+    scriptPage('workshop',3);
+    toast('修改稿已保存，可继续修改或采用这版剧本。');
+    return;
+  }
   if (isOffline()) {
     if (state?.script_pack) {
       state.script_pack.content = content;
       state.script_pack.has_body = Boolean(content.trim());
     }
     scriptEditMode = false;
+    scriptEditDraft = null;
     saveOfflineDraft();
     render();
     copyText(content, ' 已暂存剧本修改并复制全文，可粘贴发给 Agent 同步落盘');
@@ -2526,6 +2592,7 @@ async function saveProjectScript() {
   });
   if (!r.ok) return showResponseError(r, '保存失败');
   scriptEditMode = false;
+  scriptEditDraft = null;
   toast(' 剧本包修改已保存');
   await load();
 }
@@ -3064,6 +3131,8 @@ document.querySelector('#scSave').onclick = () => {
 };
 
 function resetWorkbench() {
+  scriptEditDraft = null;
+  showGeneratedScript = false;
   const notice = byId('toast');
   clearTimeout(notice._t);
   notice.style.display = 'none';

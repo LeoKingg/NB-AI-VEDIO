@@ -122,6 +122,27 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         self.assertIn("TOO_MANY_ACTORS", p1_codes)
         self.assertIn("TOO_MANY_SPACES", p1_codes)
 
+    def test_generated_history_can_be_read_and_edited_after_leaving_replica(self):
+        first = ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, projects_root=self.projects)
+        stored = ws._read_state(self.root, load_manifest("noodle", self.projects), ws._read_script(self.root))
+        stored["active_job"]["source"] = "replica"
+        ws._save_state(self.root, stored)
+        def action(name, **kwargs):
+            return ws.workshop_action({"project": "noodle", "action": name, **kwargs}, self.projects)
+        left = action("save_brief", brief={"mode": "original"}, disable_replica=True)
+        self.assertEqual(VALID_FULL_SCRIPT.strip(), left["saved_draft"]["content"].strip())
+        base = ws._read_script(self.root)
+        edited = action("save_candidate_edit", version_id=first["versions"][-1]["version_id"], content="改过的对白")
+        self.assertEqual("改过的对白", edited["active_job"]["content"].strip())
+        self.assertEqual(base, ws._read_script(self.root))
+        with self.assertRaises(ManifestError):
+            action("save_candidate_edit", version_id=first["versions"][-1]["version_id"], content="旧窗口")
+        self.assertTrue(edited["candidate_validation"]["p0"])
+        self.assertEqual(VALID_FULL_SCRIPT.strip(), action("read_version", version_id="v001")["content"].strip())
+        updated = action("save_candidate_edit", job_id=edited["active_job"]["job_id"], content=VALID_FULL_SCRIPT)
+        action("accept_candidate", job_id=updated["active_job"]["job_id"])
+        self.assertEqual(VALID_FULL_SCRIPT.strip(), ws._read_script(self.root).strip())
+
     def test_reference_routes_are_mutually_exclusive(self):
         for action in ({"action": "prefill_from_ref", "reference": self.ref_video},
                        {"action": "save_brief", "brief": {"mode": "original"}, "disable_replica": True}):

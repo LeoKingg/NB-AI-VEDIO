@@ -299,6 +299,10 @@
     <label>选择制作幕号 <input id="productionAct" type="number" min="1" max="99999" value="1"></label>
     <div id="productionBody" aria-live="polite"></div>
   </dialog>
+  <dialog id="scriptHistoryDialog" aria-labelledby="historyTitle">
+    <div class="dialog-title"><h2 id="historyTitle">历史剧本</h2><button data-close="scriptHistoryDialog">关闭</button></div>
+    <div class="md-doc" id="historyBody"></div>
+  </dialog>
   <dialog id="lockConfirmDialog" aria-labelledby="lockTitle">
     <h2 id="lockTitle">锁本前，再看一眼</h2><p>剧本里还有几处可以补齐。锁本后会用这版正文开始定调。</p>
     <ul id="lockMissing"></ul>

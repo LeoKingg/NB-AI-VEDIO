@@ -508,7 +508,7 @@ def _record_version(
         last_path = sandbox_path(root, versions[-1]["file"])
         if last_path.is_file() and _digest(last_path.read_text(encoding="utf-8")) == digest:
             return versions[-1]
-    next_num = len(versions) + 1
+    next_num = max((int(v["version_id"][1:]) for v in versions), default=0) + 1
     vid = f"v{next_num:03d}"
     rel = f"{VERSIONS_REL}/{vid}.md"
     _atomic_write_text(sandbox_path(root, rel), content)
@@ -546,6 +546,17 @@ def _build_handoff(slug: str, project: dict[str, Any], state: dict[str, Any], st
         f"2. 严格按 `skills/visual-storyboard-director/references/script-pack-template.md` 全 6 章规格撰写（必须含确切「全片固定风格句：」和「纯灰底资产风格句：」）；\n"
         f"3. 后台执行 `python3 studio.py save-script-draft {slug} --file <剧本MD>` 跑完分级体检并入库候选稿，暗房将自动刷新供我比对采纳。"
     )
+
+
+def _latest_saved_draft(root, state):
+    for version in reversed(state["versions"]):
+        try:
+            content = sandbox_path(root, version["file"]).read_text(encoding="utf-8-sig")
+        except FileNotFoundError:
+            continue
+        if _has_meaningful_body(content):
+            return {"version_id": version["version_id"], "content": content}
+    return None
 
 
 def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: dict[str, Any], script_text: str) -> dict[str, Any]:
@@ -611,6 +622,7 @@ def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: di
         } if job else {"status": "idle"},
         "validation": validation,
         "candidate_validation": candidate_validation,
+        "saved_draft": _latest_saved_draft(root, state) if not candidate_content and not _has_meaningful_body(script_text) else None,
         "candidate_diff": candidate_diff,
         "reference_breakdowns": list_reference_breakdowns(root, ref_videos),
         "handoff_prompts": {
@@ -1027,6 +1039,35 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
         if action == "save_outline":
             state["outline"] = _normalize_outline(payload.get("outline") or {})
             state["step"] = 2
+            _save_state(root, state)
+            return _present_workshop(root, slug, manifest, state, script_text)
+
+        if action == "read_version":
+            record = next((v for v in state["versions"] if v["version_id"] == payload.get("version_id")), None)
+            if not record:
+                raise ManifestError("找不到这版剧本。")
+            return {"version_id": record["version_id"], "content": sandbox_path(root, record["file"]).read_text(encoding="utf-8-sig")}
+
+        if action == "save_candidate_edit":
+            job = state.get("active_job") or {}
+            if locked or job.get("status") == "running":
+                raise ManifestError("剧本已锁定或正在生成，请重新查看当前稿件。")
+            if job.get("kind") == "script" and job.get("status") == "ready":
+                same_source = job.get("job_id") == payload.get("job_id") and job.get("base_digest") == _digest(script_text)
+            else:
+                saved = _latest_saved_draft(root, state)
+                same_source = saved and saved["version_id"] == payload.get("version_id") and not _has_meaningful_body(script_text)
+            if not same_source:
+                raise ManifestError("稿件已有更新，你输入的文字仍在编辑框中，请复制后对照最新版本。")
+            content = payload.get("content")
+            if not isinstance(content, str) or not content.strip() or len(content.encode("utf-8")) > MAX_TEXT:
+                raise ManifestError("请填写剧本，单份修改稿最多 192 KB。")
+            qa = validate_script_pack(content, mode=state["brief"]["mode"], target_act=state["brief"]["target_act"])
+            version = _record_version(root, state, content, source="manual-candidate", summary="手动修改的草稿", qa=qa)
+            state["active_job"] = {"kind": "script", "status": "ready", "job_id": str(uuid.uuid4()),
+                                   "content": content, "scope": job.get("scope") or "full", "base_digest": _digest(script_text),
+                                   "version_id": version["version_id"], "message": "修改稿已保存。"}
+            state["step"] = 3
             _save_state(root, state)
             return _present_workshop(root, slug, manifest, state, script_text)
 

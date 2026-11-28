@@ -154,11 +154,7 @@ def build_replica_author_prompt(
         if profile == "faithful"
         else "【换壳复刻】保留原片最抓人的核心场面、镜头语言、视觉反差与情绪转折节奏，按创作者指定的画风、人物、空间或道具外壳有机重写，让新设定与原片节拍严丝合缝。"
     )
-    dialogue_rules = {
-        "keep": "台词与字幕节奏忠实承接原片含义与停顿（如原片未提供逐字稿，请依据画面动作与可读字幕补全自然克制的口语，严禁注水）。",
-        "rewrite_same_beat": "保持原片开合节奏与情绪拐点，按新人物/新外壳重写鲜活自然的口语对白，保留 ≥30% 视觉潜台词。",
-        "silent": "全片取消人物对白，完全依靠具象微动作、眼神停顿、道具变化与实景音效复刻原片张力。",
-    }[overrides.get("dialogue_policy", "keep")]
+    dialogue_rules = DIALOGUE_RULES[overrides.get("dialogue_policy", "keep")]
 
     payload = {
         "片名": project.get("title", ""),
@@ -185,6 +181,13 @@ def build_replica_author_prompt(
     )
 
 
+DIALOGUE_RULES = {
+    "keep": "保留原片台词的原意与停顿。有逐字稿时可参照原话，缺少逐字稿时依据画面动作与可读字幕写自然的对白。",
+    "rewrite_same_beat": "保持原片情绪转折的时机，按新人物和场景重写对白，保留 ≥30% 视觉潜台词。",
+    "silent": "全片无人物对白，用动作、眼神、道具变化与实景音效传达情绪。",
+}
+
+
 def build_agent_replica_handoff(slug: str, project_title: str, replica: dict[str, Any]) -> str:
     profile_cn = "原味高保真复刻" if replica.get("profile") == "faithful" else "换壳复刻"
     overrides = replica.get("overrides") or {}
@@ -200,7 +203,8 @@ def build_agent_replica_handoff(slug: str, project_title: str, replica: dict[str
         lines.append(f"5. 创作者本轮复刻微调要求：{note}")
     ov_parts = [f"{k}={v}" for k, v in overrides.items() if v and k != "dialogue_policy"]
     if ov_parts:
-        lines.append(f"   换壳设定：{'；'.join(ov_parts)}（台词策略：{overrides.get('dialogue_policy', 'keep')}）")
+        lines.append(f"   换壳设定：{'；'.join(ov_parts)}")
+    lines.append("   新剧本的对白要求：" + DIALOGUE_RULES.get(overrides.get("dialogue_policy"), DIALOGUE_RULES["keep"]))
     lines.append(
         "6. 按 `skills/visual-storyboard-director/references/script-pack-template.md` 全 6 章写完后，后台执行 `python3 studio.py save-script-draft "
         f"{slug} --file <剧本MD>` 跑完 P0 体检并推送到暗房 Step 3 供我审阅锁本。"
