@@ -27,7 +27,7 @@ def render_workbench(
         f"const OFFLINE_ASSET_PREFIX={_script_json(asset_prefix)};",
         f"const EMBEDDED_ASSETS={_script_json(embedded_assets)};",
     ]
-    for filename in ("icons.js", "canvas.js", "app.js"):
+    for filename in ("icons.js", "canvas.js", "reader.js", "app.js"):
         scripts.append((WEB_ROOT / filename).read_text(encoding="utf-8"))
     return shell.replace("/*__STYLES__*/", styles, 1).replace(
         "/*__SCRIPT__*/", "\n".join(scripts), 1

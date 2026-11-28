@@ -54,6 +54,7 @@ from .reference_analysis import _bound_thread, _codex_cli, get_analysis, prepare
 from .reference_breakdown import (
     cleanup_breakdown,
     list_reference_breakdowns,
+    load_breakdown,
     save_breakdown,
     save_breakdown_markdown,
 )
@@ -350,7 +351,7 @@ def _scan_output_videos(
     out_dir = root / "out"
     if not out_dir.is_dir():
         return {"finals": finals, "clips": [], "qa_sheets": qa_sheets}
-    for rel_root, (_, size) in sorted(inventory.items()):
+    for rel_root, (mtime, size) in sorted(inventory.items()):
         if not rel_root.startswith("out/"):
             continue
         path = root / rel_root
@@ -362,10 +363,14 @@ def _scan_output_videos(
             group = rel.parts[0] if len(rel.parts) > 1 else ""
             clip_id = f"{group}/{path.stem}" if group else path.stem
             row = script_meta.get((group, path.stem)) or script_meta.get(("", path.stem)) or {}
-            rev = reviews.get(clip_id) or reviews.get(path.stem) or {"clip_id": clip_id, "status": "pending", "note": ""}
+            media_version = f"{rel_root}:{mtime}:{size}"
+            rev = reviews.get(clip_id) or reviews.get(path.stem) or {}
+            if not rev or rev.get("media_version", media_version) != media_version:
+                rev = {"clip_id": clip_id, "status": "pending", "note": ""}
             poster_file = row.get("poster_file") or _resolve_clip_poster(group, path.stem, row.get("first_frame"), root, manifest)
             entry = {
                 "clip_id": clip_id,
+                "media_version": media_version,
                 "group": group,
                 "name": path.stem,
                 "filename": path.name,
@@ -1349,10 +1354,18 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         raise ManifestError("请先新建或选择一个剧目")
                     clip_id = str(payload.get("clip_id", "")).strip().strip("/")
                     with MANIFEST_LOCK:
+                        version = payload.get("media_version")
+                        if version is not None:
+                            root = project_dir(target_slug, projects_root)
+                            videos = _scan_output_videos(root, project_inventory(root))
+                            if not any(c["clip_id"] == clip_id and c["media_version"] == version
+                                       for c in videos["clips"] + videos["finals"]):
+                                self._json({"changed": True, "message": "视频已有更新，请重新播放后确认。"})
+                                return
                         if payload.get("status") == "approved":
                             _check_generated_review(target_slug, "video", clip_id, None, projects_root)
                         data = set_video_review(target_slug, clip_id, str(payload.get("status", "")),
-                                                note=str(payload.get("note", "")), projects_root=projects_root)
+                                                note=str(payload.get("note", "")), projects_root=projects_root, media_version=version)
                     self._json({"review": data["video_reviews"][clip_id], "video_reviews": data["video_reviews"]})
                     return
 
@@ -1439,11 +1452,24 @@ def make_server(
     return ThreadingHTTPServer((host, chosen_port), _handler(slug, projects_root, registry_root))
 
 
+def _offline_state(slug, projects_root, registry_root):
+    state = build_state(slug, projects_root, registry_root)
+    root = project_dir(slug, projects_root)
+    ws = state["script_workshop"]
+    ws["history_texts"] = {}
+    for version in ws["versions"]:
+        path = sandbox_path(root, version["file"])
+        if path.is_file():
+            ws["history_texts"][version["version_id"]] = path.read_text(encoding="utf-8-sig")
+    ws["reference_notes"] = {ref["file"]: load_breakdown(root, ref["file"])[1] for ref in state["reference_videos"]}
+    return state
+
+
 def export_html(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> Path:
     directory = project_dir(slug, projects_root)
     target = directory / "exports" / "workbench.html"
     target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_workbench(build_state(slug, projects_root, registry_root), asset_prefix="../"), encoding="utf-8")
+    target.write_text(render_workbench(_offline_state(slug, projects_root, registry_root), asset_prefix="../"), encoding="utf-8")
     return target
 
 
@@ -1499,7 +1525,7 @@ def _collect_bundle_files(root: Path, state: dict[str, Any]) -> list[str]:
 
 def export_bundle(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> Path:
     directory = project_dir(slug, projects_root)
-    state = build_state(slug, projects_root, registry_root)
+    state = _offline_state(slug, projects_root, registry_root)
     html = render_workbench(state, asset_prefix="./")
     exports_dir = directory / "exports"
     exports_dir.mkdir(parents=True, exist_ok=True)
@@ -1612,7 +1638,7 @@ def export_artifact(
     """Export a 100% self-contained interactive standalone Darkroom HTML (zero localhost required)."""
     directory = project_dir(slug, projects_root)
     resolved_root = directory.resolve()
-    state = build_state(slug, projects_root, registry_root)
+    state = _offline_state(slug, projects_root, registry_root)
     ffmpeg_bin = shutil.which("ffmpeg")
 
     image_rels = dict.fromkeys(_replica_frame_files(state), 768)

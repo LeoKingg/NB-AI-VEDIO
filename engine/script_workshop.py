@@ -20,6 +20,7 @@ from .manifest import (
     extract_fixed_style_sentence,
     has_script_body,
     load_manifest,
+    lock_script,
     normalize_act_id,
     project_dir,
     sandbox_path,
@@ -559,6 +560,40 @@ def _latest_saved_draft(root, state):
     return None
 
 
+def _reader_sources(root, state, script_text):
+    job = state.get("active_job") or {}
+    candidate = job.get("content") if job.get("kind") == "script" and job.get("status") == "ready" else None
+    saved = None
+    if not candidate and not _has_meaningful_body(script_text):
+        saved = _latest_saved_draft(root, state)
+    return candidate or (saved or {}).get("content"), saved
+
+
+def _reader_snapshot(state, script_text, locked, candidate):
+    versions = state["versions"]
+
+    def describe(text, fallback):
+        digest = _digest(text)
+        record = next((v for v in reversed(versions) if v.get("digest") == digest), {})
+        return {"version": record.get("version_id") or fallback, "digest": digest}
+
+    formal = describe(script_text, "正文") if _has_meaningful_body(script_text) else None
+    draft = describe(candidate, "候选稿") if candidate else None
+    job = state.get("active_job") or {}
+    key = [locked, _digest(script_text), draft, job.get("job_id"), job.get("status"),
+           versions[-1]["version_id"] if versions else ""]
+    return {"formal": formal, "candidate": draft, "key": _digest(json.dumps(key, sort_keys=True))}
+
+
+def _draft_write_lock(root):
+    directory = sandbox_path(root.parent, ".script-workshop-locks")
+    directory.mkdir(exist_ok=True)
+    handle = _try_lock(directory / (root.name + ".draft.lock"), create=True)
+    if handle is None:
+        raise ManifestError("剧本正在保存，请稍后重试。")
+    return handle
+
+
 def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: dict[str, Any], script_text: str) -> dict[str, Any]:
     job = dict(state.get("active_job") or {})
     if job.get("status") == "running":
@@ -597,6 +632,7 @@ def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: di
         )
         candidate_diff = diff_texts(script_text, candidate_content, "当前剧本", "新候选稿")
 
+    reader_candidate, saved = _reader_sources(root, state, script_text)
     has_codex = bool(_bound_thread(root.parent) and _codex_cli())
     ref_dir = root / "reference"
     ref_videos = [
@@ -622,7 +658,8 @@ def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: di
         } if job else {"status": "idle"},
         "validation": validation,
         "candidate_validation": candidate_validation,
-        "saved_draft": _latest_saved_draft(root, state) if not candidate_content and not _has_meaningful_body(script_text) else None,
+        "reader": _reader_snapshot(state, script_text, locked, reader_candidate),
+        "saved_draft": saved,
         "candidate_diff": candidate_diff,
         "reference_breakdowns": list_reference_breakdowns(root, ref_videos),
         "handoff_prompts": {
@@ -907,7 +944,7 @@ def save_script_draft_direct(
 ) -> dict[str, Any]:
     """Validate, snapshot, and publish a script draft (for Antigravity/Agent CLI or manual snapshot)."""
     root = project_dir(slug, projects_root)
-    with MANIFEST_LOCK:
+    with MANIFEST_LOCK, _draft_write_lock(root):
         manifest = load_manifest(slug, projects_root)
         locked = bool(manifest["project"].get("script_locked"))
         current = _read_script(root)
@@ -987,6 +1024,41 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
         script_text = _read_script(root)
         state = _read_state(root, manifest, script_text)
         nxt = next_act_id(script_text, manifest)
+
+        if action == "confirm_reader_version":
+            with _draft_write_lock(root):
+                manifest = load_manifest(slug, projects_root)
+                locked = bool(manifest["project"].get("script_locked"))
+                script_text = _read_script(root)
+                state = _read_state(root, manifest, script_text)
+                candidate, _ = _reader_sources(root, state, script_text)
+                reader = _reader_snapshot(state, script_text, locked, candidate)
+                chosen = reader["candidate"] or reader["formal"]
+                job = state.get("active_job") or {}
+                if (not chosen or reader["key"] != payload.get("key") or chosen["digest"] != payload.get("digest")
+                        or job.get("status") == "running" or (locked and not candidate)
+                        or (candidate and job.get("base_digest") and job["base_digest"] != _digest(script_text))):
+                    return {"changed": True, "message": "剧本状态已更新，请重新查看后定稿。"}
+                if candidate:
+                    qa = validate_script_pack(candidate, mode="append_act" if locked else state["brief"]["mode"],
+                                              target_act=state["brief"]["target_act"], locked_prefix=script_text if locked else "")
+                    if not qa["ok"]:
+                        return {"blocked": True, "message": "请先补齐候选稿：" + "；".join(i["message"] for i in qa["p0"])}
+                    if locked and not candidate.startswith(script_text.rstrip()):
+                        return {"blocked": True, "message": "追加稿改变了已锁正文，请重新核对。"}
+                    _write_script(root, candidate)
+                try:
+                    if not locked:
+                        lock_script(slug, projects_root)
+                except Exception:
+                    if candidate:
+                        _write_script(root, script_text)
+                    raise
+                if candidate:
+                    state["active_job"] = {"kind": "script", "status": "accepted", "version_id": chosen["version"]}
+                state["step"] = 3
+                _save_state(root, state)
+                return {"confirmed": True, "version": chosen["version"]}
 
         if action == "set_step":
             step = int(payload.get("step") or 1)

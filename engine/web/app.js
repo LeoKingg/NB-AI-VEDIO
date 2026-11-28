@@ -13,7 +13,7 @@ let projectSaving = false;
 const byId = id => document.getElementById(id);
 const galleryRatio = project =>
   (state?.platforms || []).find(p => p.id === project.platform)?.aspect_ratio || project.platform;
-const viewNames = {script:'剧本', assets:'角色与定调', create:'分镜与画面', videos:'视频与成片', ledger:'项目体检'};
+const viewNames = {script:'剧本', assets:'角色与定调', create:'分镜', videos:'视频与成片', ledger:'项目体检'};
 
 async function readApi(path, options) {
   const response = await fetch(path, options);
@@ -176,6 +176,7 @@ function resolveDefaultView() {
 }
 function topOfWork() { byId('workContent').scrollTop = 0; }
 function scriptPage(sub, step) {
+  makingTools = true;
   if (sub === 'workshop') {
     showGeneratedScript = step === 3 || (!step && Boolean(scriptEditDraft || readableScript()));
     if (!step && scriptEditDraft) scriptEditMode = true;
@@ -283,25 +284,24 @@ function computeNextStep() {
     prefix+'请专家 1 按已定稿的风格与剧本编排第 '+act+' 幕，补齐待选的静态画面，再交给我挑片。');
 }
 function renderNextActionBar() {
-  const next = computeNextStep();
-  byId('nextStage').textContent = viewNames[resolveDefaultView()];
-  byId('nextHint').textContent = next.hint;
+  const next = makingTools ? computeNextStep() : null;
+  const ws = state.script_workshop || {};
+  const locked = state.manifest.project.script_locked;
+  const script = ws.reader?.candidate || (!locked && ws.reader?.formal);
+  const unit = Object.values(state.manifest.units || {}).find(u => !approvedStill(u) && chooseVersion(u));
+  const clip = [...(state.videos?.finals || []), ...(state.videos?.clips || [])].find(c => !c.review?.status || c.review.status === 'pending');
   const primary = byId('nextAction');
-  primary.textContent = next.label;
-  primary.onclick = ()=>shellAction(next.run);
-  byId('showHandoff').onclick = ()=>showHandoff(next.prompt);
-  byId('openProduction').hidden = isOffline() || !state.manifest.project.script_locked;
-  const gates = Object.values(state.phase4_by_act || {});
-  const finals = state.videos?.finals || [];
-  const done = {script:state.manifest.project.script_locked, assets:approvedStill(state.manifest.units?.['HERO-LOOKDEV']),
-    create:gates.length > 0 && gates.every(g=>g.ready), videos:finals.length > 0 && finals.every(c=>c.review?.status === 'approved')};
-  document.querySelectorAll('.station-number').forEach((badge,i)=>{
-    const btn = badge.parentElement;
-    badge.textContent = done[btn.dataset.view] ? '✓' : String(i+1);
-    btn.setAttribute('aria-label',String(i+1)+' '+viewNames[btn.dataset.view]+(done[btn.dataset.view] ? '，已完成' : ''));
-  });
+  byId('nextStage').textContent = '';
+  byId('nextHint').textContent = script ? (locked ? '追加幕 ' : '剧本 ') + script.version + ' 待你定稿' : unit ? unitDisplayName(unit,state.manifest.entities) + ' 有画面待选' : clip ? '有视频待你听审' : locked ? '剧本已定稿' : '等待第一版剧本';
+  primary.hidden = !(script || unit || clip) || (script && view === 'script' && !makingTools);
+  primary.textContent = script ? '查看剧本' : unit ? '查看画面' : '查看视频';
+  primary.onclick = () => { if (script) {activateTab('script'); if (locked) readLatest(true);} else if (unit) {activateTab(unit.layer === 'shot' ? 'create' : 'assets'); openUnitInspector(unit.id);} else if (clip) openVideo(clip); };
+  byId('showHandoff').onclick = ()=>showHandoff(next?.prompt || '');
+  byId('openProduction').hidden = isOffline() || !locked;
 }
 function activateTab(name) {
+  makingTools = false;
+  byId("quoteSelection").hidden = true;
   view = ({story:'create',prompts:'create',review:'create'}[name] || name);
   if (!(view in viewNames)) view = 'create';
   if (name === 'story') creationMode = 'director';
@@ -375,7 +375,7 @@ async function load(slug = currentSlug, background = false, initialView = undefi
       state = EMBEDDED_STATE;
       currentSlug = state.manifest.project.slug;
       restoreOfflineDraft();
-      view = resolveDefaultView();
+      view = 'script';
     }
     render();
     return;
@@ -392,7 +392,7 @@ async function load(slug = currentSlug, background = false, initialView = undefi
     }
     currentSlug = slug;
     state = data;
-    if (slug && initialView !== undefined) view = initialView || resolveDefaultView();
+    if (slug && initialView !== undefined) view = initialView || 'script';
     render();
     if (background) toast('已同步后台更新', true);
   } finally {
@@ -665,7 +665,8 @@ function restoreOfflineDraft() {
       const v = state.videos || {};
       [...(v.finals || []), ...(v.clips || [])].forEach(item => {
         const cid = item.clip_id || item.name;
-        if (saved.video_reviews[cid]) item.review = saved.video_reviews[cid];
+        const rec = saved.video_reviews[cid];
+        if (rec && (!rec.media_version || rec.media_version === item.media_version)) item.review = rec;
       });
     }
     recomputePhase4Local();
@@ -1529,7 +1530,7 @@ const dialogueHelp = {
   silent:'角色全程不说话，用动作、眼神和现场声音讲故事。'
 };
 function refreshReferenceAnalyses() {
-  if (document.hidden || view !== 'script' || !currentSlug || isOffline()) return;
+  if (!makingTools || document.hidden || view !== 'script' || !currentSlug || isOffline()) return;
   if (referenceRenderPending && !busyForRefresh()) { renderScriptRoom(); return; }
   const refVids = state?.reference_videos || [];
   const activeFile = selectedRefFile && refVids.some(v => v.file === selectedRefFile)
@@ -2336,6 +2337,9 @@ function renderScriptWorkshop() {
 }
 
 function renderScriptRoom() {
+  byId("readingBoard").hidden = makingTools;
+  byId("makingTools").hidden = !makingTools;
+  if (!makingTools) { renderReadingBoard(); renderNextActionBar(); return; }
   referenceRenderPending = false;
   const m = state.manifest;
   const sp = state.script_pack || { exists: false, content: '', has_body: false };
@@ -2408,13 +2412,13 @@ function renderVideos() {
     `<span class="pill ok">通过 ${approvedCnt}</span>`,
     reviseCnt ? `<span class="pill warn">微调 ${reviseCnt}</span>` : '',
     reshootCnt ? `<span class="pill err">重拍 ${reshootCnt}</span>` : '',
-    lintPill,
+    makingTools ? lintPill : '',
     `<button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">安全区线框</button>`,
-    !isOffline() && scripts.length ? `<button id="runVideoLintBtn" onclick="runVideoLint()">检查视频提示词门禁 (${esc(scripts[0])})</button>` : '',
-    allItems.length ? `<button id="copyVideoSummary" class="btn-accent" onclick="copyVideoSummary()">复制视频审片/返工单给 Agent</button>` : '',
+    makingTools && !isOffline() && scripts.length ? `<button id="runVideoLintBtn" onclick="runVideoLint()">检查视频提示词门禁 (${esc(scripts[0])})</button>` : '',
+    makingTools && allItems.length ? `<button id="copyVideoSummary" class="btn-accent" onclick="copyVideoSummary()">复制视频审片/返工单给 Agent</button>` : '',
   ].filter(Boolean).join('');
 
-  if (vlint && (vlint.findings || []).length) {
+  if (makingTools && vlint && (vlint.findings || []).length) {
     document.querySelector('#videosLintBox').innerHTML = `
       <div class="card" style="margin-bottom:14px">
         <h3><span>视频提示词门禁报告 · ${esc(vlint.file || '')} (${esc(vlint.model || '')})</span><span class="pill ${vlint.status === 'PASS' ? 'ok' : 'err'}">${esc(vlint.status)}</span></h3>
@@ -2441,7 +2445,7 @@ function renderVideos() {
       const cid = f.clip_id || f.name;
       const playable = hasPlayableVideo(f.file);
       return `
-      <div class="video-theater" data-video-card="1" data-clip-id="${esc(cid)}">
+      <div class="video-theater" data-media-version="${esc(f.media_version)}" data-video-card="1" data-clip-id="${esc(cid)}">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
           <h3 style="margin:0;color:var(--text)">完整成片 · ${esc(f.filename)}</h3>
           <div class="pills">
@@ -2492,7 +2496,7 @@ function renderVideos() {
               ? `<img src="${fileUrl(poster)}" alt="${esc(c.name)}" style="width:100%;max-height:220px;object-fit:contain;display:block;cursor:zoom-in" data-zoom-src="${esc(fileUrl(poster))}" data-zoom-caption="${esc(cid)} · 首帧参考" onclick="openZoomEl(this)">`
               : `<div class="muted" style="padding:28px 12px;text-align:center">片头/片尾卡 · 请看上方完整成片</div>`);
         return `
-        <article class="card video-card" data-video-card="1" data-clip-id="${esc(cid)}">
+        <article class="card video-card" data-media-version="${esc(c.media_version)}" data-video-card="1" data-clip-id="${esc(cid)}">
           <h3>
             <span>${esc(c.name)}</span>
             <span class="pills">
@@ -2724,6 +2728,7 @@ async function uploadReferenceVideo(file) {
   const frames = data.intake?.frames ? `，已自动拆出 ${data.intake.frames} 帧拉片接触表` : '';
   toast(`对标视频已上传：${data.name}${frames}`);
   await load();
+  if (byId('readerDialog').open) readerReferences();
 }
 
 async function submitReview(id, status, version) {
@@ -2792,26 +2797,30 @@ async function runLint(mode) {
 async function submitVideoReview(btn, status) {
   const clipId = btn?.dataset?.clipId || '';
   const card = btn?.closest('[data-video-card]');
+  const mediaVersion = card?.dataset.mediaVersion;
+  if (status === 'approved' && !card?.querySelector('video')) return toast('请先打开可播放的视频');
   const note = card?.querySelector('.vnote-input')?.value || '';
   if (isOffline()) {
-    const rec = { clip_id: clipId, status, note, updated_at: new Date().toISOString() };
+    const rec = { clip_id: clipId, media_version: mediaVersion, status, note, updated_at: new Date().toISOString() };
     if (!state.manifest.video_reviews) state.manifest.video_reviews = {};
     state.manifest.video_reviews[clipId] = rec;
     const v = state.videos || {};
     [...(v.finals || []), ...(v.clips || [])].forEach(item => {
-      if ((item.clip_id || item.name) === clipId) item.review = rec;
+      if ((item.clip_id || item.name) === clipId && item.media_version === mediaVersion) item.review = rec;
     });
     saveOfflineDraft();
     render();
-    toast(`${clipId} 已暂存为 ${videoStatusMeta(status)[0]} · 点上方「复制视频审片/返工单给 Agent」即可发回`);
+    toast(`${clipId} 的离线审片意见已保存`);
     return;
   }
   const r = await fetch('/api/video-review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ project: currentSlug, clip_id: clipId, status, note }),
+    body: JSON.stringify({ project: currentSlug, clip_id: clipId, media_version: mediaVersion, status, note }),
   });
   if (!r.ok) return showResponseError(r, '保存视频审片失败');
+  const result = await r.json();
+  if (result.changed) {await load(); toast(result.message); return;}
   toast(`${clipId} 已标记为 ${videoStatusMeta(status)[0]}`);
   await load();
 }
@@ -3131,6 +3140,8 @@ document.querySelector('#scSave').onclick = () => {
 };
 
 function resetWorkbench() {
+  resetReader();
+  makingTools = false;
   scriptEditDraft = null;
   showGeneratedScript = false;
   const notice = byId('toast');
@@ -3172,7 +3183,7 @@ function resetWorkbench() {
 function renderWorkbench(view) {
   if (!state?.manifest) return;
   document.querySelectorAll('.online-only').forEach(el => { el.hidden = isOffline(); });
-  if (view === 'script' || !view) renderScriptRoom();
+  if (view === 'script' || !view) { if (makingTools) { renderAssetLibrary(); renderScreeningRoom(); } renderScriptRoom(); }
   if (view === 'assets' || !view) renderAssetLibrary();
   if (view === 'create' || !view) renderDirector();
   if (view === 'videos' || !view) renderScreeningRoom();

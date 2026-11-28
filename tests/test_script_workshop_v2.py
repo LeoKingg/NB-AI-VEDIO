@@ -143,6 +143,24 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         action("accept_candidate", job_id=updated["active_job"]["job_id"])
         self.assertEqual(VALID_FULL_SCRIPT.strip(), ws._read_script(self.root).strip())
 
+    def test_reader_confirms_only_the_displayed_snapshot(self):
+        def confirm(snapshot):
+            return ws.workshop_action({"project": "noodle", "action": "confirm_reader_version",
+                                       "key": snapshot["key"], "digest": snapshot["candidate"]["digest"]}, self.projects)
+
+        first = ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, projects_root=self.projects)["reader"]
+        new_text = VALID_FULL_SCRIPT.replace("沉默一秒", "收起了手机")
+        second = ws.save_script_draft_direct("noodle", new_text, projects_root=self.projects)["reader"]
+        self.assertTrue(confirm(first)["changed"])
+        self.assertFalse(load_manifest("noodle", self.projects)["project"]["script_locked"])
+        self.assertEqual("v002", confirm(second)["version"])
+        final = ws.get_workshop("noodle", self.projects)
+        self.assertTrue(final["script_locked"])
+        self.assertEqual(second["candidate"], final["reader"]["formal"])
+        self.assertIsNone(final["reader"]["candidate"])
+        self.assertEqual(new_text.strip(), ws._read_script(self.root).strip())
+        self.assertTrue(confirm(second)["changed"])
+
     def test_reference_routes_are_mutually_exclusive(self):
         for action in ({"action": "prefill_from_ref", "reference": self.ref_video},
                        {"action": "save_brief", "brief": {"mode": "original"}, "disable_replica": True}):

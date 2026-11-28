@@ -474,3 +474,30 @@ dialog::backdrop { background:rgba(0,0,0,.76); backdrop-filter:blur(4px); }
 .work-panel button:hover:not(:disabled),.btn-link-secondary:hover { background:#29292f; }
 .rough-tools h3 { margin:0; }
 @media (max-width:700px) { .hero-card { grid-template-columns:1fr; gap:0; } .route-choice-grid { grid-template-columns:1fr; } }
+
+#readingBoard {max-width: 60rem; margin: 0 auto; padding: clamp(12px,3vw,38px);}
+.reading-heading {display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px; border-bottom:1px solid var(--line); padding-bottom:16px;}
+.reading-heading h1 {font-size:clamp(26px,4vw,40px); margin:0;}
+#readingStatus {color:var(--muted); margin:6px 0 0;}
+#readingActions {margin:14px 0;}
+.screenplay {max-width:44rem; margin:28px auto; font-family:Georgia,"Songti SC","SimSun",serif; font-size:18px; line-height:1.85;}
+.screenplay section {margin:0 0 2rem;}
+.screenplay h2 {font-size:1.32em;}
+.screenplay h4, .reading-diff h4 {font:600 15px/1.6 system-ui,sans-serif; color:var(--muted); margin:1.7em 0 .6em;}
+.screenplay p {margin:.65em 0;}
+.screenplay details {font:14px/1.65 system-ui,sans-serif; border-top:1px solid var(--line); padding-top:16px;}
+.screenplay summary {cursor:pointer;}
+#readerDialog {width:min(64rem,94vw); max-height:86vh; box-sizing:border-box; overflow:auto;}
+#readerDialog .dialog-title {position:sticky; top:0; z-index:1; background:var(--surface,#19191e);}
+#readerDialogBody {overflow-wrap:anywhere;}
+#readerDialogBody > button {margin:.4rem;}
+#readerDialogBody video {width:100%; max-height:42vh; background:#070707;}
+.reading-diff {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:18px;}
+.reading-diff p {line-height:1.65; padding:5px 8px; margin:3px 0;}
+.line-added {background:#173c30; border-left:2px solid #59bd8c;}
+.line-removed {background:#442b2e; border-left:2px solid #d69596;}
+#quoteSelection {position:fixed; z-index:25; box-shadow:0 3px 12px #0008;}
+#mediaTools {display:grid;gap:14px;margin-top:18px;}
+#nextHint {display:block;}
+#nextStage:empty {display:none;}
+@media(max-width:700px){.reading-diff {grid-template-columns:minmax(0,1fr);} #readingBoard {padding:8px;} .screenplay {font-size:16px;} }

@@ -838,6 +838,8 @@ def set_video_review(
     status: str,
     note: str = "",
     projects_root: Path | None = None,
+    *,
+    media_version: str | None = None,
 ) -> dict[str, Any]:
     cleaned_id = str(clip_id or "").strip().strip("/")
     if not cleaned_id or not all(valid_component(part) for part in cleaned_id.split("/")):
@@ -853,6 +855,8 @@ def set_video_review(
             "note": str(note or "").strip(),
             "updated_at": utcnow(),
         }
+        if media_version is not None:
+            reviews[cleaned_id]["media_version"] = media_version
         save_manifest(slug, data, projects_root)
         return data
 

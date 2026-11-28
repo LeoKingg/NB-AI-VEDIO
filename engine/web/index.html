@@ -39,11 +39,11 @@
   <nav class="rail" aria-label="工作台导航">
     <button id="homeBtn" class="rail-home" title="项目大厅" aria-label="项目大厅"><span data-icon="mark"></span></button>
     <div class="rail-separator"></div>
-    <button id="tabScript" data-view="script" aria-label="1 剧本"><span class="station-number" aria-hidden="true">1</span><span>剧本</span></button>
-    <button data-view="assets" aria-label="2 角色与定调"><span class="station-number" aria-hidden="true">2</span><span>角色与定调</span></button>
-    <button data-view="create" aria-label="3 分镜与画面"><span class="station-number" aria-hidden="true">3</span><span>分镜与画面</span></button>
-    <button id="tabVideos" data-view="videos" aria-label="4 视频与成片"><span class="station-number" aria-hidden="true">4</span><span>视频与成片</span></button>
-    <details class="rail-more"><summary>更多</summary><button data-view="ledger"><span data-icon="shield"></span>项目体检</button></details>
+    <button id="tabScript" data-view="script" aria-label="剧本"><span>剧本</span></button>
+    <button data-view="assets" aria-label="角色与定调"><span>角色与定调</span></button>
+    <button data-view="create" aria-label="分镜"><span>分镜</span></button>
+    <button id="tabVideos" data-view="videos" aria-label="视频与成片"><span>视频与成片</span></button>
+    <details class="rail-more"><summary>更多</summary><button id="toolsNav" onclick="openMakingTools()">制作工具</button><button data-view="ledger"><span data-icon="shield"></span>项目体检</button></details>
   </nav>
   <header class="studio-bar">
     <button id="breadcrumbHome" class="quiet" title="返回项目大厅">项目大厅</button>
@@ -54,12 +54,11 @@
   <section id="nextActionBar" aria-label="制作进度">
     <span id="nextStage"></span><span id="nextHint"></span>
     <button id="nextAction" type="button" class="primary"></button>
-    <button id="showHandoff" type="button" aria-haspopup="dialog">AI 助手交接</button>
-    <button id="openProduction" type="button" aria-haspopup="dialog">本幕制作 / 即梦</button>
+
   </section>
   <main id="workContent">
     <section id="create" hidden>
-      <div class="creation-tools"><h1>分镜与画面</h1>
+      <div class="creation-tools"><h1>分镜</h1>
         <div class="segmented" role="group" aria-label="创作视图">
           <button data-mode="director"><span data-icon="film"></span>分镜导演台</button>
           <button data-mode="canvas"><span data-icon="nodes"></span>全景关系图</button>
@@ -79,6 +78,9 @@
 </section>
     </section>
     <section id="script" class="work-panel" hidden>
+  <div id="readingBoard"></div>
+  <div id="makingTools" hidden><h2>制作工具</h2><div class="toolbar">    <button id="showHandoff" type="button" aria-haspopup="dialog">AI 助手交接</button>
+    <button id="openProduction" type="button" aria-haspopup="dialog">本幕制作 / 即梦</button></div>
   <div class="room-title">
     <div class="script-head-left">
       <h2>剧本</h2>
@@ -89,7 +91,10 @@
     </div>
     <div id="scriptToolbar" class="toolbar"></div>
   </div>
-  <div id="scriptContainer"></div>
+  <div id="scriptContainer"></div><div id="mediaTools"><section id="roughCutBox" class="rough-tools online-only"><h3>按剧本顺序合成粗剪</h3>
+    <div class="toolbar"><label>幕号 <input id="roughAct" type="number" min="1" max="99999" value="1"></label>
+    <button id="composeRough">合成粗剪</button><span id="roughResult" role="status"></span></div>
+  </section><div class="toolbar online-only"><label>归档到 <select id="videoGroup"></select></label><label id="groupNameLabel" hidden>分组名称 <input type="text" id="groupName" placeholder="例如 E01" maxlength="64"></label><label class="file-button">上传视频<input id="videoUpload" type="file" accept=".mp4,.mov,.webm,.mkv"></label></div><div class="toolbar online-only"><label>绑定角色 <select id="audioActor"></select></label><label class="file-button">上传干声<input id="audioUpload" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg"></label></div><label class="file-button online-only">上传情绪板<input id="moodUpload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif"></label></div></div>
 </section>
 <section id="assets" class="work-panel" hidden>
   <div class="room-title"><h2>角色与定调</h2><span id="assetCount" class="muted"></span></div>
@@ -99,11 +104,11 @@
     <div id="baseLibrary" class="asset-gallery"></div>
   </section>
   <div class="asset-section">
-    <div class="asset-heading"><h3>情绪板与接触表</h3><label class="file-button online-only">上传情绪板<input id="moodUpload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif"></label></div>
+    <div class="asset-heading"><h3>情绪板与接触表</h3></div>
     <div id="moodboardBox" class="asset-gallery"></div>
   </div>
   <div class="asset-section">
-    <div class="asset-heading"><h3>角色参考干声</h3><div class="toolbar online-only"><label>绑定角色 <select id="audioActor"></select></label><label class="file-button">上传干声<input id="audioUpload" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg"></label></div></div>
+    <div class="asset-heading"><h3>角色参考干声</h3></div>
     <div id="audioLibrary" class="audio-library"></div>
   </div>
 
@@ -111,13 +116,10 @@
 
 <section id="videos" class="work-panel" hidden>
   <div class="room-title"><h2>视频与成片</h2>
-    <div class="toolbar online-only"><label>归档到 <select id="videoGroup"></select></label><label id="groupNameLabel" hidden>分组名称 <input type="text" id="groupName" placeholder="例如 E01" maxlength="64"></label><label class="file-button">上传视频<input id="videoUpload" type="file" accept=".mp4,.mov,.webm,.mkv"></label></div>
+    
   </div>
   <div id="videosToolbar" class="toolbar"></div>
-  <section id="roughCutBox" class="rough-tools online-only"><h3>按剧本顺序合成粗剪</h3>
-    <div class="toolbar"><label>幕号 <input id="roughAct" type="number" min="1" max="99999" value="1"></label>
-    <button id="composeRough">合成粗剪</button><span id="roughResult" role="status"></span></div>
-  </section>
+  
   <div id="videosLintBox"></div><div id="videosFinalBox"></div><div id="videosClipsBox"></div><div id="videosQaBox"></div>
 </section>
 <section id="ledger" class="work-panel" hidden>
@@ -299,6 +301,8 @@
     <label>选择制作幕号 <input id="productionAct" type="number" min="1" max="99999" value="1"></label>
     <div id="productionBody" aria-live="polite"></div>
   </dialog>
+  <dialog id="readerDialog" aria-labelledby="readerDialogTitle"><header class="dialog-title"><h2 id="readerDialogTitle"></h2><button data-close="readerDialog">关闭</button></header><div id="readerDialogBody"></div></dialog>
+  <button id="quoteSelection" hidden>复制这句</button>
   <dialog id="scriptHistoryDialog" aria-labelledby="historyTitle">
     <div class="dialog-title"><h2 id="historyTitle">历史剧本</h2><button data-close="scriptHistoryDialog">关闭</button></div>
     <div class="md-doc" id="historyBody"></div>
