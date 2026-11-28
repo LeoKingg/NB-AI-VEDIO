@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
+import shutil
 import sys
 import threading
 import webbrowser
@@ -29,6 +31,7 @@ from engine.manifest import (
 from engine.parser import ParseError, parse_document
 from engine.post import render_subs_check_sheet, render_title_card
 from engine.ref_intake import intake_reference
+from engine.reference_analysis import bind_current_chat
 from engine.registry import RegistryError, freshness_issues
 from engine.server import export_artifact, export_bundle, export_html, make_server
 from engine.video_linter import lint_video_file
@@ -162,6 +165,10 @@ def command_review(args) -> None:
 
 
 def command_serve(args) -> None:
+    if os.name == "nt" and not shutil.which("ffmpeg") and os.environ.get("LOCALAPPDATA"):
+        ffmpeg_dir = Path(os.environ["LOCALAPPDATA"]) / "NB-AI-VEDIO" / "bin"
+        if (ffmpeg_dir / "ffmpeg.exe").is_file():
+            os.environ["PATH"] = str(ffmpeg_dir) + os.pathsep + os.environ.get("PATH", "")
     server = make_server(args.slug, args.host, args.port, auto_port=bool(args.open))
     host, port = server.server_address
     url = f"http://{host}:{port}/"
@@ -176,6 +183,11 @@ def command_serve(args) -> None:
         pass
     finally:
         server.server_close()
+
+
+def command_bind_chat(args) -> None:
+    bind_current_chat()
+    emit({"status": "bound", "message": "暗房将使用这条 Codex 对话所选的模型拆解原片。"})
 
 
 def command_export(args) -> None:
@@ -380,6 +392,9 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--port", type=int, default=8765)
     item.add_argument("--open", action="store_true", help="auto-pick free port if busy and open default browser")
     item.set_defaults(func=command_serve)
+
+    item = sub.add_parser("bind-chat", help="use the calling Codex conversation's model for reference analysis")
+    item.set_defaults(func=command_bind_chat)
 
     item = sub.add_parser("export-html", help="export a read-only offline workbench")
     item.add_argument("slug")

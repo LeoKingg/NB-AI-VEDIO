@@ -65,6 +65,32 @@ class ServerTests(unittest.TestCase):
         with self.request(f"/api/{kind}?{params}", body, method="POST") as response:
             return json.load(response)
 
+    def test_reference_analysis_only_accepts_a_local_scoped_media_request(self):
+        from unittest.mock import patch
+
+        route = "/api/reference-analysis"
+        fields = {"project": "demo", "file": "reference/原片.mp4"}
+        with patch("engine.server.request_analysis", return_value={"status": "queued"}) as submit:
+            self.assertEqual("queued", self.post_json(route, **fields)["status"])
+            submit.assert_called_once_with("demo", fields["file"], self.projects)
+            for headers, payload, code in (
+                ({"Content-Type": "text/plain"}, fields, 415),
+                ({"Content-Type": "application/json", "Host": "example.invalid"}, fields, 403),
+                ({"Content-Type": "application/json", "Origin": "https://example.invalid"}, fields, 403),
+                ({"Content-Type": "application/json"}, {**fields, "prompt": "自定义文本"}, 400),
+            ):
+                with self.subTest(code=code, headers=headers), self.assertRaises(urllib.error.HTTPError) as error:
+                    self.request(route, json.dumps(payload).encode(), headers, "POST")
+                self.assertEqual(code, error.exception.code)
+            self.assertEqual(1, submit.call_count)
+        record = {"status": "done", "report": "# 参考片分析"}
+        with patch("engine.server.get_analysis", return_value=record) as read:
+            self.assertEqual(record, json.load(self.request(route + "?" + urllib.parse.urlencode(fields))))
+            read.assert_called_once_with("demo", fields["file"], self.projects)
+        with self.assertRaises(urllib.error.HTTPError) as error:
+            self.request("/p/demo/files/.reference-analysis/job/draft.md")
+        self.assertEqual(403, error.exception.code)
+
     def test_gallery_progress_and_cover_priority(self):
         def card():
             return json.load(self.request("/api/projects"))["projects"][0]

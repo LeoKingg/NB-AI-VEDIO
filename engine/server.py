@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import ipaddress
 import json
 import math
 import mimetypes
@@ -45,6 +46,7 @@ from .manifest import (
 )
 from .media import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, Inventory, project_inventory, valid_component, visible_output
 from .ref_intake import intake_reference
+from .reference_analysis import get_analysis, request_analysis
 from .registry import REGISTRY_ROOT, load_models, load_platforms
 from .ui_template import render_workbench
 from .video_linter import lint_video_file, parse_video_document, resolve_binding_target
@@ -594,13 +596,15 @@ def find_available_port(host: str, start_port: int, span: int = 25) -> int:
         return 0
     for port in range(start_port, start_port + span):
         with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            # Windows allows a second SO_REUSEADDR listener on a live darkroom's port.
+            option = socket.SO_EXCLUSIVEADDRUSE if os.name == "nt" else socket.SO_REUSEADDR
+            sock.setsockopt(socket.SOL_SOCKET, option, 1)
             try:
                 sock.bind((host, port))
                 return port
             except OSError:
                 continue
-    return start_port
+    return 0
 
 
 def _handler(default_slug: str | None, projects_root: Path | None, registry_root: Path | None):
@@ -737,11 +741,25 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     result["intake"] = intake
             self._json(result, HTTPStatus.CREATED)
 
+        def _local_analysis_access(self) -> bool:
+            # This endpoint can enqueue a turn with the local user's Codex identity.
+            # Check both the peer and the Host used by the browser (DNS rebinding).
+            try:
+                host = urlparse("//" + self.headers.get("Host", "")).hostname
+                return ipaddress.ip_address(self.client_address[0]).is_loopback and (
+                    host == "localhost" or ipaddress.ip_address(host or "").is_loopback
+                )
+            except ValueError:
+                return False
+
         def _serve_project_file(self, slug: str, relative: str, head_only: bool = False) -> None:
             base = project_dir(slug, projects_root).resolve()
             target = (base / relative).resolve()
             if target != base and base not in target.parents:
                 self._error(HTTPStatus.FORBIDDEN, "Path escapes project sandbox", head_only=head_only)
+                return
+            if any(part.casefold() == ".reference-analysis" for part in target.relative_to(base).parts):
+                self._error(HTTPStatus.FORBIDDEN, "请通过原片播放器查看拆解结果", head_only=head_only)
                 return
             if not target.is_file():
                 self._error(HTTPStatus.NOT_FOUND, "File not found", head_only=head_only)
@@ -813,6 +831,16 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 self.end_headers()
                 if not head_only:
                     self.wfile.write(body)
+                return
+            if parsed.path == "/api/reference-analysis":
+                try:
+                    if not self._local_analysis_access():
+                        self._json({"status": "unavailable", "message": "请在本机暗房开始拆解"}, head_only=head_only)
+                        return
+                    result = get_analysis(query.get("project", [""])[0], query.get("file", [""])[0], projects_root)
+                    self._json(result, head_only=head_only)
+                except (ValueError, OSError) as exc:
+                    self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
                 return
             if parsed.path == "/api/projects":
                 with MANIFEST_LOCK:
@@ -901,6 +929,20 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 origin = self.headers.get("Origin")
                 if origin and urlparse(origin).netloc != self.headers.get("Host"):
                     self._error(HTTPStatus.FORBIDDEN, "请从本机暗房页面提交修改")
+                    return
+                if parsed.path == "/api/reference-analysis":
+                    if not self._local_analysis_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房开始拆解")
+                        return
+                    if self.headers.get_content_type() != "application/json":
+                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "拆解请求格式无效")
+                        return
+                    payload = json.loads(self._body(max_bytes=8192))
+                    if (not isinstance(payload, dict) or set(payload) != {"project", "file"}
+                            or not all(isinstance(value, str) for value in payload.values())):
+                        raise ManifestError("请选择剧目中已入库的对标原片")
+                    result = request_analysis(payload["project"], payload["file"], projects_root)
+                    self._json(result, HTTPStatus.ACCEPTED if result["status"] == "queued" else HTTPStatus.OK)
                     return
                 if parsed.path == "/api/projects":
                     payload = json.loads(self._body().decode("utf-8"))

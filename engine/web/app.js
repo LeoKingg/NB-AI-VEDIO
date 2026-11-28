@@ -164,7 +164,7 @@ function instruction() {
     retakes.map(c=>(c.clip_id || c.name) + ' · ' + (c.review.status === 'reshoot' ? '重拍' : '微调') + ' ' + (c.review.note || '')).join('\n')];
   if (!m.project.script_locked) {
     if (state.reference_videos?.length && !state.script_pack?.has_body)
-      return ['拆解对标片','请为' + context + '拉片，结合对标视频与接触表梳理节奏、转折和可原创改编的方向，给我一份可审阅的剧本。'];
+      return ['讨论对标片改编','请为' + context + '拉片，结合对标视频与接触表梳理节奏、转折和可原创改编的方向，给我一份可审阅的剧本。'];
     return ['审阅剧本并锁本', '请和我一起审阅' + context + '的剧本，确认人物、分幕节奏和全片风格，把定稿放到剧本页，等我确认锁本。'];
   }
   if (fixes.length) return ['跟进静帧返工','请跟进' + context + '中待修的静帧和受影响的依赖，保留已定稿版本。\n' +
@@ -339,8 +339,21 @@ function bindShell() {
   document.addEventListener('dragover',()=>{dropping=true;});
   for (const name of ['drop','dragend']) window.addEventListener(name,()=>{dropping=false;},true);
   document.addEventListener('dragleave',e=>{ if (!e.relatedTarget) dropping=false; });
-  shellAction(()=>load());
-  if (!isOffline()) setInterval(pollRevision,2500);
+  shellAction(async () => {
+    const project = new URLSearchParams(location.search).get('project');
+    if (!isOffline() && project && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(project)) {
+      try {
+        await openProject(project, location.hash === '#script' ? 'script' : 'create');
+        return;
+      } catch { toast('这部剧目暂时无法打开，已返回项目大厅'); }
+    }
+    await load();
+  });
+  if (!isOffline()) {
+    setInterval(pollRevision,2500);
+    setInterval(refreshReferenceAnalyses,2500);
+    document.addEventListener('visibilitychange', refreshReferenceAnalyses);
+  }
 }
 
 let selectedAct = null;
@@ -905,6 +918,107 @@ function renderLedger() {
   `).join('') || '<p class="muted">当前条件下没有镜头。</p>';
 }
 
+const pendingAnalysisStarts = new Map();
+const analysisLabels = {
+  loading: '正在读取拆解状态…',
+  idle: '暗房会使用已绑定聊天的同款模型在后台拆解，报告保存在这里。',
+  queued: '已加入后台队列，可以继续在暗房工作。',
+  running: '正在后台拆解，完成后报告会显示在这里。',
+  done: '拆解报告已保存',
+  failed: '拆解未完成，可以重试。',
+  unavailable: '后台拆解暂时不可用，请检查本机 Codex 连接。',
+  disconnected: '暂时无法确认拆解状态。'
+};
+
+function referenceAnalysisPanel(file) {
+  return `<div class="reference-analysis" data-project="${esc(currentSlug)}" data-file="${esc(file)}" data-status="loading">
+    <button type="button" class="btn-accent" data-analysis-button disabled onclick="handleAnalysisButton(this)">开始拆解</button>
+    <p class="analysis-status" role="status">${analysisLabels.loading}</p>
+    <div class="analysis-report md-doc" hidden></div>
+  </div>`;
+}
+
+function showAnalysisStatus(panel, status, message, report = '', model = '') {
+  panel.dataset.status = status;
+  const button = panel.querySelector('[data-analysis-button]');
+  const allowStart = status === 'idle' || status === 'failed';
+  const allowCheck = status === 'disconnected' || status === 'unavailable';
+  button.disabled = !allowStart && !allowCheck;
+  button.hidden = status === 'done';
+  button.textContent = status === 'failed' ? '重试拆解' : allowCheck ? '重新检查连接' : '开始拆解';
+  const description = panel.querySelector('.analysis-status');
+  let text = analysisLabels[status];
+  if (status === 'idle' && typeof model === 'string' && model) {
+    text = `暗房会使用已绑定聊天选用的 ${model} 在后台拆解，报告保存在这里。`;
+  }
+  if (message && status !== 'idle') text = message;
+  if (text !== description.textContent) description.textContent = text;
+  description.hidden = !description.textContent;
+  const body = panel.querySelector('.analysis-report');
+  body.hidden = !report;
+  body.innerHTML = report ? renderMarkdown(report) : '';
+}
+
+async function requestReferenceAnalysis(project, file, start) {
+  const query = new URLSearchParams({project, file});
+  const url = '/api/reference-analysis' + (start ? '' : '?' + query);
+  const options = start
+    ? {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({project, file})}
+    : {cache:'no-store'};
+  const response = await fetch(url, options);
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const detail = data?.message || data?.error;
+    const fallback = response.status === 404 ? '未找到拆解服务或原片，请确认打开的是最新本地暗房。' : '暗房暂时无法读取拆解状态。';
+    throw new Error(typeof detail === 'string' && /[\u3400-\u9fff]/.test(detail) ? detail : fallback);
+  }
+  if (!['idle','queued','running','done','failed','unavailable'].includes(data?.status) ||
+      (data.status === 'done' && (typeof data.report !== 'string' || !data.report.trim()))) {
+    throw new Error('拆解服务返回的状态不完整，请重新检查连接。');
+  }
+  return data;
+}
+
+async function updateReferenceAnalysis(panel, start = false) {
+  const {project, file} = panel.dataset;
+  if (!panel.isConnected || project !== currentSlug || view !== 'script' || document.hidden || panel.dataset.busy) return;
+  const key = JSON.stringify([project, file]);
+  panel.dataset.busy = 'true';
+  const button = panel.querySelector('[data-analysis-button]');
+  button.disabled = true;
+  try {
+    if (start && !pendingAnalysisStarts.has(key)) {
+      showAnalysisStatus(panel, 'loading', '正在提交拆解任务…');
+      // A room refresh can replace the button before the POST returns.
+      pendingAnalysisStarts.set(key, requestReferenceAnalysis(project, file, true)
+        .finally(() => pendingAnalysisStarts.delete(key)));
+    }
+    const data = await (pendingAnalysisStarts.get(key) || requestReferenceAnalysis(project, file, false));
+    if (panel.isConnected && project === currentSlug) {
+      showAnalysisStatus(panel, data.status, data.message, data.status === 'done' ? data.report : '', data.model);
+    }
+  } catch (error) {
+    if (panel.isConnected && project === currentSlug) {
+      const detail = error instanceof TypeError ? '暂时连不上本地暗房，请检查连接后再试。' : error.message;
+      showAnalysisStatus(panel, 'disconnected', detail);
+    }
+  } finally {
+    delete panel.dataset.busy;
+  }
+}
+
+function handleAnalysisButton(button) {
+  const panel = button.closest('.reference-analysis');
+  updateReferenceAnalysis(panel, ['idle','failed'].includes(panel.dataset.status));
+}
+
+function refreshReferenceAnalyses() {
+  if (document.hidden || view !== 'script' || !currentSlug || isOffline()) return;
+  for (const panel of document.querySelectorAll('.reference-analysis')) {
+    if (['loading','queued','running'].includes(panel.dataset.status)) updateReferenceAnalysis(panel);
+  }
+}
+
 function renderScriptRoom() {
   const m = state.manifest;
   const sp = state.script_pack || { exists: false, content: '', has_body: false };
@@ -943,6 +1057,7 @@ function renderScriptRoom() {
     const refList = refVids.map(v => `<div class="reference-item">
         ${hasPlayableVideo(v.file) ? `<video controls playsinline preload="metadata" style="width:100%;max-height:240px;background:#000;border-radius:7px" src="${fileUrl(v.file)}"></video>` : `<div class="muted" style="padding:8px 10px;background:#141418;border:1px solid var(--line);border-radius:7px">原片已建档（查看下方拉片接触表对照逐镜画面）</div>`}
         <div class="muted" style="margin-top:4px">${esc(v.name)} ${v.size_bytes ? '· ' + formatBytes(v.size_bytes) : ''} ${deleteButton(v.file)}</div>
+        ${isOffline() ? '' : referenceAnalysisPanel(v.file)}
       </div>`).join('');
     const refUpload = isOffline() ? '' : `<div class="dropzone" id="refVideoDropzone" style="margin-top:${refVids.length ? '10px' : '0'}" onclick="document.getElementById('refVideoInput').click()" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropReferenceVideo(event,this)">
         <div>${refVids.length ? '追加 / 替换对标参考视频' : '拖拽或点击上传对标参考视频'}</div>
@@ -978,6 +1093,7 @@ function renderScriptRoom() {
     <div>${mainCard}</div>
     <aside class="script-sidebar">${sideCards.join('')}</aside>
   </div>`;
+  refreshReferenceAnalyses();
 }
 
 function videoStatusMeta(status) {
