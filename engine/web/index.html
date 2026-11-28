@@ -39,11 +39,11 @@
   <nav class="rail" aria-label="工作台导航">
     <button id="homeBtn" class="rail-home" title="项目大厅" aria-label="项目大厅"><span data-icon="mark"></span></button>
     <div class="rail-separator"></div>
-    <button id="tabScript" data-view="script" title="剧本与对标" aria-label="剧本与对标"><span data-icon="script"></span></button>
-    <button data-view="assets" title="视觉资产库" aria-label="视觉资产库"><span data-icon="layers"></span></button>
-    <button data-view="create" title="创作工作区" aria-label="创作工作区"><span data-icon="nodes"></span></button>
-    <button id="tabVideos" data-view="videos" title="成片放映厅" aria-label="成片放映厅"><span data-icon="film"></span></button>
-    <button data-view="ledger" class="rail-bottom" title="门禁与总账" aria-label="门禁与总账"><span data-icon="shield"></span></button>
+    <button id="tabScript" data-view="script" aria-label="1 剧本"><span class="station-number" aria-hidden="true">1</span><span>剧本</span></button>
+    <button data-view="assets" aria-label="2 角色与定调"><span class="station-number" aria-hidden="true">2</span><span>角色与定调</span></button>
+    <button data-view="create" aria-label="3 分镜与画面"><span class="station-number" aria-hidden="true">3</span><span>分镜与画面</span></button>
+    <button id="tabVideos" data-view="videos" aria-label="4 视频与成片"><span class="station-number" aria-hidden="true">4</span><span>视频与成片</span></button>
+    <details class="rail-more"><summary>更多</summary><button data-view="ledger"><span data-icon="shield"></span>项目体检</button></details>
   </nav>
   <header class="studio-bar">
     <button id="breadcrumbHome" class="quiet" title="返回项目大厅">项目大厅</button>
@@ -51,18 +51,20 @@
     <span class="bar-space"></span><span id="projectFormat"></span>
     <button id="exportBundleBtn" title="下载离线审片包"><span data-icon="download"></span><span>离线审片包</span></button>
   </header>
+  <section id="nextActionBar" aria-label="制作进度">
+    <span id="nextStage"></span><span id="nextHint"></span>
+    <button id="nextAction" type="button" class="primary"></button>
+    <button id="showHandoff" type="button" aria-haspopup="dialog">AI 助手交接</button>
+    <button id="openProduction" type="button" aria-haspopup="dialog">本幕制作 / 即梦</button>
+  </section>
   <main id="workContent">
     <section id="create" hidden>
-      <div class="creation-tools"><h1>创作工作区</h1>
+      <div class="creation-tools"><h1>分镜与画面</h1>
         <div class="segmented" role="group" aria-label="创作视图">
-          <button data-mode="canvas"><span data-icon="nodes"></span>节点画布</button>
           <button data-mode="director"><span data-icon="film"></span>分镜导演台</button>
+          <button data-mode="canvas"><span data-icon="nodes"></span>全景关系图</button>
         </div>
       </div>
-      <section id="productionDesk" class="production-desk card online-only" aria-label="本幕制作">
-        <div class="toolbar"><h2>本幕制作</h2><label>幕号 <input id="productionAct" type="number" min="1" max="99999" value="1"></label></div>
-        <div id="productionBody" aria-live="polite"></div>
-      </section>
       <div id="pipelineCanvas"></div>
       <section id="story" class="work-panel director-pane" hidden>
   <div class="director-bar">
@@ -79,10 +81,10 @@
     <section id="script" class="work-panel" hidden>
   <div class="room-title">
     <div class="script-head-left">
-      <h2>剧本与对标</h2>
-      <div class="segmented" role="tablist" aria-label="剧本与对标子视图">
-        <button type="button" id="subTabBreakdown" role="tab" data-script-sub="breakdown" aria-selected="false">对标拉片室</button>
-        <button type="button" id="subTabWorkshop" role="tab" data-script-sub="workshop" aria-selected="true">新剧本工坊</button>
+      <h2>剧本</h2>
+      <div id="scriptSubTabs" class="segmented" role="tablist" aria-label="剧本工作区">
+        <button type="button" id="subTabBreakdown" role="tab" data-script-sub="breakdown" aria-selected="false">参考片拆解</button>
+        <button type="button" id="subTabWorkshop" role="tab" data-script-sub="workshop" aria-selected="true">剧本创作</button>
       </div>
     </div>
     <div id="scriptToolbar" class="toolbar"></div>
@@ -90,7 +92,12 @@
   <div id="scriptContainer"></div>
 </section>
 <section id="assets" class="work-panel" hidden>
-  <div class="room-title"><h2>视觉资产库</h2><span id="assetCount" class="muted"></span></div>
+  <div class="room-title"><h2>角色与定调</h2><span id="assetCount" class="muted"></span></div>
+  <div id="heroCard" class="hero-card"></div>
+  <section class="asset-section">
+    <div class="asset-heading"><h3>角色、场景与道具</h3></div>
+    <div id="baseLibrary" class="asset-gallery"></div>
+  </section>
   <div class="asset-section">
     <div class="asset-heading"><h3>情绪板与接触表</h3><label class="file-button online-only">上传情绪板<input id="moodUpload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif"></label></div>
     <div id="moodboardBox" class="asset-gallery"></div>
@@ -99,25 +106,22 @@
     <div class="asset-heading"><h3>角色参考干声</h3><div class="toolbar online-only"><label>绑定角色 <select id="audioActor"></select></label><label class="file-button">上传干声<input id="audioUpload" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg"></label></div></div>
     <div id="audioLibrary" class="audio-library"></div>
   </div>
-  <div class="asset-section">
-    <div class="asset-heading"><h3>实体底座与定调帧</h3></div>
-    <div id="baseLibrary" class="asset-gallery"></div>
-  </div>
+
 </section>
 
 <section id="videos" class="work-panel" hidden>
-  <div class="room-title"><h2>成片放映厅</h2>
+  <div class="room-title"><h2>视频与成片</h2>
     <div class="toolbar online-only"><label>归档到 <select id="videoGroup"></select></label><label id="groupNameLabel" hidden>分组名称 <input type="text" id="groupName" placeholder="例如 E01" maxlength="64"></label><label class="file-button">上传视频<input id="videoUpload" type="file" accept=".mp4,.mov,.webm,.mkv"></label></div>
   </div>
   <div id="videosToolbar" class="toolbar"></div>
-  <section class="production-desk card online-only"><h3>按剧本顺序合成粗剪</h3>
+  <section id="roughCutBox" class="rough-tools online-only"><h3>按剧本顺序合成粗剪</h3>
     <div class="toolbar"><label>幕号 <input id="roughAct" type="number" min="1" max="99999" value="1"></label>
-    <button id="composeRough" class="btn-accent">合成粗剪</button><span id="roughResult" role="status"></span></div>
+    <button id="composeRough">合成粗剪</button><span id="roughResult" role="status"></span></div>
   </section>
   <div id="videosLintBox"></div><div id="videosFinalBox"></div><div id="videosClipsBox"></div><div id="videosQaBox"></div>
 </section>
 <section id="ledger" class="work-panel" hidden>
-  <div class="room-title"><h2>门禁与总账</h2><div class="toolbar"><button id="runLintPlan">规划期体检</button><button id="runLintReady">运行机械门禁</button><button id="copyAgentSummary">复制挑片摘要</button></div></div>
+  <div class="room-title"><h2>项目体检</h2><div class="toolbar"><button id="runLintPlan">检查分镜计划</button><button id="runLintReady">检查开拍条件</button><button id="copyAgentSummary">复制挑片摘要</button></div></div>
   <div class="toolbar online-only"><button id="checkJimeng" onclick="checkJimengConnection(this)">检查即梦连接</button><span id="jimengStatus" class="muted" role="status"></span></div>
   <div class="ledger-overview"><div id="gateBox" class="card"></div><div id="lintBox" class="card"></div></div>
   <div id="entitiesBox" class="asset-section"></div>
@@ -282,13 +286,30 @@
   <div class="muted" style="margin-top:8px">提示：在画布上拖动画出红框圈定人物站位、蓝箭头标出视线或走位方向；保存后会自动挂入该镜参考涂鸦槽。</div>
 </dialog>
   </main>
-  <aside class="agent-dock" id="agentDock" aria-label="智能 Agent 协同指令条">
-    <div class="agent-dock-bar">
-      <button id="agentExpand" aria-expanded="false" aria-controls="agentText"><span data-icon="spark"></span><span id="agentLabel">协同指令</span><span data-icon="chevronUp"></span></button>
-      <button id="copyInstruction" title="复制指令" aria-label="复制指令"><span data-icon="copy"></span></button>
-    </div>
-    <p id="agentText" hidden></p>
-  </aside>
+  <dialog id="handoffDialog" aria-labelledby="handoffTitle">
+    <div class="dialog-title"><h2 id="handoffTitle">AI 助手交接</h2><button data-close="handoffDialog" aria-label="关闭">关闭</button></div>
+    <ol class="handoff-steps">
+      <li><strong>复制指令</strong><p id="agentText"></p><button id="copyInstruction">复制指令</button></li>
+      <li><strong>贴给对话中的 AI 助手</strong><p>在协作这部剧目的聊天窗口发送指令。</p></li>
+      <li><strong>回暗房看结果</strong><p id="syncHint">助手保存作品后，暗房会自动同步。</p></li>
+    </ol>
+  </dialog>
+  <dialog id="autoProductionDialog" class="production-desk" aria-labelledby="autoTitle">
+    <div class="dialog-title"><h2 id="autoTitle">本幕制作 / 即梦</h2><button data-close="autoProductionDialog">关闭</button></div>
+    <label>选择制作幕号 <input id="productionAct" type="number" min="1" max="99999" value="1"></label>
+    <div id="productionBody" aria-live="polite"></div>
+  </dialog>
+  <dialog id="lockConfirmDialog" aria-labelledby="lockTitle">
+    <h2 id="lockTitle">锁本前，再看一眼</h2><p>剧本里还有几处可以补齐。锁本后会用这版正文开始定调。</p>
+    <ul id="lockMissing"></ul>
+    <div class="dialog-actions"><button id="lockFill" autofocus>去补齐</button><button id="lockAnyway">仍要锁本</button></div>
+  </dialog>
+  <dialog id="refImportDialog" aria-labelledby="refImportTitle">
+    <div class="dialog-title"><h2 id="refImportTitle">导入参考片</h2><button data-close="refImportDialog">关闭</button></div>
+    <label id="refVideoDropzone" class="dropzone drop-file" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropReferenceVideo(event,this)">
+      拖入视频或选择文件<input type="file" accept=".mp4,.mov,.webm,.mkv,video/*" onchange="uploadReferenceVideo(this.files[0]);this.value=''">
+    </label>
+  </dialog>
 </div>
 <dialog id="projectDialog" class="project-dialog">
   <form id="projectForm">

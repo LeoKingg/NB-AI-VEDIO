@@ -13,6 +13,7 @@ from unittest.mock import patch
 from engine import script_workshop as ws
 from engine.manifest import ManifestError, init_project, load_manifest, lock_script
 from engine.reference_breakdown import save_breakdown
+from engine.reference_replica import get_replica, replica_action
 from tests.test_reference_breakdown_v2 import SAMPLE_BREAKDOWN_JSON
 
 
@@ -120,6 +121,23 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         p1_codes = {item["code"] for item in warn["p1"]}
         self.assertIn("TOO_MANY_ACTORS", p1_codes)
         self.assertIn("TOO_MANY_SPACES", p1_codes)
+
+    def test_reference_routes_are_mutually_exclusive(self):
+        for action in ({"action": "prefill_from_ref", "reference": self.ref_video},
+                       {"action": "save_brief", "brief": {"mode": "original"}, "disable_replica": True}):
+            with self.subTest(action=action["action"]):
+                replica_action({"project": "noodle", "action": "save_config", "reference": self.ref_video}, self.projects)
+                self.assertTrue(get_replica("noodle", self.projects)["enabled"])
+                ws.workshop_action({"project": "noodle", **action}, self.projects)
+                self.assertFalse(get_replica("noodle", self.projects)["enabled"])
+
+    def test_lock_opens_script_until_an_append_step_is_chosen(self):
+        ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, accept=True, projects_root=self.projects)
+        ws.workshop_action({"project": "noodle", "action": "set_step", "step": 2}, self.projects)
+        lock_script("noodle", self.projects)
+        self.assertEqual(3, ws.get_workshop("noodle", self.projects)["step"])
+        ws.workshop_action({"project": "noodle", "action": "set_step", "step": 1}, self.projects)
+        self.assertEqual(1, ws.get_workshop("noodle", self.projects)["step"])
 
     def test_three_step_codex_flow_scoped_revision_diff_and_restore(self):
         thread = str(uuid.uuid4())

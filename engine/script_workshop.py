@@ -18,6 +18,7 @@ from .manifest import (
     ManifestError,
     atomic_write_json,
     extract_fixed_style_sentence,
+    has_script_body,
     load_manifest,
     normalize_act_id,
     project_dir,
@@ -76,7 +77,7 @@ def _write_script(root: Path, content: str) -> None:
 
 
 def _has_meaningful_body(text: str) -> bool:
-    return any(line.strip() and not line.strip().startswith("#") for line in (text or "").splitlines())
+    return has_script_body((text or "").splitlines())
 
 
 def extract_asset_style_sentence(script_text: str) -> str:
@@ -460,12 +461,17 @@ def _read_state(root: Path, manifest: dict[str, Any], script_text: str) -> dict[
         loaded = {}
     if not isinstance(loaded, dict):
         loaded = {}
-    brief = _normalize_brief(loaded.get("brief") or {}, script_locked=locked, nxt_act=nxt)
-    step = int(loaded.get("step") or (3 if _has_meaningful_body(script_text) and not locked else 1))
+    saved_brief = loaded.get("brief") if isinstance(loaded.get("brief"), dict) else {}
+    brief = _normalize_brief(saved_brief, script_locked=locked, nxt_act=nxt)
+    has_body = _has_meaningful_body(script_text)
+    step = int(loaded.get("step") or (3 if has_body else 1))
+    if locked and has_body and saved_brief.get("mode") != "append_act":
+        step = 3
     step = max(1, min(3, step))
     return {
         "schema_version": "2.0",
         "step": step,
+        "free_reference": str(loaded.get("free_reference") or ""),
         "brief": brief,
         "outline": loaded.get("outline") if isinstance(loaded.get("outline"), dict) else None,
         "versions": loaded.get("versions") if isinstance(loaded.get("versions"), list) else [],
@@ -591,6 +597,7 @@ def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: di
     return {
         "schema_version": "2.0",
         "step": state["step"],
+        "free_reference": state.get("free_reference", ""),
         "script_locked": locked,
         "next_act_id": next_act_id(script_text, manifest),
         "existing_acts": [f"{n:02d}" for n in _parse_act_numbers(script_text, manifest)],
@@ -945,6 +952,14 @@ def save_script_draft_direct(
         return _present_workshop(root, slug, manifest, state, current)
 
 
+def _leave_replica(root: Path, state: dict[str, Any]) -> None:
+    from .reference_replica import disable_replica
+
+    disable_replica(root)
+    if (state.get("active_job") or {}).get("source") == "replica":
+        state["active_job"] = None
+
+
 def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) -> dict[str, Any]:
     if not isinstance(payload, dict):
         raise ManifestError("剧本工坊请求无效。")
@@ -971,6 +986,9 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
             state["brief"] = _normalize_brief(payload.get("brief") or {}, script_locked=locked, nxt_act=nxt)
             if payload.get("step"):
                 state["step"] = max(1, min(3, int(payload["step"])))
+            if payload.get("disable_replica") is True:
+                _leave_replica(root, state)
+                state["free_reference"] = str(payload.get("reference") or "")
             _save_state(root, state)
             return _present_workshop(root, slug, manifest, state, script_text)
 
@@ -1001,6 +1019,8 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
             brief["apply_subtraction"] = True
             state["brief"] = _normalize_brief(brief, script_locked=locked, nxt_act=nxt)
             state["step"] = 1
+            _leave_replica(root, state)
+            state["free_reference"] = ref_file
             _save_state(root, state)
             return _present_workshop(root, slug, manifest, state, script_text)
 

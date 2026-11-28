@@ -60,6 +60,85 @@ class ServerTests(unittest.TestCase):
         with self.request(route, json.dumps(payload).encode(), {"Content-Type": "application/json"}, "POST") as response:
             return json.load(response)
 
+    def test_browser_icon_supports_get_and_head(self):
+        with self.request("/favicon.ico") as response:
+            self.assertEqual(200, response.status)
+            self.assertEqual("image/svg+xml", response.headers.get_content_type())
+            icon = response.read()
+            self.assertIn(b"<svg", icon)
+        with self.request("/favicon.ico", method="HEAD") as response:
+            self.assertEqual(str(len(icon)), response.headers["Content-Length"])
+            self.assertEqual(b"", response.read())
+
+    def test_local_capabilities_and_gallery_milestones(self):
+        from engine.server import build_empty_state
+
+        for state in (build_empty_state(self.projects), json.load(self.request("/api/projects")),
+                      json.load(self.request("/api/state?project=demo"))):
+            for name in ("ffmpeg", "codex", "jimeng_cli"):
+                self.assertIs(type(state["capabilities"][name]), bool)
+
+        def card():
+            return json.load(self.request("/api/projects"))["projects"][0]
+
+        self.assertTrue(card()["has_script_body"])
+        self.assertFalse(card()["hero_approved"])
+        record = self.upload("upload", "hero.png", unit_id="HERO-LOOKDEV")["record"]
+        self.post_json("/api/review", project="demo", unit_id="HERO-LOOKDEV", status="approved", version=record["version"])
+        self.assertTrue(card()["hero_approved"])
+        (self.projects / "demo" / record["file"]).unlink()
+        self.assertFalse(card()["hero_approved"])
+
+        init_project("legacy", "旧剧目", projects_root=self.projects)
+        legacy_script = self.projects / "legacy" / "01_script_pack.md"
+        legacy_script.write_text("# 只有标题\n", encoding="utf-8-sig")
+        self.assertFalse(json.load(self.request("/api/state?project=legacy"))["script_pack"]["has_body"])
+        with self.assertRaisesRegex(ValueError, "no script content"):
+            lock_script("legacy", self.projects)
+        legacy_script.write_bytes(b"\xff\x00")
+        cards = {p["slug"]: p for p in json.load(self.request("/api/projects"))["projects"]}
+        self.assertFalse(cards["legacy"]["has_script_body"])
+        self.assertTrue(cards["demo"]["has_script_body"])
+
+    def test_saving_manual_script_from_outline_reopens_body(self):
+        project = self.post_json("/api/projects", title="手写故事")["slug"]
+        self.post_json("/api/script-workshop", project=project, action="set_step", step=2)
+        self.post_json("/api/script", project=project, content="# 第 01 幕\n她把信放在窗台上。")
+        state = json.load(self.request("/api/state?project=" + project))
+        self.assertTrue(state["script_pack"]["has_body"])
+        self.assertEqual(3, state["script_workshop"]["step"])
+
+    def test_director_exports_the_same_available_reference_frames_as_the_live_view(self):
+        from copy import deepcopy
+        from engine.reference_breakdown import save_breakdown
+        from engine.reference_replica import create_replica
+        from tests.test_reference_breakdown_v2 import SAMPLE_BREAKDOWN_JSON
+
+        init_project("cut", "逐镜对照", projects_root=self.projects)
+        root = self.projects / "cut"
+        source = "reference/原片.mp4"
+        (root / source).write_bytes(b"reference")
+        frame = "reference/contact/首镜.png"
+        (root / frame).parent.mkdir(exist_ok=True)
+        (root / frame).write_bytes(b"frame")
+        report = deepcopy(SAMPLE_BREAKDOWN_JSON)
+        report["shots"][0]["frame_file"] = frame
+        report["shots"][1]["frame_file"] = "reference/contact/missing.png"
+        save_breakdown("cut", source, report, projects_root=self.projects)
+        create_replica("cut", source, projects_root=self.projects)
+
+        state = json.load(self.request("/api/state?project=cut"))
+        shots = state["reference_replica"]["shot_map"]
+        self.assertEqual(frame, shots[0]["frame_file"])
+        self.assertFalse(shots[1]["frame_file"])
+        with zipfile.ZipFile(export_bundle("cut", self.projects)) as bundle:
+            self.assertEqual(b"frame", bundle.read(frame))
+        result = export_artifact("cut", projects_root=self.projects)
+        html = Path(result["file"]).read_text(encoding="utf-8")
+        data_line = next(line for line in html.splitlines() if line.startswith("const EMBEDDED_ASSETS="))
+        assets = json.loads(data_line.removeprefix("const EMBEDDED_ASSETS=").removesuffix(";"))
+        self.assertTrue(assets[frame].startswith("data:image/png;"))
+
     def upload(self, kind, filename, body=b"media", **query):
         params = urllib.parse.urlencode({"project": "demo", "filename": filename, **query})
         with self.request(f"/api/{kind}?{params}", body, method="POST") as response:
@@ -520,6 +599,9 @@ class ServerTests(unittest.TestCase):
         html = self.request("/").read().decode("utf-8")
         for token in (
             "tabScript",
+            "nextActionBar",
+            "createBlankOutline",
+            "lockConfirmDialog",
             "tabVideos",
             "lockProjectScript",
             "renderMarkdown",

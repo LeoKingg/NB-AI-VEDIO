@@ -19,17 +19,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .channels.dreamina_cli import jimeng_connection
+from .channels.dreamina_cli import _find_cli, jimeng_connection
 from .ingest import attach_markup_bytes, ingest_bytes
 from .linter import lint_manifest, summary as lint_summary
 from .manifest import (
     MANIFEST_LOCK,
+    PROJECTS_ROOT,
     ManifestError,
     atomic_write_json,
     bind_actor_audio,
     delete_project,
     extract_fixed_style_sentence,
     generate_project_slug,
+    has_script_body,
     init_project,
     list_projects,
     load_manifest,
@@ -47,8 +49,8 @@ from .manifest import (
 )
 from .media import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, Inventory, project_inventory, valid_component, visible_output
 from .ref_intake import intake_reference
-from .rough_cut import canvas_binding, compose_rough_cut, connect_canvas, episode_segments
-from .reference_analysis import get_analysis, prepare_evidence_for_reference, request_analysis
+from .rough_cut import canvas_binding, compose_rough_cut, connect_canvas, episode_segments, rough_cut_ready
+from .reference_analysis import _bound_thread, _codex_cli, get_analysis, prepare_evidence_for_reference, request_analysis
 from .reference_breakdown import (
     cleanup_breakdown,
     list_reference_breakdowns,
@@ -154,6 +156,11 @@ def _catalog_meta(projects_root: Path | None, registry_root: Path | None, *, inv
         inventories = _inventories(None, projects_root)
     return {
         "revision": _fingerprint(inventories),
+        "capabilities": {
+            "ffmpeg": bool(shutil.which("ffmpeg")),
+            "codex": bool(_bound_thread(projects_root or PROJECTS_ROOT) and _codex_cli()),
+            "jimeng_cli": bool(_find_cli("jimeng-novel")),
+        },
         "projects": list_projects(projects_root, inventories=inventories),
         "platforms": platform_list,
         "image_models": image_models,
@@ -207,13 +214,12 @@ def _read_script_pack(root: Path) -> dict[str, Any]:
     path = sandbox_path(root, "01_script_pack.md")
     if not path.is_file():
         return {"exists": False, "file": "01_script_pack.md", "content": "", "has_body": False}
-    content = path.read_text(encoding="utf-8")
-    meaningful = [line for line in content.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+    content = path.read_text(encoding="utf-8-sig")
     return {
         "exists": True,
         "file": "01_script_pack.md",
         "content": content,
-        "has_body": bool(meaningful),
+        "has_body": has_script_body(content.splitlines()),
     }
 
 
@@ -403,8 +409,16 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
         platforms = load_platforms(registry_root or REGISTRY_ROOT)
         catalog = _catalog_meta(projects_root, registry_root, inventories=inventories)
         ref_videos = _media_rows(files, "reference", VIDEO_EXTS)
+        replica = get_replica(slug, projects_root)
+        for shot in (replica or {}).get("shot_map", []):
+            frame = shot.get("frame_file")
+            if not isinstance(frame, str) or frame not in files or Path(frame).suffix.lower() not in IMAGE_EXTS:
+                shot["frame_file"] = ""
+        videos = _scan_output_videos(root, files, manifest.get("video_reviews"), manifest=manifest)
+        episode_acts = {c["group"][1:] for c in videos["clips"] if re.fullmatch(r"E[0-9]{2,5}", c["group"])}
         return {
             "empty": False,
+            "capabilities": catalog["capabilities"],
             "manifest": manifest,
             "platform": platforms.get(manifest["project"].get("platform")),
             "models": _public_models(registry_root),
@@ -418,7 +432,7 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "contact_sheets": _media_rows(files, "reference/contact", IMAGE_EXTS, "contact_sheet"),
             "reference_videos": ref_videos,
             "reference_breakdowns": list_reference_breakdowns(root, ref_videos),
-            "reference_replica": get_replica(slug, projects_root),
+            "reference_replica": replica,
             "script_workshop": get_workshop(slug, projects_root),
             "audio_assets": _media_rows(files, "assets/audio", AUDIO_EXTS, recursive=True),
             "available_version_files": sorted({
@@ -427,7 +441,8 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             }),
             "revision": _fingerprint(inventories, slug),
             "canvas_layout": _read_canvas_layout(root),
-            "videos": _scan_output_videos(root, files, manifest.get("video_reviews"), manifest=manifest),
+            "videos": videos,
+            "rough_cut_ready_acts": sorted(act for act in episode_acts if rough_cut_ready(slug, act, projects_root)),
             "video_scripts": _scan_video_scripts(root),
             "projects": catalog["projects"],
             "platforms": catalog["platforms"],
@@ -891,10 +906,18 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 except (ValueError, OSError) as exc:
                     self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
                 return
-            if parsed.path == "/":
-                body = render_workbench().encode("utf-8")
+            if parsed.path in {"/", "/favicon.ico"}:
+                if parsed.path == "/favicon.ico":
+                    body = (b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+                            b'<rect width="32" height="32" rx="7" fill="#16191e"/>'
+                            b'<path d="M6 11h20v13H6z" fill="#dce0e4"/>'
+                            b'<path d="m6 9 19-5 1 4-19 5z" fill="#88a9bd"/></svg>')
+                    content_type = "image/svg+xml"
+                else:
+                    body = render_workbench().encode("utf-8")
+                    content_type = "text/html; charset=utf-8"
                 self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Type", content_type)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 if not head_only:
@@ -1238,6 +1261,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                                 save_manifest(target_slug, mdata, projects_root)
                         from .script_workshop import _read_state, _record_version, _save_state, validate_script_pack
                         ws_state = _read_state(root, mdata, content)
+                        ws_state["step"] = 3
                         qa = validate_script_pack(content)
                         _record_version(root, ws_state, content, source="manual", summary="手动编辑保存", qa=qa)
                         _save_state(root, ws_state)
@@ -1423,8 +1447,13 @@ def export_html(slug: str, projects_root: Path | None = None, registry_root: Pat
     return target
 
 
+def _replica_frame_files(state: dict[str, Any]) -> set[str]:
+    shots = (state.get("reference_replica") or {}).get("shot_map", [])
+    return {shot["frame_file"] for shot in shots if shot.get("frame_file")}
+
+
 def _collect_bundle_files(root: Path, state: dict[str, Any]) -> list[str]:
-    rels: set[str] = set()
+    rels = _replica_frame_files(state)
     manifest = state.get("manifest") or {}
     for unit in (manifest.get("units") or {}).values():
         for ver in unit.get("versions") or []:
@@ -1586,7 +1615,7 @@ def export_artifact(
     state = build_state(slug, projects_root, registry_root)
     ffmpeg_bin = shutil.which("ffmpeg")
 
-    image_rels: dict[str, int] = {}
+    image_rels = dict.fromkeys(_replica_frame_files(state), 768)
     manifest = state.get("manifest") or {}
     for unit in (manifest.get("units") or {}).values():
         for ver in unit.get("versions") or []:

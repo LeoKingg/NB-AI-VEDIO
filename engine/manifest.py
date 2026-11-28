@@ -57,8 +57,14 @@ def sandbox_path(root: Path, relative: str) -> Path:
         target = target / part
         if not is_plain(target):
             raise ManifestError("路径包含链接，无法读写")
-    if target.resolve() != target:
-        raise ManifestError("路径超出剧目目录")
+    resolved = target.resolve()
+    if resolved != target:
+        # Windows may keep the extended prefix if a file is atomically replaced
+        # during realpath (including SQLite's short-lived journal files).
+        literal = str(target)
+        extended = "\\\\?\\UNC\\" + literal[2:] if literal.startswith("\\\\") else "\\\\?\\" + literal
+        if os.name != "nt" or resolved != Path(extended):
+            raise ManifestError("路径超出剧目目录")
     return target
 
 
@@ -188,10 +194,22 @@ def project_directories(projects_root: Path | None = None) -> Iterable[Path]:
             yield child
 
 
+def has_script_body(lines: Iterable[str]) -> bool:
+    return any(line.strip() and not line.lstrip().startswith("#") for line in lines)
+
+
 def _gallery_progress(root: Path, data: dict[str, Any], files: Inventory) -> dict[str, Any]:
     # A shot may contain multiple keyframes. All its slots must be approved.
     shots: dict[tuple[str, str], list[bool]] = {}
     covers: list[tuple[int, int, str]] = []
+    hero_approved = False
+    script_body = False
+    if "01_script_pack.md" in files:
+        try:
+            with sandbox_path(root, "01_script_pack.md").open(encoding="utf-8-sig") as script:
+                script_body = has_script_body(script)
+        except (OSError, UnicodeError, ManifestError):
+            pass  # An unreadable draft must not prevent other projects from opening.
     for uid, unit in data.get("units", {}).items():
         approved = unit.get("approved_version") if unit.get("review_status") == "approved" and not unit.get("dirty") else None
         has_approved = False
@@ -203,15 +221,19 @@ def _gallery_progress(root: Path, data: dict[str, Any], files: Inventory) -> dic
             has_approved |= approved_record
             priority = 3 if approved_record and uid == "HERO-LOOKDEV" else 2 if approved_record else 1
             covers.append((priority, files[rel][0], rel))
+        if uid == "HERO-LOOKDEV":
+            hero_approved = has_approved
         if unit.get("layer") == "shot" and unit.get("kind", "image") == "image":
             key = (normalize_act_id(unit.get("act")) or "", str(unit.get("shot_id") or uid))
             shots.setdefault(key, []).append(has_approved)
-    video_count = ref_count = 0
+    video_count = final_count = ref_count = 0
     for rel, (stamp, _) in files.items():
         path = Path(rel)
         if path.suffix.lower() in VIDEO_EXTS:
             if path.parts[0] == "out" and visible_output(Path(*path.parts[1:])):
                 video_count += 1
+                if path.parent.as_posix() == "out":
+                    final_count += 1
             elif path.parent.as_posix() == "reference":
                 ref_count += 1
         elif path.suffix.lower() in IMAGE_EXTS:
@@ -224,6 +246,9 @@ def _gallery_progress(root: Path, data: dict[str, Any], files: Inventory) -> dic
     latest = max((stamp for stamp, _ in files.values()), default=0)
     return {
         "cover_file": max(covers)[2] if covers else None,
+        "has_script_body": script_body,
+        "hero_approved": hero_approved,
+        "final_count": final_count,
         "shot_count": len(shots),
         "approved_shots": sum(all(slots) for slots in shots.values()),
         "video_count": video_count,
@@ -363,11 +388,10 @@ def lock_script(
         directory = project_dir(slug, projects_root)
         script = directory / "01_script_pack.md"
         try:
-            body = script.read_text(encoding="utf-8")
+            body = script.read_text(encoding="utf-8-sig")
         except FileNotFoundError as exc:
             raise ManifestError("01_script_pack.md does not exist") from exc
-        meaningful = [line for line in body.splitlines() if line.strip() and not line.lstrip().startswith("#")]
-        if not meaningful:
+        if not has_script_body(body.splitlines()):
             raise ManifestError("01_script_pack.md has no script content")
         data = load_manifest(slug, projects_root)
         data["project"]["script_locked"] = True

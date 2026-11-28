@@ -58,6 +58,14 @@ def _inputs(slug, act, projects_root):
     return root, paths, f"out/E{act}-粗剪-{key}.mp4"
 
 
+def rough_cut_ready(slug: str, act: str, projects_root=None) -> bool:
+    try:
+        _inputs(slug, act, projects_root)
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 def compose_rough_cut(slug: str, act: str, projects_root=None) -> dict:
     with MANIFEST_LOCK:
         root, clips, relative = _inputs(slug, act, projects_root)

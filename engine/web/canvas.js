@@ -1,11 +1,31 @@
+function unitDisplayName(unit, entities = {}) {
+  if (!unit) return '';
+  if (unit.id === 'HERO-LOOKDEV' || unit.layer === 'hero') return '全片定调图';
+  if (unit.layer === 'entity') {
+    const records = entities[unit.entity_group] || {};
+    const entity = records[unit.entity_id];
+    if (entity?.name && entity.name !== unit.entity_id) return entity.name;
+    for (const group of Object.values(entities)) {
+      for (const [id,record] of Object.entries(group || {})) {
+        const linked = [record.master_asset,record.anchor_asset,...(record.anchors || []),
+          ...(record.angle_plates || []),...Object.values(record.states || {})];
+        if (linked.includes(unit.id) && record.name && record.name !== id) return record.name;
+      }
+    }
+  }
+  if (unit.title && unit.title !== unit.id) return unit.title;
+  if (unit.layer === 'shot') return '第 '+(unit.shot_order || 1)+' 镜 · '+({start:'首帧',mid:'中间帧',end:'尾帧'}[unit.keyframe_slot] || '关键帧');
+  return ({actors:'角色底图',spaces:'场景底图',props:'道具底图'}[unit.entity_group] || '参考底图');
+}
+
 /* Pipeline layout is a presentation preference. Edges always come from project data. */
 const StudioCanvas = (() => {
   const nodeWidth = 212, nodeHeight = 154, columnSpacing = 268, rowSpacing = 198;
   const minZoom = 0.25, maxZoom = 2;
   const svgNS = 'http://www.w3.org/2000/svg';
-  const labels = ['剧本与对标', '实体底座', '风格定调', '分幕镜头', '视频成片'];
-  const empty = ['待写入剧本', '等待登记底座', '等待 HERO 定调', '等待拆镜', '等待成片'];
-  const statusLabels = {pending:'待挑片', approved:'已通过', revise:'待微调', fallback:'待换法', reshoot:'待重拍'};
+  const labels = ['剧本', '角色与场景底图', '全片定调图', '分幕镜头', '视频成片'];
+  const empty = ['待写入剧本', '等待登记底图', '等待全片定调图', '等待拆镜', '等待成片'];
+  const statusLabels = {pending:'待挑片', approved:'已通过', revise:'待微调', fallback:'待换法', reshoot:'待重拍', dirty:'上游画面已更新', draft:'草稿', media:'已入库'};
   const groupLabels = {actors:'角色', spaces:'场景', props:'道具'};
   const slots = {start:'首帧', mid:'中帧', end:'尾帧'};
   let active = null;
@@ -48,7 +68,7 @@ const StudioCanvas = (() => {
     };
     const references = data.reference_videos || [];
     const scriptBody = (data.script_pack?.content || '').split(/\r?\n/).find(l => l.trim() && !l.trim().startsWith('#'));
-    put(0, {key:'@script', type:'script', title:'剧本与对标', caption:m.project.script_locked ? '剧本已锁定' : '剧本待锁定',
+    put(0, {key:'@script', type:'script', title:'剧本', caption:m.project.script_locked ? '剧本已锁定' : '剧本待锁定',
       glyph:'script', excerpt:scriptBody || '审阅剧本，或拖入对标视频', image:data.contact_sheets?.[0]?.file,
       status:m.project.script_locked ? 'approved' : 'draft'});
     for (const r of references) put(0,{key:'@ref:'+r.file, type:'reference', title:r.name, caption:'对标视频', glyph:'film', status:'media'});
@@ -67,8 +87,8 @@ const StudioCanvas = (() => {
       for (const v of versions) if (v.file) files.set(v.file, u.id);
       const slot = slots[u.keyframe_slot] || '关键帧';
       const caption = col === 3 ? ('第 '+(u.act || '01')+' 幕 · '+slot) :
-        col === 2 ? 'HERO-LOOKDEV · 定调帧' : (groupLabels[u.entity_group] || '视觉')+'底座';
-      const node = put(col,{key:u.id, type:'unit', unit:u, title:u.title || u.id, caption, image:version?.file,
+        col === 2 ? '画面风格基准' : (groupLabels[u.entity_group] || '视觉')+'底图';
+      const node = put(col,{key:u.id, type:'unit', unit:u, title:unitDisplayName(u,m.entities), caption, image:version?.file,
         version:version?.version, glyph:col === 3 ? 'film' : 'image', status:u.dirty ? 'dirty' : u.review_status || 'pending'});
       if (col === 3) {
         const act = String(u.act || '01');
@@ -430,7 +450,7 @@ const StudioCanvas = (() => {
     container.replaceChildren();
     const host=el('div','cv-surface',container);
     host.tabIndex=0;
-    host.setAttribute('aria-label','剧目节点画布，可用方向键平移，加减号缩放，数字零适应全图');
+    host.setAttribute('aria-label','全景关系图，可用方向键平移，加减号缩放，数字零适应全图');
     const c = {
       ...graph(data), slug, host, data, opts,
       tx:old?.tx ?? 0, ty:old?.ty ?? 0, z:old?.z ?? 1,

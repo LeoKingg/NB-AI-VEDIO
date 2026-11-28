@@ -1,7 +1,7 @@
 let state = null;
 let currentSlug = null;
-let view = 'create';
-let creationMode = 'canvas';
+let view = 'script';
+let creationMode = 'director';
 let loadSerial = 0;
 let foregroundLoads = 0;
 let polling = false;
@@ -13,7 +13,7 @@ let projectSaving = false;
 const byId = id => document.getElementById(id);
 const galleryRatio = project =>
   (state?.platforms || []).find(p => p.id === project.platform)?.aspect_ratio || project.platform;
-const viewNames = {script:'剧本与对标', assets:'视觉资产库', create:'创作工作区', videos:'成片放映厅', ledger:'门禁与总账'};
+const viewNames = {script:'剧本', assets:'角色与定调', create:'分镜与画面', videos:'视频与成片', ledger:'项目体检'};
 
 async function readApi(path, options) {
   const response = await fetch(path, options);
@@ -39,8 +39,7 @@ function projectCard(project) {
   const cover = project.cover_file
     ? '<img loading="lazy" alt="" src="' + esc(projectAssetUrl(project.slug,project.cover_file,project.updated_at)) + '">'
     : '<span class="cover-placeholder">' + icon('film',28) + '</span>';
-  const counts = (project.approved_shots || 0) + '/' + (project.shot_count || 0) + ' 镜定稿 · ' +
-    (project.video_count || 0) + ' 部视频';
+  const counts = galleryStageLabel(project);
   return '<article class="project-card" data-slug="' + slug + '">' +
     '<button class="project-open" data-card-action="open"><span class="cover-frame">' + cover +
     '<span class="format-tag">' + esc(galleryRatio(project)) + '</span></span>' +
@@ -153,43 +152,152 @@ async function saveProjectForm(event) {
     submit.textContent = label;
   }
 }
-function instruction() {
-  const m = state.manifest;
-  const units = Object.values(m.units || {});
-  const clips = [...(state.videos?.clips || []), ...(state.videos?.finals || [])];
-  const retakes = clips.filter(c=>['revise','reshoot'].includes(c.review?.status));
-  const fixes = units.filter(u=>u.dirty || ['revise','fallback'].includes(u.review_status));
-  const readyActs = Object.entries(state.phase4_by_act || {}).filter(([,v])=>v.ready).map(([a])=>a);
-  const context = '《' + m.project.title + '》';
-  if (retakes.length) return ['跟进视频返工',context + '的放映厅已记录返工。请按以下批注逐镜处理，再交给我亲耳复审。\n' +
-    retakes.map(c=>(c.clip_id || c.name) + ' · ' + (c.review.status === 'reshoot' ? '重拍' : '微调') + ' ' + (c.review.note || '')).join('\n')];
-  if (!m.project.script_locked) {
-    if (state.reference_videos?.length && !state.script_pack?.has_body)
-      return ['讨论对标片改编','请为' + context + '拉片，结合对标视频与接触表梳理节奏、转折和可原创改编的方向，给我一份可审阅的剧本。'];
-    return ['审阅剧本并锁本', '请和我一起审阅' + context + '的剧本，确认人物、分幕节奏和全片风格，把定稿放到剧本页，等我确认锁本。'];
-  }
-  if (fixes.length) return ['跟进静帧返工','请跟进' + context + '中待修的静帧和受影响的依赖，保留已定稿版本。\n' +
-    fixes.map(u=>u.id + ' · ' + (u.review_note || (u.dirty ? '上游已变更，重新核对' : '按审片意见调整'))).join('\n')];
-  if (readyActs.length) return ['为已解锁幕编排动态',context + '的第 ' + readyActs.join('、') + ' 幕已解锁阶段 4。请专家 2 读取过审关键帧和声线锚，按幕编排动态，生成 720p 纯人声与实景音效版本。'];
-  if (!units.some(u=>u.layer === 'shot')) {
-    const hero = m.units?.['HERO-LOOKDEV'];
-    return hero?.review_status === 'approved' && !hero.dirty
-      ? ['开始首幕拆镜',context + '已锁本，主视觉定稿。请专家 1 按剧本滚动拆解首幕，登记所需底座和首尾关键帧，并提交门禁检查。']
-      : ['准备主视觉定调',context + '已锁本。请专家 1 整理情绪板、洁净底座和主视觉定调图（HERO-LOOKDEV），提交给我挑片。'];
-  }
-  return ['核对本幕静帧', '请核对' + context + '各幕的静帧、参考血统和门禁记录，告诉我还需挑选哪些版本，以及下一幕何时可以进入动态编导。'];
+function projectStage(progress) {
+  if (progress.final_count) return 'videos';
+  if (!progress.script_locked) return 'script';
+  return progress.hero_approved ? 'create' : 'assets';
 }
-function showInstruction() {
-  const [label, text] = instruction();
-  byId('agentLabel').textContent = label;
-  byId('agentText').textContent = text;
+function galleryStageLabel(project) {
+  switch (projectStage(project)) {
+    case 'script': return project.has_script_body ? '剧本待定稿' : project.ref_video_count ? '参考片创作中' : '待写剧本';
+    case 'assets': return '角色与定调';
+    case 'create': return project.shot_count ? `分镜 ${project.approved_shots}/${project.shot_count} 镜定稿` : '待编排分镜';
+    case 'videos': return `已有 ${project.final_count} 部成片`;
+  }
+}
+function approvedStill(unit) {
+  if (!unit || unit.review_status !== 'approved' || unit.dirty) return false;
+  const record = unit.versions?.find(v=>v.version === unit.approved_version);
+  return Boolean(record?.file && (!state.available_version_files || state.available_version_files.includes(record.file)));
+}
+function resolveDefaultView() {
+  return projectStage({script_locked:state.manifest.project.script_locked,
+    hero_approved:approvedStill(state.manifest.units?.['HERO-LOOKDEV']), final_count:state.videos?.finals?.length});
+}
+function topOfWork() { byId('workContent').scrollTop = 0; }
+function scriptPage(sub, step) {
+  view = 'script';
+  scriptSubView = sub;
+  if (step && state.script_workshop) state.script_workshop.step = step;
+  render();
+  topOfWork();
+}
+function showHandoff(prompt) {
+  byId('agentText').textContent = prompt;
+  byId('syncHint').textContent = isOffline() ? '当前是离线审片包，回到本机暗房查看助手保存的作品。' : '助手保存作品后，回到暗房即可自动同步。';
+  if (!byId('handoffDialog').open) byId('handoffDialog').showModal();
+}
+function computeNextStep() {
+  const m = state.manifest;
+  const stage = resolveDefaultView();
+  const prefix = '请协助《' + m.project.title + '》：';
+  const ws = state.script_workshop || {};
+  const step = (label, hint, prompt, run) => ({label, hint, prompt, run:run || (()=>showHandoff(prompt))});
+  if (stage === 'videos') {
+    const clips = [...(state.videos.finals || []), ...(state.videos.clips || [])];
+    const issue = clips.find(c=>['revise','reshoot'].includes(c.review?.status));
+    if (issue) return step('跟进视频修改','已有听审批注',buildVideoAgentSummary());
+    const target = clips.find(c=>c.review?.status !== 'approved') || clips[0];
+    return step(target.review?.status === 'approved' ? '查看定稿成片' : '观看并听审成片',
+      '视频已入库', prefix+'整理最新审片意见和剪映终剪所需素材。', ()=>openVideo(target));
+  }
+  if (stage === 'script') {
+    if (view === 'script' && scriptSubView === 'workshop' && scriptEditMode)
+      return step('保存剧本修改','正在编辑正文',prefix+'协助整理并检查剧本正文。',saveProjectScript);
+    if (ws.active_job?.kind === 'script' && ws.active_job.status === 'ready')
+      return step('审阅候选剧本','新稿已就绪',ws.handoff_prompts?.script,()=>scriptPage('workshop',3));
+    if (state.script_pack?.has_body) {
+      const reading = view === 'script' && scriptSubView === 'workshop' && (isOffline() || ws.step === 3);
+      return step(reading ? '确认定稿并锁本' : '审阅定稿剧本','正文已保存',prefix+'按当前正文检查人物、场景和分幕节奏，等我确认锁本。',
+        ()=>reading ? lockProjectScript() : scriptPage('workshop',3));
+    }
+    if (ws.active_job?.status === 'running') return step('查看起草进度','AI 助手正在起草',ws.handoff_prompts?.script,()=>scriptPage('workshop',ws.step));
+    if (!isOffline() && view === 'script' && scriptSubView === 'breakdown' && replicaDraft?.dirty && replicaDraft.profile !== 'free') {
+      const route = replicaDraft.profile === 'reskin' ? '换设定复刻' : '原味复刻';
+      return step(state.capabilities?.codex ? '保存并起草复刻剧本' : '保存并交给 AI 助手',route+'要求待保存',
+        prefix+'按'+route+'的要求起草剧本。\n'+replicaDraft.note,()=>createReplicaFromBreakdown(replicaDraft.file));
+    }
+    if (activeReplica()) return step('交接复刻要求','复刻要求已保存',activeReplica().handoff_prompt);
+    if (isOffline()) return step('查看剧本草稿','离线审片',prefix+'和我一起完善剧本。',()=>scriptPage('workshop',3));
+    const file = selectedRefFile || state.reference_videos?.[0]?.file;
+    if (file && !ws.brief?.premise && !ws.brief?.direction_id && !ws.outline && scriptSubView !== 'workshop') {
+      const done = state.reference_breakdowns?.[file]?.has_breakdown || getCachedAnalysis(file)?.breakdown;
+      return step(done ? '选择创作方式' : '查看参考片', done ? '参考片已拆解' : '从原片梳理镜头与节奏',
+        getCachedAnalysis(file)?.handoff_prompt || prefix+'拆解参考片并整理可供选择的改编方向。',
+        ()=>{scriptPage('breakdown'); if (done) byId('replicaPanel')?.scrollIntoView({block:'start'});});
+    }
+    if (view === 'script' && byId('wsPremise')?.value.trim() && [...byId('scriptContainer').querySelectorAll('input,select,textarea')].some(hasEditedField))
+      return step('保存创作简报','故事点子待保存',ws.handoff_prompts?.outline,()=>postWorkshop({action:'save_brief',brief:collectBriefFromDom()},'创作简报已保存'));
+    if (ws.outline) {
+      if (view !== 'script' || !byId('olLogline'))
+        return step('审阅故事蓝图','大纲已就绪',ws.handoff_prompts?.script,()=>scriptPage('workshop',2));
+      if (outlineDraftDirty || [...byId('scriptContainer').querySelectorAll('input,select,textarea')].some(hasEditedField))
+        return step('保存故事蓝图','蓝图尚有修改',ws.handoff_prompts?.script,()=>postWorkshop({action:'save_outline',outline:collectOutlineFromDom()},'故事蓝图已保存'));
+      return step('起草拍摄剧本','故事蓝图已保存',ws.handoff_prompts?.script,
+        state.capabilities?.codex ? ()=>postWorkshop({action:'generate_script',outline:ws.outline},'已提交剧本起草') : undefined);
+    }
+    if (ws.brief?.premise) return step('起草故事蓝图','创作简报已保存',ws.handoff_prompts?.outline,
+      state.capabilities?.codex ? ()=>postWorkshop({action:'generate_outline',brief:ws.brief},'已提交大纲起草') : undefined);
+    return step('填写故事点子','从一句话开始',prefix+'和我一起确定故事、人物与情绪基调。',()=>{
+      if (view !== 'script' || !byId('wsPremise')) scriptPage('workshop',1);
+      byId('wsPremise')?.focus({preventScroll:true});
+    });
+  }
+  if (stage === 'assets') {
+    const hero = m.units?.['HERO-LOOKDEV'];
+    if (hero?.versions?.some(v=>state.available_version_files?.includes(v.file))) return step('挑选全片定调图','已有定调图待挑选',
+      prefix+'整理全片定调图的候选版本和我的挑片意见。',()=>{activateTab('assets');openUnitInspector(hero.id);});
+    return step('准备全片定调图','剧本已锁定',prefix+'根据锁定的剧本整理角色与场景底图、情绪板和全片定调图，交给我挑选。');
+  }
+  const act = selectedAct || workAct(Object.keys(m.acts || {})[0] || '01');
+  const clips = (state.videos?.clips || []).filter(c=>workAct(c.group) === act);
+  if (clips.length) {
+    const issue = clips.find(c=>['revise','reshoot'].includes(c.review?.status));
+    if (issue) return step('跟进本幕修改','第 '+act+' 幕已有听审批注',buildVideoAgentSummary());
+    const pendingClip = clips.find(c=>c.review?.status !== 'approved');
+    if (pendingClip) return step('听审本幕片段','第 '+act+' 幕已有视频',prefix+'整理本幕供我亲耳审阅的视频和已有批注。',()=>openVideo(pendingClip));
+    return step('查看本幕成片进度','第 '+act+' 幕已有通过听审的片段',prefix+'核对本幕编排表与已通过的片段，补齐后交给剪映终剪。',()=>{
+      byId('roughAct').value=Number(act); activateTab('videos');
+    });
+  }
+  const shots = (state.storyboard || []).map(s=>m.units[s.id] || s).filter(s=>workAct(s.act || '01') === act);
+  const pending = shots.find(s=>!approvedStill(s));
+  const gate = state.phase4_by_act?.[act];
+  if (gate?.ready) return step('制作本幕视频','第 '+act+' 幕静帧检查已通过',prefix+'请专家 2 根据第 '+act+' 幕已过审的关键帧编排视频，先出 720p，保留人声与实景音效。');
+  if (pending?.versions?.some(v=>state.available_version_files?.includes(v.file)))
+    return step('挑选本幕画面','第 '+act+' 幕有画面待审',prefix+'整理本幕候选画面和我的挑片意见。',()=>{
+      creationMode='director'; activateTab('create'); selectDirectorUnit(pending.id); openUnitInspector(pending.id);
+    });
+  if (shots.length && !pending) return step('查看开拍条件','本幕画面已选定',prefix+'检查本幕所需底图、文件和检查结果，列出待补项。',()=>activateTab('ledger'));
+  return step(shots.length ? '准备本幕画面' : '编排本幕分镜','第 '+act+' 幕 · 全片定调已通过',
+    prefix+'请专家 1 按已定稿的风格与剧本编排第 '+act+' 幕，补齐待选的静态画面，再交给我挑片。');
+}
+function renderNextActionBar() {
+  const next = computeNextStep();
+  byId('nextStage').textContent = viewNames[resolveDefaultView()];
+  byId('nextHint').textContent = next.hint;
+  const primary = byId('nextAction');
+  primary.textContent = next.label;
+  primary.onclick = ()=>shellAction(next.run);
+  byId('showHandoff').onclick = ()=>showHandoff(next.prompt);
+  byId('openProduction').hidden = isOffline() || !state.manifest.project.script_locked;
+  const gates = Object.values(state.phase4_by_act || {});
+  const finals = state.videos?.finals || [];
+  const done = {script:state.manifest.project.script_locked, assets:approvedStill(state.manifest.units?.['HERO-LOOKDEV']),
+    create:gates.length > 0 && gates.every(g=>g.ready), videos:finals.length > 0 && finals.every(c=>c.review?.status === 'approved')};
+  document.querySelectorAll('.station-number').forEach((badge,i)=>{
+    const btn = badge.parentElement;
+    badge.textContent = done[btn.dataset.view] ? '✓' : String(i+1);
+    btn.setAttribute('aria-label',String(i+1)+' '+viewNames[btn.dataset.view]+(done[btn.dataset.view] ? '，已完成' : ''));
+  });
 }
 function activateTab(name) {
   view = ({story:'create',prompts:'create',review:'create'}[name] || name);
   if (!(view in viewNames)) view = 'create';
   if (name === 'story') creationMode = 'director';
-  if (view !== 'create' && view !== 'assets') closeUnitInspector();
+  closeUnitInspector(false);
   render();
+  topOfWork();
 }
 function render() {
   const workspace = Boolean(currentSlug && state?.manifest);
@@ -228,23 +336,36 @@ function render() {
       uploadVideo:(file,group)=>uploadMedia('video',file,{group}), notify:toast
     });
   }
-  showInstruction();
+  if (view !== 'script') renderNextActionBar();
   renderProductionDesk();
+}
+function hasEditedField(el) {
+  if (!el.getClientRects().length) return false;
+  if (el.tagName === 'SELECT') {
+    if (el.matches('#actSelect,#ledgerScope,#ledgerStatus')) return false;
+    const initial = [...el.options].find(option=>option.defaultSelected) || el.options[0];
+    return el.dataset.edited === 'true' && el.value !== (el.dataset.initialValue ?? initial?.value ?? '');
+  }
+  if (['checkbox','radio'].includes(el.type)) return el.checked !== el.defaultChecked;
+  if (el.id === 'roughAct') return false;
+  return el.value !== el.defaultValue;
 }
 function busyForRefresh() {
   return document.hidden || pointerBusy || dropping || projectSaving || StudioCanvas.busy() ||
-    document.querySelector('dialog[open], .card-menu:not([hidden]), #agentText:not([hidden])') ||
-    isTypingTarget(document.activeElement) || (view === 'script' && (scriptEditMode || breakdownEditMode || breakdownMdMode)) ||
-    Array.from(document.querySelectorAll('#workContent textarea')).some(el=>el.getClientRects().length && el.value !== el.defaultValue) ||
-    Array.from(document.querySelectorAll('video, audio')).some(el=>!el.paused && !el.ended);
+    document.querySelector('dialog[open], .card-menu:not([hidden])') ||
+    isTypingTarget(document.activeElement) || (view === 'script' && (scriptEditMode || breakdownEditMode ||
+      breakdownMdMode || outlineDraftDirty || replicaDraft?.dirty || routeSaving)) ||
+    [...document.querySelectorAll('#workContent input, #workContent select, #workContent textarea')].some(hasEditedField) ||
+    [...document.querySelectorAll('video, audio')].some(el=>!el.paused && !el.ended);
 }
-async function load(slug = currentSlug, background = false) {
+async function load(slug = currentSlug, background = false, initialView = undefined) {
   const request = ++loadSerial;
   if (isOffline()) {
     if (!state) {
       state = EMBEDDED_STATE;
       currentSlug = state.manifest.project.slug;
       restoreOfflineDraft();
+      view = resolveDefaultView();
     }
     render();
     return;
@@ -253,22 +374,27 @@ async function load(slug = currentSlug, background = false) {
   try {
     const data = await readApi(slug ? '/api/state?project=' + encodeURIComponent(slug) : '/api/projects');
     if (request !== loadSerial || (background && busyForRefresh())) return;
+    if (currentSlug === slug && data.revision !== state?.revision) {
+      for (const [file,summary] of Object.entries(data.reference_breakdowns || {})) {
+        if (JSON.stringify(state?.reference_breakdowns?.[file]) !== JSON.stringify(summary))
+          refAnalysisCache.delete(analysisCacheKey(slug,file));
+      }
+    }
     currentSlug = slug;
     state = data;
+    if (slug && initialView !== undefined) view = initialView || resolveDefaultView();
     render();
-    if (background) toast('已同步后台更新');
+    if (background) toast('已同步后台更新', true);
   } finally {
     if (!background) foregroundLoads--;
   }
 }
-async function openProject(slug, initialView='create', initialScriptSub=null) {
+async function openProject(slug, initialView=null, initialScriptSub=null) {
   if (currentSlug !== slug) resetWorkbench();
-  if (initialScriptSub) scriptSubView = initialScriptSub;
-  view = initialView;
-  creationMode = 'canvas';
-  byId('agentText').hidden = true;
-  byId('agentExpand').setAttribute('aria-expanded','false');
-  await load(slug);
+  scriptSubView = initialScriptSub;
+  creationMode = 'director';
+  await load(slug, false, initialView);
+  topOfWork();
 }
 async function returnHome() {
   if (isOffline()) return;
@@ -302,8 +428,22 @@ async function pollRevision() {
 }
 function shellAction(task) { Promise.resolve().then(task).catch(e=>toast(e.message || '操作失败，请重试')); }
 function bindShell() {
-  byId('productionAct').onchange = () => { productionView = null; renderProductionDesk(); };
-  byId('roughAct').onchange = () => { byId('roughResult').replaceChildren(); };
+  byId('productionAct').onchange = () => {
+    const act = productionAct('productionAct');
+    if (act) changeAct(act);
+    else renderProductionDesk();
+  };
+  byId('workContent').addEventListener('focusin',({target})=>{
+    if (target.tagName === 'SELECT' && target.dataset.initialValue === undefined) target.dataset.initialValue = target.value;
+  });
+  byId('workContent').addEventListener('change',({target})=>{
+    if (target.tagName === 'SELECT') target.dataset.edited = 'true';
+  });
+  byId('workContent').addEventListener('input',({target})=>{
+    if (target.closest('#replicaPanel')) captureReplicaDraft();
+    if (view === 'script' && target.closest('.ws-main,#replicaPanel')) renderNextActionBar();
+  });
+  byId('roughAct').onchange = () => { byId('roughResult').replaceChildren(); updateRoughControls(); };
   byId('composeRough').onclick = composeCurrentAct;
   for (const el of document.querySelectorAll('[data-icon]')) el.innerHTML = icon(el.dataset.icon);
   byId('projectSearch').oninput = filterProjects;
@@ -314,12 +454,14 @@ function bindShell() {
   byId('projectDialog').addEventListener('close',()=>{ if (dialogAction==='create' && dialogSlug && !currentSlug && !projectSaving) shellAction(()=>load(null)); });
   byId('homeBtn').onclick = byId('breadcrumbHome').onclick = ()=>shellAction(returnHome);
   byId('exportBundleBtn').onclick = downloadOfflineBundle;
-  byId('agentExpand').onclick = () => {
-    const p = byId('agentText');
-    p.hidden = !p.hidden;
-    byId('agentExpand').setAttribute('aria-expanded',String(!p.hidden));
+  byId('openProduction').onclick = () => {
+    byId('autoProductionDialog').showModal();
+    renderProductionDesk();
   };
-  byId('copyInstruction').onclick = ()=>copyText(byId('agentText').textContent,'协同指令已复制');
+  byId('autoProductionDialog').addEventListener('close',()=>{ productionView=null; });
+  byId('copyInstruction').onclick = ()=>copyText(byId('agentText').textContent,'指令已复制，贴给当前对话里的 AI 助手即可');
+  byId('lockFill').onclick = ()=>{ byId('lockConfirmDialog').close(); if (!scriptEditMode) toggleScriptEdit(); };
+  byId('lockAnyway').onclick = ()=>{ byId('lockConfirmDialog').close(); shellAction(()=>lockProjectScript(true)); };
   document.addEventListener('click',event=>{
     const button = event.target.closest('button');
     if (!button?.closest('.card-menu') && !button?.matches('.card-more')) closeMenus();
@@ -327,7 +469,7 @@ function bindShell() {
     if (button.dataset.close) byId(button.dataset.close).close();
     if (button.dataset.launch && state) showProjectDialog('create',null,button.dataset.launch);
     if (button.dataset.view) activateTab(button.dataset.view);
-    if (button.dataset.scriptSub) { scriptSubView = button.dataset.scriptSub; renderScriptRoom(); }
+    if (button.dataset.scriptSub) scriptPage(button.dataset.scriptSub);
     if (button.dataset.mode) { creationMode = button.dataset.mode; render(); }
     if (!button.dataset.cardAction) return;
     const card = button.closest('.project-card');
@@ -350,7 +492,7 @@ function bindShell() {
     const project = new URLSearchParams(location.search).get('project');
     if (!isOffline() && project && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(project)) {
       try {
-        await openProject(project, location.hash === '#script' ? 'script' : 'create');
+        await openProject(project, Object.hasOwn(viewNames,location.hash.slice(1)) ? location.hash.slice(1) : null);
         return;
       } catch { toast('这部剧目暂时无法打开，已返回项目大厅'); }
     }
@@ -381,7 +523,7 @@ const workLabels = {
   follow: '跟拍', crane: '升降', arc: '环绕', handheld: '手持', 'rack-focus': '移焦',
   establishing: '建立环境', dialogue: '对白', reaction: '反应', insert: '插入', atmosphere: '氛围',
   none: '无', 'j-cut': '声音先入', 'l-cut': '声音延续', start: '首帧', mid: '中间帧', end: '尾帧',
-  hero: '定调帧', entity: '实体底座', shot: '分镜', approved: '已定稿', pending: '待审',
+  hero: '全片定调图', entity: '角色与场景底图', shot: '分镜', approved: '已定稿', pending: '待审',
   revise: '待微调', fallback: '待换法', reshoot: '待重拍', actors: '角色', spaces: '场景', props: '道具',
 };
 const workLabel = value => workLabels[value] || value || '—';
@@ -645,12 +787,15 @@ function renderMarkdown(md) {
   return out.join('');
 }
 
-function toast(msg) {
+let lastManualToastAt = -Infinity;
+function toast(msg, background = false) {
+  if (background && performance.now() - lastManualToastAt < 4000) return;
+  if (!background) lastManualToastAt = performance.now();
   const el = document.querySelector('#toast');
   el.textContent = msg;
   el.style.display = 'block';
   clearTimeout(el._t);
-  el._t = setTimeout(() => el.style.display = 'none', 2600);
+  el._t = setTimeout(() => el.style.display = 'none', background ? 2400 : 4000);
 }
 
 function safeMarginStyle() {
@@ -664,9 +809,7 @@ function safeLabelText() {
 }
 
 function latestFile(u) {
-  if (!u || !u.versions || !u.versions.length) return null;
-  const approved = u.versions.find(v => v.version === u.approved_version);
-  return (approved || u.versions[u.versions.length - 1]).file || null;
+  return chooseVersion(u)?.file || null;
 }
 
 async function copyText(text, label = '已复制') {
@@ -747,6 +890,9 @@ function renderComparePair() {
   applyCompareSplit(cmpSplit);
 }
 
+function reviewTitle(unit) {
+  return unit.title && unit.title !== unit.id ? unit.id + ' · ' + unit.title : unit.id;
+}
 function openCompareModal(unitId) {
   const u = state?.manifest?.units?.[unitId];
   if (!u || (u.versions || []).length < 2) return toast('至少需要 2 个版本才能使用滑块对比');
@@ -764,7 +910,7 @@ function openCompareModal(unitId) {
   rSel.innerHTML = opts;
   lSel.value = defaultLeft;
   rSel.value = defaultRight;
-  document.querySelector('#compareTitle').textContent = `多版本滑块对比 · ${u.id} · ${u.title || ''}`;
+  document.querySelector('#compareTitle').textContent = `多版本滑块对比 · ${reviewTitle(u)}`;
   document.querySelector('#cmpApproveLeft').style.display = 'inline-block';
   document.querySelector('#cmpApproveRight').style.display = 'inline-block';
   renderComparePair();
@@ -784,7 +930,7 @@ function renderFastReviewCurrent() {
     frSelectedVer = preferred ? preferred.version : null;
   }
   const curVerObj = vers.find(v => v.version === frSelectedVer) || null;
-  document.querySelector('#frTitle').textContent = `[${frIdx + 1}/${frUnits.length}] ${u.id} · ${u.title || ''}`;
+  document.querySelector('#frTitle').textContent = `[${frIdx + 1}/${frUnits.length}] ${reviewTitle(u)}`;
   const pill = document.querySelector('#frStatusPill');
   pill.className = 'pill ' + statusPillClass(u.review_status);
   pill.textContent = workLabel(u.review_status) + (u.approved_version ? ' · ' + u.approved_version : '');
@@ -895,37 +1041,36 @@ async function checkJimengConnection(button) {
 function renderLedger() {
   const m = state.manifest;
   const units = Object.values(m.units || {});
-  document.querySelector('#gateBox').innerHTML = `
-    <h3 class="${state.phase4_ready ? 'ok' : 'bad'}">阶段 4 动态编导解锁闸门：${state.phase4_ready ? '已解锁 ' : '未解锁 '}</h3>
-    <div class="muted">${state.phase4_blockers.length ? '阻塞项：' + esc(state.phase4_blockers.join(' / ')) : '定调帧及全部镜头关键帧已过审落盘。'}</div>
-    <div class="pills">${Object.entries(state.phase4_by_act || {}).map(([act,gate]) => `<span class="pill ${gate.ready ? 'ok' : 'warn'}" title="${esc((gate.blockers || []).join(' / '))}">第 ${esc(act)} 幕 · ${gate.ready ? '已解锁' : '待核对'}</span>`).join('')}</div>
-  `;
-
+  const gates = Object.entries(state.phase4_by_act || {});
+  byId('gateBox').innerHTML = `<h3>视频开拍条件</h3><p>${state.phase4_ready ? '所需画面已通过检查，可以编排视频。' :
+    !m.project.script_locked ? '先确认剧本，再挑选定调图和分镜画面。' : '先补齐本幕底图与关键帧，并完成检查。'}</p>
+    <div class="pills">${gates.map(([act,g])=>`<span class="pill ${g.ready ? 'ok' : 'warn'}">第 ${esc(act)} 幕 · ${g.ready ? '可以开拍' : '待检查'}</span>`).join('')}</div>`;
   const lint = m.last_lint;
-  if (lint) {
-    const rows = (lint.findings || []).map(f => `<div><span class="pill ${f.level === 'P0' ? 'bad' : 'warn'}">${esc(f.level)} · ${esc(f.rule_id)}</span> <b>${esc(f.unit_id || 'GLOBAL')}</b>：${esc(f.message)}</div>`).join('');
-    document.querySelector('#lintBox').innerHTML = `<h3>最近机械门禁结果（模式: ${esc(lint.mode || 'ready')}）· <span class="${lint.status === 'PASS' ? 'ok' : 'bad'}">${esc(lint.status)}</span> (P0=${lint.p0} / P1=${lint.p1})</h3>${rows || '<div class="ok">零告警通过</div>'}`;
-  } else {
-    document.querySelector('#lintBox').innerHTML = '<h3>机械门禁状态</h3><div class="muted">尚未在看板运行过门禁，点击上方按钮即可实时检测。</div>';
-  }
-
-  const ent = m.entities || {};
-  const entHtml = ['actors', 'spaces', 'props'].map(group => {
-    const items = Object.entries(ent[group] || {});
-    if (!items.length) return `<div class="muted">${workLabel(group)}暂无登记</div>`;
-    return `<div><b>${workLabel(group)}</b> · ` + items.map(([id, obj]) => {
-      const detail = group === 'actors'
-        ? [obj.voice_profile?.tone_notes, obj.voice_profile?.ref_audio_path ? `干声:${obj.voice_profile.ref_audio_path}` : ''].filter(Boolean).join(' · ')
-        : group === 'props' ? JSON.stringify(obj.states || {}) : (obj.angle_plates || []).join(',');
-      return `<span class="pill">${esc(id)} · ${esc(obj.name || '')} ${detail ? '(' + esc(detail) + ')' : ''}</span>`;
-    }).join(' ') + '</div>';
+  const findings = lint?.findings || [];
+  const details = findings.map(f=>`<li>${esc(f.level)} · ${esc(f.rule_id)} · ${esc(f.unit_id || '全片')}　${esc(f.message)}</li>`).join('');
+  const blockers = (state.phase4_blockers || []).map(id=>`<li>${esc(id)}</li>`).join('');
+  byId('lintBox').innerHTML = `<h3>最近一次检查</h3><p>${!lint ? '尚未检查，可以先检查分镜计划。' :
+    findings.length ? `有 ${Number(lint.p0 || 0)} 项必改，${Number(lint.p1 || 0)} 条建议。` :
+    lint.mode === 'plan' ? '分镜计划已检查，开拍前还需核对实际画面。' : '检查已通过。'}</p>
+    ${details || blockers ? `<details><summary>查看详细技术清单</summary><ul>${blockers}${details}</ul></details>` : ''}`;
+  const entities = m.entities || {};
+  byId('entitiesBox').innerHTML = '<h3>角色、场景与道具档案</h3>' + ['actors','spaces','props'].map(group=>{
+    const rows = Object.entries(entities[group] || {}).map(([id,item])=>{
+      let info;
+      if (group === 'actors') info = [item.voice_profile?.tone_notes, item.voice_profile?.ref_audio_path ? '已绑定干声' : ''].filter(Boolean).join(' · ');
+      if (group === 'spaces') info = item.angle_plates?.length ? '已登记 '+item.angle_plates.length+' 个补充视角' : '';
+      if (group === 'props') info = Object.values(item.states || {}).map(value=>unitDisplayName(m.units?.[value],entities) || value).join(' → ');
+      const name = item.name && item.name !== id ? item.name : workLabel(group);
+      return `<span class="pill">${esc(name)}${info ? ' · '+esc(info) : ''}</span>`;
+    });
+    return `<div class="pills"><b>${workLabel(group)}</b> ${rows.join('') || '<span class="muted">尚未登记</span>'}</div>`;
   }).join('');
-  document.querySelector('#entitiesBox').innerHTML = `<h3>实体资产档案（Actors / Spaces / Props）</h3>${entHtml}`;
-
+  byId('checkJimeng').disabled = !state.capabilities?.jimeng_cli;
+  byId('checkJimeng').title = state.capabilities?.jimeng_cli ? '' : '本机尚未发现即梦制作工具';
   const scope = document.getElementById('ledgerScope');
   const previous = scope.value;
   const acts = [...new Set(units.filter(u => u.layer === 'shot').map(u => workAct(u.act || '01')))].sort();
-  scope.replaceChildren(new Option('全部单元','all'), new Option('定调帧','hero'), new Option('实体底座','entity'),
+  scope.replaceChildren(new Option('全部单元','all'), new Option('全片定调图','hero'), new Option('角色与场景底图','entity'),
     ...acts.map(a => new Option('第 ' + a + ' 幕', 'act:' + a)));
   if ([...scope.options].some(o => o.value === previous)) scope.value = previous;
   const filtered = filteredLedgerUnits(units);
@@ -934,16 +1079,15 @@ function renderLedger() {
   fastButton.textContent = `逐镜快审（${filtered.length}）`;
   document.querySelector('#ledgerGrid').innerHTML = filtered.map(u => `
     <article class="card ${u.dirty ? 'dirty' : ''}">
-      <h3><button data-unit="${esc(u.id)}" onclick="openUnitInspector(this.dataset.unit)" title="打开属性检查器">${esc(u.title || u.id)}</button><span class="pill ${statusPillClass(u.review_status)}">${esc(workLabel(u.review_status))}</span></h3>
+      <h3><button data-unit="${esc(u.id)}" onclick="openUnitInspector(this.dataset.unit)" title="打开属性检查器">${esc(unitDisplayName(u,m.entities))}</button><span class="pill ${statusPillClass(u.review_status)}">${esc(workLabel(u.review_status))}</span></h3>
       <div class="pills">
-        ${u.title && u.title !== u.id ? `<span class="pill">${esc(u.id)}</span>` : ''}
         <span class="pill">${esc(workLabel(u.layer))}</span>
-        <span class="pill ${statusPillClass(u.lint_status)}">lint:${esc(u.lint_status)}</span>
+        <span class="pill">${u.lint_status === 'PASS' ? '检查通过' : u.lint_status === 'FAIL' ? '需修正' : '待检查'}</span>
         <span class="pill">版本数:${(u.versions || []).length}</span>
         ${u.approved_version ? `<span class="pill ok">定稿:${esc(u.approved_version)}</span>` : ''}
-        ${u.dirty ? `<span class="pill warn">dirty</span>` : ''}
+        ${u.dirty ? `<span class="pill warn">上游画面已更新</span>` : ''}
       </div>
-      ${(u.depends_on || []).length ? `<div class="muted">依赖：${esc(u.depends_on.join(', '))}</div>` : ''}
+      <details><summary>查看登记信息</summary><small>${esc([u.id, ...(u.depends_on || [])].join(" / "))}</small></details>
       ${u.review_note ? `<div class="muted">批注：${esc(u.review_note)}</div>` : ''}
     </article>
   `).join('') || '<p class="muted">当前条件下没有镜头。</p>';
@@ -951,6 +1095,10 @@ function renderLedger() {
 
 let scriptSubView = null;
 let selectedRefFile = '';
+let lastScriptPage = '';
+let outlineDraftDirty = false;
+let referenceRenderPending = false;
+let routeSaving = false;
 let breakdownEditMode = false;
 let breakdownMdMode = false;
 let refDrawerOpen = false;
@@ -992,13 +1140,20 @@ async function fetchReferenceAnalysis(file, { forceRefresh = false } = {}) {
   try {
     const query = new URLSearchParams({ project: slug, file });
     const data = await readApi('/api/reference-analysis?' + query, { cache: 'no-store' });
+    if (currentSlug !== slug) return null;
     refAnalysisCache.set(key, data);
-    if (currentSlug === slug && view === 'script' && !busyForRefresh()) renderScriptRoom();
+    if (currentSlug === slug && view === 'script') {
+      if (busyForRefresh()) referenceRenderPending = true;
+      else renderScriptRoom();
+    }
     return data;
   } catch (err) {
     const fallback = { status: 'disconnected', message: err.message || '暂时无法读取拆解状态。' };
     refAnalysisCache.set(key, fallback);
-    if (currentSlug === slug && view === 'script' && !busyForRefresh()) renderScriptRoom();
+    if (currentSlug === slug && view === 'script') {
+      if (busyForRefresh()) referenceRenderPending = true;
+      else renderScriptRoom();
+    }
     return fallback;
   } finally {
     refAnalysisBusy.delete(key);
@@ -1131,25 +1286,69 @@ async function saveBreakdownMarkdownEdit(file) {
   }
 }
 
-async function sendDirectionToWorkshop(file, directionId) {
-  if (isOffline()) return;
-  try {
-    const ws = await readApi('/api/script-workshop', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project: currentSlug, action: 'prefill_from_ref', reference: file, direction_id: directionId || '' }),
-    });
-    state.script_workshop = ws;
-    scriptSubView = 'workshop';
-    refDrawerOpen = true;
-    toast('已将改编蓝图与「留骨架 / 换血肉」预填到新剧本工坊（未自动生成，请确认微调）');
-    renderScriptRoom();
-  } catch (err) {
-    toast(err.message || '带入剧本工坊失败');
+let replicaDraft = null;
+function referenceDraft(file) {
+  if (replicaDraft?.file !== file || !replicaDraft?.dirty) {
+    const previous = state.reference_replica?.source_file === file ? state.reference_replica : null;
+    const free = state.script_workshop?.free_reference === file;
+    replicaDraft = {file, profile:previous?.enabled ? previous.profile : free ? 'free' : 'faithful',
+      note:previous?.note || '', overrides:{...previous?.overrides}, dirty:false};
   }
+  return replicaDraft;
 }
-
-let replicaProfileChoice = 'faithful';
+const replicaFields = {repStyleOverride:'style_override', repActorSwap:'actor_swap', repSpaceSwap:'space_swap',
+  repPropSwap:'prop_swap', repDialoguePolicy:'dialogue_policy'};
+function captureReplicaDraft() {
+  if (!replicaDraft || !byId('replicaPanel')) return;
+  if (byId('repDirectorNote')) replicaDraft.note = byId('repDirectorNote').value;
+  for (const [id,key] of Object.entries(replicaFields)) {
+    const field = byId(id);
+    if (field) replicaDraft.overrides[key] = field.value;
+  }
+  replicaDraft.dirty = true;
+}
+function selectReferenceFile(file) {
+  if (selectedRefFile !== file) replicaDraft = null;
+  selectedRefFile = file;
+  breakdownEditMode = breakdownMdMode = false;
+  scriptPage('breakdown');
+}
+async function chooseReferenceRoute(profile) {
+  if (routeSaving || isOffline() || state.manifest.project.script_locked) return;
+  const file = selectedRefFile || activeReplica()?.source_file, slug = currentSlug;
+  const draft = referenceDraft(file);
+  captureReplicaDraft();
+  if (profile !== 'free') {
+    draft.dirty = true;
+    draft.profile = profile;
+    renderScriptRoom();
+    return;
+  }
+  routeSaving = true;
+  try {
+    const brief = {...state.script_workshop.brief, mode:'original', reference_file:'', direction_id:'', keep_items:[], swap_items:{}};
+    const ws = await productionPost('script-workshop',{project:slug,action:'save_brief',brief,step:1,reference:file,disable_replica:true});
+    if (currentSlug !== slug) return;
+    state.script_workshop = ws;
+    if (state.reference_replica) state.reference_replica.enabled = false;
+    replicaDraft = null;
+    refDrawerOpen = false;
+    scriptPage('workshop');
+    toast('已进入自由原创，原片可随时打开速查');
+  } catch (err) { toast(err.message || '切换创作方式失败'); }
+  finally { if (currentSlug === slug) routeSaving = false; }
+}
+function applyReferenceDirection(index) {
+  const direction = getCachedAnalysis(selectedRefFile)?.breakdown?.adaptation_blueprint?.directions?.[index];
+  if (!direction) return;
+  captureReplicaDraft();
+  const draft = referenceDraft(selectedRefFile);
+  if (direction.target_space) draft.overrides.space_swap = direction.target_space;
+  if (direction.core_prop) draft.overrides.prop_swap = direction.core_prop;
+  const idea = [direction.premise, direction.hook_idea, ...(direction.swap || [])].filter(Boolean).join('。');
+  if (idea && !draft.note.includes(idea)) draft.note = [draft.note,idea].filter(Boolean).join('\n');
+  renderScriptRoom();
+}
 let directorReplicaCompare = true;
 let directorReplicaRefId = '';
 
@@ -1190,22 +1389,13 @@ function findReplicaShot({ shotId = '', unitId = '', clipName = '', shotOrder = 
   return list[0] || null;
 }
 
-function collectReplicaOverrides() {
-  return {
-    style_override: byId('repStyleOverride')?.value?.trim() || '',
-    actor_swap: byId('repActorSwap')?.value?.trim() || '',
-    space_swap: byId('repSpaceSwap')?.value?.trim() || '',
-    prop_swap: byId('repPropSwap')?.value?.trim() || '',
-    dialogue_policy: byId('repDialoguePolicy')?.value || 'keep',
-  };
-}
-
 async function createReplicaFromBreakdown(file) {
   if (!currentSlug || !file || isOffline()) return;
-  const note = byId('repDirectorNote')?.value?.trim() || '';
-  const overrides = replicaProfileChoice === 'reskin'
-    ? collectReplicaOverrides()
-    : { dialogue_policy: byId('repDialoguePolicy')?.value || 'keep' };
+  if (routeSaving || state.script_workshop?.active_job?.status === 'running') return;
+  const slug = currentSlug;
+  captureReplicaDraft();
+  const {profile,note,overrides} = referenceDraft(file);
+  routeSaving = true;
   try {
     const res = await readApi('/api/reference-replica', {
       method: 'POST',
@@ -1214,26 +1404,25 @@ async function createReplicaFromBreakdown(file) {
         project: currentSlug,
         action: 'generate',
         reference: file,
-        profile: replicaProfileChoice,
+        profile,
         note,
-        overrides,
+        overrides: profile === 'reskin' ? overrides : {dialogue_policy:overrides.dialogue_policy || 'keep'},
       }),
     });
+    if (currentSlug !== slug) return;
     state.reference_replica = res.replica;
+    replicaDraft = null;
     if (res.needs_agent_handoff) {
-      await copyText(res.handoff_prompt || '', '已保存复刻要求并复制给反重力 / 对话 Agent，发回对话即可写出有血有肉的复刻剧本');
+      showHandoff(res.handoff_prompt);
+      toast('复刻要求已保存');
+    } else {
       scriptSubView = 'workshop';
-      refDrawerOpen = true;
-      await load(currentSlug);
-      return;
+      toast('AI 助手正在撰写复刻剧本');
     }
-    scriptSubView = 'workshop';
-    refDrawerOpen = true;
-    toast(res.message || 'AI 正在吃透原片撰写复刻剧本…');
-    await load(currentSlug);
+    await load(slug);
   } catch (err) {
     toast(err.message || '启动原片复刻失败');
-  }
+  } finally { if (currentSlug === slug) routeSaving = false; }
 }
 
 async function polishReplicaScript() {
@@ -1246,7 +1435,7 @@ async function polishReplicaScript() {
       body: JSON.stringify({ project: currentSlug, action: 'polish', feedback }),
     });
     if (res.needs_agent_handoff) {
-      copyText(res.handoff_prompt || '', '未绑定 Codex：已复制复刻精修指令给反重力 / 对话 Agent');
+      copyText(res.handoff_prompt || '', '未绑定 Codex：已复制复刻精修指令给对话中的 AI 助手');
       return;
     }
     toast(res.message || '正在后台精修复刻剧本…');
@@ -1256,39 +1445,23 @@ async function polishReplicaScript() {
   }
 }
 
-async function disableReplicaMode() {
-  if (!currentSlug || isOffline()) return;
-  try {
-    const res = await readApi('/api/reference-replica', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project: currentSlug, action: 'disable' }),
-    });
-    state.reference_replica = res.replica;
-    toast(res.message || '已退出原片复刻模式');
-    await load(currentSlug);
-  } catch (err) {
-    toast(err.message || '关闭原片复刻失败');
-  }
-}
-
 function renderActiveReplicaBanner() {
   const rep = activeReplica();
   if (!rep) return '';
   const locked = Boolean(state?.manifest?.project?.script_locked);
-  const label = rep.profile === 'reskin' ? '换壳复刻' : '原味高保真复刻';
+  const label = rep.profile === 'reskin' ? '换设定复刻' : '原味复刻';
   const isCodex = state?.script_workshop?.execution_mode === 'codex';
   const hasBody = Boolean(state?.script_pack?.has_body);
   const isRunning = state?.script_workshop?.active_job?.status === 'running';
   return `<div class="replica-banner">
     <div>
-      <strong>原片复刻模式 · ${esc(label)}（参考原片 ${rep.shot_map?.length || 0} 个拉片切点，按 AI 制片规律有机归并）</strong>
-      <div class="muted" style="font-size:12px">纯文本复刻护栏生效：由 AI 吃透原片写出有血有肉的真实剧本，绝不把原片帧喂给模型；暗房各环节支持随时切换原片帧并排视觉对照。</div>
+      <strong>${esc(label)} · 参考原片 ${rep.shot_map?.length || 0} 镜</strong>
+      <div class="muted" style="font-size:12px">原片画面可在导演台并排对照。</div>
     </div>
     ${!isOffline() ? `<div class="toolbar">
       ${!locked && isCodex ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="polishReplicaScript()">${isRunning ? 'AI 撰写中…' : (hasBody ? 'AI 精修复刻剧本' : 'AI 撰写复刻剧本')}</button>` : ''}
-      ${!locked ? `<button type="button" onclick="copyText(state.reference_replica?.handoff_prompt || '', '已复制原片复刻撰写指令给反重力 / 对话 Agent')">复制给反重力 / 对话 Agent 撰写</button>` : ''}
-      ${!locked ? `<button type="button" onclick="disableReplicaMode()">退出复刻模式</button>` : ''}
+      ${!locked ? `<button type="button" onclick="copyText(state.reference_replica?.handoff_prompt || '', '已复制原片复刻撰写指令给对话中的 AI 助手')">复制给对话中的 AI 助手 撰写</button>` : ''}
+      ${!locked ? `<button type="button" onclick="chooseReferenceRoute('free')">退出复刻模式</button>` : ''}
     </div>` : ''}
   </div>`;
 }
@@ -1309,58 +1482,33 @@ function renderCompactReplicaCompare(shot, label = '原片对照') {
 }
 
 function renderReplicaPanel(file, bd) {
-  const locked = Boolean(state?.manifest?.project?.script_locked);
-  const existing = activeReplica();
-  const isReskin = replicaProfileChoice === 'reskin';
-  const sameSource = existing && existing.source_file === file;
-  const ov = (sameSource ? existing.overrides : null) || {};
-  const savedNote = sameSource ? (existing.note || '') : '';
-  const isCodex = state?.script_workshop?.execution_mode === 'codex';
-  const isRunning = state?.script_workshop?.active_job?.status === 'running';
-  return `<div class="replica-panel" id="replicaPanel">
-    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-      <div>
-        <strong style="font-size:15px">路线 A · AI 吃透原片复刻剧本（有机复刻，不机械拼表）</strong>
-        <div class="muted" style="font-size:12.5px">由 AI 真正消化上方 ${bd.shots?.length || 0} 镜的画面细节、光影质感、节奏呼吸与情绪转折，重写成<strong>有血有肉、适合 AI 生图与 Seedance 连拍</strong>的可拍剧本（自动归并零碎快切，不生硬锁死 30 个切点）；严格走纯文本复刻护栏，绝不把原片帧喂给模型。</div>
-      </div>
-      <span class="pill ok">AI 导演重塑 · 纯文本护栏</span>
-    </div>
-    <div class="segmented" role="group" aria-label="原片复刻档位">
-      <button type="button" class="${!isReskin ? 'active' : ''}" onclick="replicaProfileChoice='faithful';renderScriptRoom()">原味高保真复刻（忠实还原人物气质、场面与节奏）</button>
-      <button type="button" class="${isReskin ? 'active' : ''}" onclick="replicaProfileChoice='reskin';renderScriptRoom()">换壳复刻（保留镜头语言与情绪节奏，换人物/画风/场景）</button>
-    </div>
-    <div class="ws-field">
-      <label for="repDirectorNote">给 AI 导演的复刻微调说明（可选，用自然语言随便说）</label>
-      <textarea id="repDirectorNote" rows="2" placeholder="${isReskin ? '例如：保留原片的悬疑反转节奏和关键特写，但把主角换成 50 岁修表匠父女，把结尾改得更克制留白…' : '例如：忠实还原原片的压抑氛围和黄金 3 秒开场，把人物动作与潜台词写得更细腻，零碎闪切帮我合并成流畅可拍镜组…'}">${esc(savedNote)}</textarea>
-    </div>
-    ${isReskin ? `<div class="ws-form-grid">
-      <div class="ws-field"><label for="repStyleOverride">新画风（可选，留空沿用原片质感）</label><input id="repStyleOverride" value="${esc(ov.style_override || '')}" placeholder="例如：国漫三维写实电影质感 / 胶片霓虹质感"></div>
-      <div class="ws-field"><label for="repActorSwap">替换角色形象（建议 1–3 人）</label><input id="repActorSwap" value="${esc(ov.actor_swap || '')}" placeholder="例如：白发退休修表匠、背帆布包的年轻女儿"></div>
-      <div class="ws-field"><label for="repSpaceSwap">替换场景外壳（保留原机位与纵深）</label><input id="repSpaceSwap" value="${esc(ov.space_swap || '')}" placeholder="例如：雨夜老巷 24 小时便利店"></div>
-      <div class="ws-field"><label for="repPropSwap">替换核心连戏道具</label><input id="repPropSwap" value="${esc(ov.prop_swap || '')}" placeholder="例如：旧怀表（停走 → 突然走动）"></div>
-    </div>` : ''}
-    <div class="ws-form-grid">
-      <div class="ws-field">
-        <label for="repDialoguePolicy">台词处理策略</label>
-        <select id="repDialoguePolicy">
-          <option value="keep" ${(ov.dialogue_policy || 'keep') === 'keep' ? 'selected' : ''}>忠实承接原片台词与停顿节奏</option>
-          <option value="rewrite_same_beat" ${ov.dialogue_policy === 'rewrite_same_beat' ? 'selected' : ''}>同节拍重写鲜活口语（贴合新外壳）</option>
-          <option value="silent" ${ov.dialogue_policy === 'silent' ? 'selected' : ''}>无台词（纯动作、眼神与实景音效复刻）</option>
-        </select>
-      </div>
-    </div>
-    <div class="toolbar">
-      ${locked
-        ? '<span class="muted">当前剧目已锁本；如需切换复刻配置，请新建剧目或查看下方剧本。</span>'
-        : (isCodex
-            ? `<button type="button" class="btn-ok" ${isRunning ? 'disabled' : ''} onclick="createReplicaFromBreakdown('${esc(file)}')">${isRunning ? 'AI 正在撰写复刻剧本…' : '由 AI 吃透原片撰写复刻剧本 →'}</button>`
-            : `<button type="button" class="btn-ok" onclick="createReplicaFromBreakdown('${esc(file)}')">保存复刻要求并复制给反重力 / 对话 Agent 撰写 →</button>`)}
-    </div>
-  </div>`;
+  if (isOffline() || state.manifest.project.script_locked) return '';
+  const draft = referenceDraft(file);
+  const choices = [['faithful','原味复刻','沿用原片的人物气质、场面与节奏'],
+    ['reskin','换设定复刻','保留镜头节奏，换人物、场景或道具'], ['free','自由原创','把原片留作参考，从自己的点子开始']];
+  const reskin = draft.profile === 'reskin';
+  const dirs = bd.adaptation_blueprint?.directions || [];
+  const names = {repStyleOverride:'新画风',repActorSwap:'替换角色',repSpaceSwap:'替换场景',repPropSwap:'替换道具'};
+  return `<section class="card" id="replicaPanel"><h3>这部片子怎么写？</h3>
+    <div class="route-choice-grid" role="group" aria-label="创作方式">${choices.map(([profile,label,hint])=>
+      `<button type="button" data-route="${profile}" aria-pressed="${draft.profile === profile}" onclick="chooseReferenceRoute(this.dataset.route)">
+        <strong>${label}</strong><small>${hint}</small></button>`).join('')}</div>
+    ${draft.profile === 'free' ? '<button onclick="chooseReferenceRoute(\'free\')">打开原创简报</button>' : `
+    ${reskin && dirs.length ? `<div class="toolbar"><span class="muted">一键填入灵感</span>${dirs.map((d,i)=>
+      `<button type="button" data-direction="${i}" onclick="applyReferenceDirection(${i})">${esc(d.title || '方案 '+(i+1))}</button>`).join('')}</div>` : ''}
+    <label class="ws-field">导演微调说明<textarea id="repDirectorNote" rows="2" placeholder="写下你想保留或调整的细节">${esc(draft.note)}</textarea></label>
+    ${reskin ? `<div class="ws-form-grid">${Object.entries(names).map(([id,label])=>
+      `<label class="ws-field">${label}<input id="${id}" value="${esc(draft.overrides[replicaFields[id]] || '')}"></label>`).join('')}</div>` : ''}
+    <label class="ws-field">台词处理<select id="repDialoguePolicy">
+      ${[['keep','保留原片台词节奏'],['rewrite_same_beat','按同样节奏重写'],['silent','仅用动作与实景音效']].map(([v,label])=>
+        `<option value="${v}" ${(draft.overrides.dialogue_policy || 'keep') === v ? 'selected' : ''}>${label}</option>`).join('')}
+    </select></label><div class="toolbar"><button type="button" onclick="createReplicaFromBreakdown(selectedRefFile)" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>${state.capabilities?.codex ? '按此方向起草剧本' : '保存要求并交给 AI 助手'}</button></div>`}
+    </section>`;
 }
 
 function refreshReferenceAnalyses() {
   if (document.hidden || view !== 'script' || !currentSlug || isOffline()) return;
+  if (referenceRenderPending && !busyForRefresh()) { renderScriptRoom(); return; }
   const refVids = state?.reference_videos || [];
   const activeFile = selectedRefFile && refVids.some(v => v.file === selectedRefFile)
     ? selectedRefFile
@@ -1382,12 +1530,12 @@ async function refreshWorkshopState() {
   const slug = currentSlug;
   try {
     const ws = await readApi('/api/script-workshop?' + new URLSearchParams({ project: slug }), { cache: 'no-store' });
-    if (currentSlug !== slug) return;
+    if (currentSlug !== slug || busyForRefresh()) return;
     const prevStatus = state?.script_workshop?.active_job?.status;
     state.script_workshop = ws;
     if (prevStatus === 'running' && ws.active_job?.status !== 'running') {
-      toast(ws.active_job?.message || '剧本工坊状态已更新');
-      await load(slug);
+      toast(ws.active_job?.message || '剧本创作进度已更新', true);
+      await load(slug, true);
       return;
     }
     if (view === 'script' && !busyForRefresh()) renderScriptRoom();
@@ -1396,14 +1544,18 @@ async function refreshWorkshopState() {
 
 async function postWorkshop(payload, successToast = '') {
   if (!currentSlug || isOffline()) return null;
+  const slug = currentSlug;
   try {
     const res = await readApi('/api/script-workshop', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ project: currentSlug, ...payload }),
     });
+    if (currentSlug !== slug) return null;
     if (payload.action === 'diff_versions') return res;
     state.script_workshop = res;
+    if (payload.action === 'save_outline' || payload.outline || payload.action === 'set_step') outlineDraftDirty = false;
+    if (payload.action === 'set_step' && res.step !== 3) scriptEditMode = false;
     if (payload.action === 'accept_candidate' || payload.action === 'restore_version') {
       await load(currentSlug);
     } else {
@@ -1513,6 +1665,7 @@ function addOutlineRow(kind) {
   else if (kind === 'prop') ol.props.push({ id: `PRP-${String(ol.props.length + 1).padStart(2, '0')}`, name: '', s0: '', s1: '' });
   else if (kind === 'act') ol.acts.push({ act_id: String(ol.acts.length + 1).padStart(2, '0'), title: `第 ${String(ol.acts.length + 1).padStart(2, '0')} 幕`, hook_3s: '', beats: [{ beat_id: 'B01', phase: '起势', summary: '', visual_subtext: '', dialogue_hint: '' }], ending: '', handoff_4d: ws.script_locked ? { appearance: '', emotion_voice: '', blocking_gaze: '', space_prop: '' } : null });
   ws.outline = ol;
+  outlineDraftDirty = true;
   renderScriptRoom();
 }
 
@@ -1524,6 +1677,7 @@ function addOutlineBeat(actIdx) {
   if (!act) return;
   act.beats.push({ beat_id: `B${String(act.beats.length + 1).padStart(2, '0')}`, phase: '推进', summary: '', visual_subtext: '', dialogue_hint: '' });
   ws.outline = ol;
+  outlineDraftDirty = true;
   renderScriptRoom();
 }
 
@@ -1536,6 +1690,7 @@ function removeOutlineItem(kind, idx, subIdx = -1) {
   else if (kind === 'prop') ol.props.splice(idx, 1);
   else if (kind === 'beat' && ol.acts[idx]) ol.acts[idx].beats.splice(subIdx, 1);
   ws.outline = ol;
+  outlineDraftDirty = true;
   renderScriptRoom();
 }
 
@@ -1557,7 +1712,13 @@ async function openVersionDiff() {
   }
 }
 
-function renderQaBanner(qa, title = '剧本制片分级体检') {
+const scriptChecks = {
+  MISSING_FIXED_STYLE:'用一句话写清全片的画面风格。', MISSING_ASSET_STYLE:'补充角色和道具底图的风格。',
+  MISSING_CAST:'写下主要人物和他们说话的特点。', MISSING_SPACE:'写明故事发生的主要场景。',
+  MISSING_SCRIPT_BEATS:'补充本幕的开场、转折与收尾。', MISSING_ADAPTATION_TABLE:'补充哪些原片节奏会保留、哪些内容会改编。'
+};
+function scriptCheckMessage(item) { return scriptChecks[item.code] || item.message; }
+function renderQaBanner(qa, title = '剧本检查') {
   if (!qa) return '';
   const p0 = qa.p0 || [];
   const p1 = qa.p1 || [];
@@ -1565,16 +1726,16 @@ function renderQaBanner(qa, title = '剧本制片分级体检') {
   const stats = qa.stats || {};
   return `<div class="ws-qa-box ${cls}">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-      <strong>${esc(title)} · ${qa.ok ? 'P0 必检全通过' : `存在 ${p0.length} 项 P0 缺失`}</strong>
+      <strong>${esc(title)} · ${qa.ok ? '关键内容齐全' : `存在 ${p0.length} 项待补齐`}</strong>
       <span class="pills">
-        <span class="pill ${qa.ok ? 'ok' : 'bad'}">P0=${p0.length}</span>
-        <span class="pill ${p1.length ? 'warn' : 'ok'}">P1建议=${p1.length}</span>
+        <span class="pill ${qa.ok ? 'ok' : 'bad'}">必补 ${p0.length}</span>
+        <span class="pill ${p1.length ? 'warn' : 'ok'}">建议 ${p1.length}</span>
         ${stats.actors ? `<span class="pill">角色 ${stats.actors}</span>` : ''}
         ${stats.spaces ? `<span class="pill">空间 ${stats.spaces}</span>` : ''}
         ${stats.props ? `<span class="pill">道具 ${stats.props}</span>` : ''}
       </span>
     </div>
-    ${p0.map(item => `<div class="bad" style="font-size:13px">• [必补] ${esc(item.message)}</div>`).join('')}
+    ${p0.map(item => `<div class="bad" style="font-size:13px">• ${esc(scriptCheckMessage(item))}</div>`).join('')}
     ${p1.map(item => `<div class="muted" style="font-size:12.5px">• [制片建议] ${esc(item.message)}</div>`).join('')}
   </div>`;
 }
@@ -1591,32 +1752,18 @@ function renderBreakdownRoom() {
   const bd = analysis?.breakdown || null;
   const status = analysis?.status || (activeVid ? 'loading' : 'idle');
 
-  const uploadBox = isOffline() ? '' : `<div class="dropzone" id="refVideoDropzone" onclick="document.getElementById('refVideoInput').click()" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropReferenceVideo(event,this)">
-    <div>${refVids.length ? '追加 / 上传新的对标参考视频' : '拖拽或点击上传对标参考视频'}</div>
-    <div class="muted" style="margin-top:4px">支持 MP4 / MOV / WebM / MKV，支持真实镜头切分 + 声音/字幕分层取证 + 5 大制片模块结构化拆解</div>
-    <input type="file" id="refVideoInput" accept=".mp4,.mov,.webm,.mkv,video/*" style="display:none" onclick="event.stopPropagation()" onchange="uploadReferenceVideo(this.files?.[0]);this.value=''">
-  </div>`;
-
-  if (!activeVid) {
-    return `<div class="card" style="display:grid;gap:14px">
-      <h3><span>对标拉片室</span><span class="pill">2.0 结构化拉片</span></h3>
-      <p class="muted">上传一条参考视频后，暗房会自动检测真实镜头切点、抽取高清镜头帧并提取字幕/音频静音节拍，输出 5 大制片模块与「留骨架/换血肉」改编蓝图。</p>
-      ${uploadBox}
-    </div>`;
-  }
-
+  if (!activeVid) return '';
   const selectorHtml = `<div class="ref-selector-bar">
     ${refVids.map(v => {
       const sum = summaries[v.file] || {};
       const badge = sum.has_breakdown ? ` · ${sum.shot_count || 0}镜已拆` : (sum.has_evidence ? ` · ${sum.shot_count || 0}镜待拆` : '');
-      return `<button type="button" class="ref-pill-btn ${v.file === activeVid.file ? 'active' : ''}" onclick="selectedRefFile='${esc(v.file)}';breakdownEditMode=false;breakdownMdMode=false;renderScriptRoom();">${esc(v.name)}<small class="muted">${esc(badge)}</small></button>`;
+      return `<button type="button" class="ref-pill-btn ${v.file === activeVid.file ? 'active' : ''}" data-reference="${esc(v.file)}" onclick="selectReferenceFile(this.dataset.reference)">${esc(v.name)}<small class="muted">${esc(badge)}</small></button>`;
     }).join('')}
-    ${!isOffline() ? `<label class="file-button" style="margin-left:auto">上传新原片<input type="file" accept=".mp4,.mov,.webm,.mkv,video/*" onchange="uploadReferenceVideo(this.files?.[0]);this.value=''"></label>` : ''}
   </div>`;
 
   const tsLabel = transcriptSourceLabels[bd?.transcript_source || evidence?.transcript_source || 'none'] || '仅画面证据';
   const isBusy = status === 'queued' || status === 'running';
-  const isCodex = analysis?.execution_mode === 'codex';
+  const isCodex = state.capabilities?.codex && state.capabilities.ffmpeg && analysis?.execution_mode === 'codex';
 
   const leftRail = `<aside class="breakdown-rail">
     <div class="card" style="display:grid;gap:10px">
@@ -1638,16 +1785,15 @@ function renderBreakdownRoom() {
           <textarea id="bdTranscriptInput" rows="3" placeholder="若原片无内嵌字幕，可粘贴对白或导入 SRT，模型将精准对齐到每个镜头…">${esc(evidence?.transcript_text || '')}</textarea>
         </div>
         <div class="toolbar">
-          <button type="button" onclick="extractReferenceEvidence('${esc(activeVid.file)}')" ${isBusy ? 'disabled' : ''}>${evidence ? '重新抽取镜头证据' : '抽取镜头证据'}</button>
+          <button type="button" onclick="extractReferenceEvidence(selectedRefFile)" ${isBusy || !state.capabilities?.ffmpeg ? 'disabled title="抽帧需要本机 FFmpeg"' : ''}>${evidence ? '重新抽取镜头证据' : '抽取镜头证据'}</button>
           ${isCodex
-            ? `<button type="button" class="btn-accent" onclick="triggerReferenceAnalysis('${esc(activeVid.file)}', ${Boolean(bd || analysis?.legacy_report)})" ${isBusy ? 'disabled' : ''}>${isBusy ? '后台拆解中…' : (bd ? '重新结构化拆解' : '开始 2.0 拆解')}</button>`
-            : `<button type="button" class="btn-accent" onclick="copyText(getCachedAnalysis('${esc(activeVid.file)}')?.handoff_prompt || '', '已复制反重力/对话 Agent 拆解指令')">复制给反重力 / 对话 Agent 拆解</button>`}
+            ? `<button type="button" class="btn-accent" onclick="triggerReferenceAnalysis(selectedRefFile, ${Boolean(bd || analysis?.legacy_report)})" ${isBusy ? 'disabled' : ''}>${isBusy ? '后台拆解中…' : (bd ? '重新结构化拆解' : '开始 2.0 拆解')}</button>`
+            : `<button type="button" onclick="showHandoff(getCachedAnalysis(selectedRefFile)?.handoff_prompt || computeNextStep().prompt)">交给 AI 助手拆解</button>`}
         </div>
-        ${isCodex && analysis?.handoff_prompt ? `<button type="button" class="quiet" style="text-align:left;font-size:12px" onclick="copyText(getCachedAnalysis('${esc(activeVid.file)}')?.handoff_prompt || '', '已复制对话 Agent 接力指令')">也可复制指令给反重力 / 对话 Agent 接力</button>` : ''}
+        ${isCodex && analysis?.handoff_prompt ? `<button type="button" class="quiet" style="text-align:left;font-size:12px" onclick="copyText(getCachedAnalysis(selectedRefFile)?.handoff_prompt || '', '已复制对话 Agent 接力指令')">也可复制指令给对话中的 AI 助手 接力</button>` : ''}
         <p class="muted" style="font-size:12.5px;margin:0" role="status">${esc(analysis?.message || (status === 'loading' ? '正在读取拆解状态…' : '准备就绪'))}</p>
       ` : ''}
     </div>
-    ${uploadBox ? `<div class="card">${uploadBox}</div>` : ''}
   </aside>`;
 
   let rightMain = '';
@@ -1657,29 +1803,27 @@ function renderBreakdownRoom() {
     const shots = bd.shots || [];
     const dna = bd.visual_dna_and_subtraction || {};
     const stats = dna.editing_stats || {};
-    const adapt = bd.adaptation_blueprint || {};
-    const dirs = adapt.directions || [];
 
     const topTools = `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
       <div>
-        <strong>2.0 结构化拉片交付物</strong>
-        <div class="muted" style="font-size:12px">已双格式落盘：<code>${esc(analysis?.files?.md || 'reference/breakdown/')}</code> · 模型：${esc(bd.model || 'Agent/手动')}</div>
+        <strong>参考片拆解笔记</strong>
+        <div class="muted">${shots.length} 个镜头 · ${beats.length} 个节拍</div>
       </div>
       <div class="toolbar">
         ${!isOffline() ? `<button type="button" onclick="breakdownMdMode=false;breakdownEditMode=!breakdownEditMode;renderScriptRoom()">${breakdownEditMode ? '取消行内编辑' : '行内编辑逐镜表'}</button>` : ''}
-        ${!isOffline() && breakdownEditMode ? `<button type="button" class="btn-ok" onclick="saveBreakdownInlineEdits('${esc(activeVid.file)}')">保存拉片修订</button>` : ''}
+        ${!isOffline() && breakdownEditMode ? `<button type="button" class="btn-ok" onclick="saveBreakdownInlineEdits(selectedRefFile)">保存拉片修订</button>` : ''}
         ${!isOffline() ? `<button type="button" onclick="breakdownEditMode=false;breakdownMdMode=!breakdownMdMode;renderScriptRoom()">${breakdownMdMode ? '返回可视化视图' : '编辑 Markdown 原文'}</button>` : ''}
-        <button type="button" onclick="copyText(getCachedAnalysis('${esc(activeVid.file)}')?.report || '', '已复制完整 Markdown 拉片报告')">复制报告</button>
+        <button type="button" onclick="copyText(getCachedAnalysis(selectedRefFile)?.report || '', '已复制完整 Markdown 拉片报告')">复制报告</button>
       </div>
     </div>`;
 
     if (breakdownMdMode) {
       rightMain = `${topTools}<div class="card" style="display:grid;gap:10px">
-        <h3><span>编辑 Markdown 拉片报告</span><span class="muted">${esc(analysis?.files?.md || '')}</span></h3>
+        <h3><span>编辑 Markdown 拉片报告</span></h3>
         <textarea id="bdMdEditor" class="script-editor" style="min-height:460px">${esc(analysis?.report || '')}</textarea>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button type="button" onclick="breakdownMdMode=false;renderScriptRoom()">取消</button>
-          <button type="button" class="btn-ok" onclick="saveBreakdownMarkdownEdit('${esc(activeVid.file)}')">保存 Markdown</button>
+          <button type="button" class="btn-ok" onclick="saveBreakdownMarkdownEdit(selectedRefFile)">保存 Markdown</button>
         </div>
       </div>`;
     } else {
@@ -1698,7 +1842,7 @@ function renderBreakdownRoom() {
       </div>`;
 
       const m2 = `<div class="card" style="display:grid;gap:10px">
-        <h3><span>2. 叙事节拍骨架（Beats）</span><span class="pill">${beats.length} 个节拍</span></h3>
+        <h3><span>2. 叙事节奏</span><span class="pill">${beats.length} 个节拍</span></h3>
         <div class="bd-beat-grid">${beats.map(b => `<div class="bd-beat-card">
           <div style="display:flex;justify-content:space-between;gap:6px;align-items:center">
             <strong>${esc(b.beat_id)} · ${esc(b.phase)}</strong>
@@ -1734,7 +1878,7 @@ function renderBreakdownRoom() {
       </div>`;
 
       const m4 = `<div class="card" style="display:grid;gap:8px">
-        <h3><span>4. 视听风格 DNA 与 AI 制片减法建议</span></h3>
+        <h3><span>4. 画面、声音与拍摄建议</span></h3>
         <div class="bd-kpi-grid">
           <div class="bd-kpi"><small>总镜头数</small><strong>${stats.shot_count ?? shots.length} 镜</strong></div>
           <div class="bd-kpi"><small>平均镜长</small><strong>${stats.avg_shot_sec ?? '—'}s</strong></div>
@@ -1747,31 +1891,12 @@ function renderBreakdownRoom() {
         ${(dna.ai_subtraction_advice || []).length ? `<div><strong>AI 制片减法建议：</strong><ul>${dna.ai_subtraction_advice.map(a => `<li>${esc(a)}</li>`).join('')}</ul></div>` : ''}
       </div>`;
 
-      const m5 = `${!isOffline() ? renderReplicaPanel(activeVid.file, bd) : ''}<div class="card" style="display:grid;gap:12px">
-        <h3><span>路线 B · 改编蓝图（留骨架 vs 换血肉）</span><span class="pill ok">点选仅预填，不盲写</span></h3>
-        <div class="ws-form-grid">
-          <div><strong>建议保留的节奏骨架</strong><ul>${(adapt.keep_skeleton || []).map(k => `<li>${esc(k)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>
-          <div><strong>建议替换的血肉维度</strong><ul>${(adapt.swap_dimensions || []).map(s => `<li>${esc(s)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>
-        </div>
-        <div class="bd-dir-grid">${dirs.map(d => `<article class="bd-dir-card">
-          <h4>${esc(d.title || d.id)}</h4>
-          <p style="font-size:13px;margin:0">${esc(d.premise || '')}</p>
-          ${d.target_space ? `<div class="muted" style="font-size:12px">收敛单空间：${esc(d.target_space)}</div>` : ''}
-          ${d.core_prop ? `<div class="muted" style="font-size:12px">核心道具：${esc(d.core_prop)}</div>` : ''}
-          ${d.hook_idea ? `<div class="muted" style="font-size:12px">黄金 3 秒钩子：${esc(d.hook_idea)}</div>` : ''}
-          ${!isOffline() ? `<div class="bd-dir-foot"><button type="button" class="btn-accent" onclick="sendDirectionToWorkshop('${esc(activeVid.file)}','${esc(d.id)}')">带入新剧本工坊（预填配置）</button></div>` : ''}
-        </article>`).join('') || '<p class="muted">暂无具体改编方向，可直接前往新剧本工坊自由配置。</p>'}</div>
-      </div>`;
-
-      rightMain = topTools + (!isOffline() ? `<div class="replica-banner"><span>拆解已完成（${shots.length} 个拉片切点）：想让 AI 吃透原片写出有血有肉的复刻剧本？</span><button type="button" class="btn-ok" onclick="byId('replicaPanel')?.scrollIntoView({behavior:'smooth',block:'center'})">前往 AI 原片复刻 ↓</button></div>` : '') + m1 + m2 + m3 + m4 + m5;
+      rightMain = renderReplicaPanel(activeVid.file, bd) + topTools + m1 + m2 + m3 + m4;
     }
   } else if (evidence) {
     rightMain = `<div class="card" style="display:grid;gap:12px">
       <h3><span>镜头证据包已就绪 · 等待模型拉片</span><span class="pill ok">${evidence.shots?.length || 0} 个真实切镜</span></h3>
-      <div class="ws-handoff-banner">
-        <span>已提取真实切镜高清帧（<code>S01–S${String(evidence.shots?.length || 0).padStart(2, '0')}</code>）与声音/字幕线索。${isCodex ? '可点击左侧「开始 2.0 拆解」后台自动拉片，或交给当前对话 Agent。' : '在反重力中直接点击复制接力指令发回对话，反重力模型会亲自看这些高清帧并写回 5 大制片模块！'}</span>
-        ${!isOffline() ? `<button type="button" class="btn-accent" onclick="copyText(getCachedAnalysis('${esc(activeVid.file)}')?.handoff_prompt || '', '已复制反重力/对话 Agent 拆解指令')">复制给反重力 / 对话 Agent</button>` : ''}
-      </div>
+      <p class="muted">已提取镜头画面与声音线索，可以交给 AI 助手整理拆解笔记。</p>
       <div class="bd-frame-strip">${(evidence.shots || []).map(s => `<div class="bd-frame-chip">
         <img loading="lazy" src="${esc(fileUrl(s.frame_file))}" alt="${esc(s.shot_id)}" data-zoom-src="${esc(fileUrl(s.frame_file))}" data-zoom-caption="${esc(s.shot_id)} (${Number(s.start_sec).toFixed(2)}s–${Number(s.end_sec).toFixed(2)}s)" onclick="openZoomEl(this)">
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
@@ -1788,7 +1913,7 @@ function renderBreakdownRoom() {
   } else {
     rightMain = `<div class="card" style="display:grid;gap:10px">
       <h3><span>尚未拆解这条对标原片</span></h3>
-      <p class="muted">先点击左侧「抽取镜头证据」（零模型依赖，几秒完成真实切镜和高清帧落盘），随后可使用绑定 Codex 模型后台拆解，或一键复制给反重力 / 对话 Agent 看图拉片。</p>
+      <p class="muted">下载好的参考片可以在这里逐镜拆解。${state.capabilities?.ffmpeg ? '先抽取镜头画面，再交给 AI 助手整理。' : '本机暂时无法抽帧，可以通过顶部交接卡交给 AI 助手。'}</p>
       ${(state.contact_sheets || []).length ? `<div><strong>已有接触表参考：</strong><div class="mood-strip" style="margin-top:8px">${state.contact_sheets.map(x => `<div class="mood-item" style="min-width:140px"><img src="${fileUrl(x.file)}" alt="${esc(x.name)}" data-zoom-src="${esc(fileUrl(x.file))}" data-zoom-caption="接触表 · ${esc(x.name)}" onclick="openZoomEl(this)"><div class="muted">${esc(x.name)}</div></div>`).join('')}</div></div>` : ''}
     </div>`;
   }
@@ -1808,7 +1933,7 @@ function renderReferenceQuickDrawer() {
     return `<aside class="ws-drawer"><div class="card">
       <h3><span>原片速查抽屉</span><button type="button" onclick="refDrawerOpen=false;renderScriptRoom()">收起</button></h3>
       <p class="muted">尚未完成 <code>${esc(refFile.split('/').pop())}</code> 的 2.0 结构化拉片。</p>
-      <button type="button" onclick="scriptSubView='breakdown';selectedRefFile='${esc(refFile)}';renderScriptRoom()">前往对标拉片室</button>
+      <button type="button" data-reference="${esc(refFile)}" onclick="selectReferenceFile(this.dataset.reference)">前往对标拉片室</button>
     </div></aside>`;
   }
   return `<aside class="ws-drawer">
@@ -1848,21 +1973,13 @@ function renderWorkshopStep1(ws) {
   const checkedSet = new Set(brief.keep_items || []);
   const swap = brief.swap_items || {};
   const isRunning = ws.active_job?.status === 'running';
-  const isCodex = ws.execution_mode === 'codex';
+  const isCodex = state.capabilities?.codex && ws.execution_mode === 'codex';
 
   return `<div class="card" style="display:grid;gap:14px">
-    <h3><span>Step 1 · 创作简报与对标「留骨架 / 换血肉」配置</span><span class="pill ${locked ? 'ok' : 'info'}">${locked ? `锁本后滚动追加第 ${esc(brief.target_act || ws.next_act_id)} 幕` : (brief.mode === 'adaptation' ? '入口 A · 对标改编' : '入口 B · 原创共创')}</span></h3>
-    ${locked ? `<div class="ws-qa-box pass"><strong style="font-size:13px">已锁定前幕受只读保护</strong><div class="muted" style="font-size:12.5px">当前处于连载滚动扩写模式：系统将自动读取已锁前幕与实体档案，为第 ${esc(brief.target_act || ws.next_act_id)} 幕生成跨幕 4 维交接卡并安全追加，绝不破坏已过审集数。</div></div>` : ''}
+    <h3><span>创作简报</span>${locked ? `<span class="pill">续写第 ${esc(ws.next_act_id)} 幕</span>` : ''}</h3>
+    ${locked ? `<div class="ws-qa-box pass"><strong style="font-size:13px">已锁定前幕受只读保护</strong><div class="muted">新幕单独编写，前面已经锁定的内容会保留。</div></div>` : ''}
     <div class="ws-form-grid">
-      <div class="ws-field">
-        <label for="wsMode">创作入口</label>
-        <select id="wsMode" ${locked ? 'disabled' : ''} onchange="state.script_workshop.brief.mode=this.value;renderScriptRoom()">
-          ${locked
-            ? `<option value="append_act" selected>锁本后追加新幕（第 ${esc(brief.target_act || ws.next_act_id)} 幕）</option>`
-            : `<option value="original" ${brief.mode === 'original' ? 'selected' : ''}>原创剧目（从点子共创）</option>
-               <option value="adaptation" ${brief.mode === 'adaptation' ? 'selected' : ''}>对标视频改编（留骨架 / 换血肉）</option>`}
-        </select>
-      </div>
+      ${locked ? '<input type="hidden" id="wsMode" value="append_act">' : ''}
       ${locked ? `<div class="ws-field"><label for="wsTargetAct">追加幕号</label><input id="wsTargetAct" value="${esc(brief.target_act || ws.next_act_id)}"></div>` : ''}
       <div class="ws-field">
         <label for="wsDuration">目标时长</label>
@@ -1890,9 +2007,9 @@ function renderWorkshopStep1(ws) {
       <div class="ws-field"><label for="wsTone">情绪基调</label><input id="wsTone" placeholder="例如：克制压抑 → 微释怀 / 冷峻悬疑" value="${esc(brief.tone || '')}"></div>
       <div class="ws-field"><label for="wsStyleHint">视觉与质感偏好</label><input id="wsStyleHint" placeholder="例如：35mm 实拍负片质感、冷青暗部配 2700K 暖钨丝灯" value="${esc(brief.style_hint || '')}"></div>
     </div>
-    ${brief.mode === 'adaptation' || refFile ? `<div class="ws-adapt-box">
+    ${!activeReplica() && brief.mode === 'adaptation' ? `<div class="ws-adapt-box">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <strong>对标改编控制：显式勾选「留骨架 vs 换血肉」</strong>
+        <strong>从参考片中保留什么</strong>
         <div class="toolbar">
           <select id="wsRefSelect" onchange="state.script_workshop.brief.reference_file=this.value;renderScriptRoom()">
             <option value="">不关联对标原片</option>
@@ -1908,8 +2025,8 @@ function renderWorkshopStep1(ws) {
       <div class="ws-form-grid">
         <div class="ws-field"><label for="wsSwapTheme">替换题材 / 冲突外壳</label><input id="wsSwapTheme" value="${esc(swap.theme || '')}" placeholder="例如：把职场冲突换成父女旧餐馆夜谈"></div>
         <div class="ws-field"><label for="wsSwapChars">替换人物关系（建议 1–2 主角）</label><input id="wsSwapChars" value="${esc(swap.characters || '')}" placeholder="例如：退休修表匠 + 返乡女儿"></div>
-        <div class="ws-field"><label for="wsSwapSpace">收敛独立单空间（1–2 处）</label><input id="wsSwapSpace" value="${esc(swap.space || '')}" placeholder="例如：雨夜老巷 24 小时便利店"></div>
-        <div class="ws-field"><label for="wsSwapProp">替换核心连戏道具（S0 → S1）</label><input id="wsSwapProp" value="${esc(swap.prop || '')}" placeholder="例如：旧怀表（停走 → 突然滴答走动）"></div>
+        <div class="ws-field"><label for="wsSwapSpace">主要场景（1–2 处）</label><input id="wsSwapSpace" value="${esc(swap.space || '')}" placeholder="例如：雨夜老巷 24 小时便利店"></div>
+        <div class="ws-field"><label for="wsSwapProp">贯穿剧情的道具和变化</label><input id="wsSwapProp" value="${esc(swap.prop || '')}" placeholder="例如：旧怀表（停走 → 突然滴答走动）"></div>
       </div>
       <div class="ws-field"><label for="wsSwapHook">黄金 3 秒钩子构想</label><input id="wsSwapHook" value="${esc(swap.hook_idea || '')}" placeholder="例如：特写裂纹屏幕突然亮起一条来自三年前的语音"></div>
       <label class="ws-check-item" style="width:fit-content"><input type="checkbox" id="wsApplySub" ${brief.apply_subtraction !== false ? 'checked' : ''}><span>启用 AI 制片减法（强制收敛人物 ≤ 3、单空间 ≤ 2，提高跨镜一致性）</span></label>
@@ -1917,41 +2034,58 @@ function renderWorkshopStep1(ws) {
     <div class="toolbar">
       <button type="button" onclick="postWorkshop({action:'save_brief',brief:collectBriefFromDom()},'创作简报已保存')">保存简报</button>
       ${isCodex
-        ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'generate_outline',brief:collectBriefFromDom()},'正在构思故事蓝图与节拍大纲…')">${isRunning ? '正在生成蓝图…' : '生成故事蓝图与大纲 → Step 2'}</button>`
-        : `<button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_brief',brief:collectBriefFromDom()});if(r)copyText(r.handoff_prompts.outline,'已保存简报并复制指令，粘贴给反重力 / 对话 Agent 即可生成大纲');})()">保存并复制给反重力 / 对话 Agent 出大纲</button>`}
-      ${isCodex ? `<button type="button" class="quiet" onclick="(async()=>{const r=await postWorkshop({action:'save_brief',brief:collectBriefFromDom()});if(r)copyText(r.handoff_prompts.outline,'已复制大纲接力指令');})()">也可交给反重力 / 对话 Agent</button>` : ''}
-      <button type="button" style="margin-left:auto" onclick="postWorkshop({action:'set_step',step:2})">查看 Step 2 蓝图</button>
+        ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'generate_outline',brief:collectBriefFromDom()},'正在构思故事蓝图与节拍大纲…')">${isRunning ? '正在生成蓝图…' : '起草故事蓝图'}</button>`
+        : `<button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_brief',brief:collectBriefFromDom()});if(r)copyText(r.handoff_prompts.outline,'已保存简报并复制指令，粘贴给对话中的 AI 助手 即可生成大纲');})()">交给 AI 助手起草大纲</button>`}
+      ${isCodex ? `<button type="button" class="quiet" onclick="(async()=>{const r=await postWorkshop({action:'save_brief',brief:collectBriefFromDom()});if(r)copyText(r.handoff_prompts.outline,'已复制大纲接力指令');})()">也可交给对话中的 AI 助手</button>` : ''}
+      <button type="button" style="margin-left:auto" onclick="postWorkshop({action:'set_step',step:2})">查看故事蓝图</button>
     </div>
     ${ws.active_job?.message && ws.active_job.kind === 'outline' ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(ws.active_job.message)}</p>` : ''}
   </div>`;
 }
 
+function createBlankOutline() {
+  const ws = state.script_workshop;
+  const act = ws.brief?.target_act || '01';
+  ws.outline = {
+    logline:'', fixed_style_sentence:'', asset_style_sentence:'', mood_and_anti_ai:'',
+    actors:[{id:'ACT-01',name:'',baseline_look:'',voice_anchor:'',ref_audio_path:''}],
+    spaces:[{id:'SPC-01',name:'',topology_and_lights:''}], props:[{id:'PRP-01',name:'',s0:'',s1:''}],
+    acts:[{act_id:act,title:'第 '+act+' 幕',hook_3s:'',ending:'',
+      beats:[{beat_id:'B01',phase:'起势',summary:'',visual_subtext:'',dialogue_hint:''}],
+      handoff_4d:ws.script_locked ? {appearance:'',emotion_voice:'',blocking_gaze:'',space_prop:''} : null}],
+    adaptation_table:[]
+  };
+  outlineDraftDirty = true;
+  renderScriptRoom();
+  byId('olLogline')?.focus({preventScroll:true});
+}
 function renderWorkshopStep2(ws) {
   const ol = ws.outline;
   const isRunning = ws.active_job?.status === 'running';
-  const isCodex = ws.execution_mode === 'codex';
+  const isCodex = state.capabilities?.codex && ws.execution_mode === 'codex';
   if (!ol) {
     return `<div class="card" style="display:grid;gap:12px">
-      <h3><span>Step 2 · 结构化故事蓝图与节拍大纲</span></h3>
-      <p class="muted">还没有生成故事蓝图。先在 Step 1 确认片核与留/换配置，再由模型先出轻量结构化蓝图（先把人物、空间、两句风格句和节拍对齐，再写完整拍摄剧本）。</p>
+      <h3><span>故事蓝图</span></h3>
+      <p class="muted">还没有故事蓝图。可以手写人物、场景和每幕的转折，也可以把简报交给 AI 助手起草。</p>
       <div class="toolbar">
-        <button type="button" onclick="postWorkshop({action:'set_step',step:1})">返回 Step 1 填写简报</button>
-        <button type="button" onclick="state.script_workshop.outline={logline:'',fixed_style_sentence:'',asset_style_sentence:'',mood_and_anti_ai:'',actors:[{id:'ACT-01',name:'',baseline_look:'',voice_anchor:'',ref_audio_path:''}],spaces:[{id:'SPC-01',name:'',topology_and_lights:''}],props:[{id:'PRP-01',name:'',s0:'',s1:''}],acts:[{act_id:ws.brief?.target_act||'01',title:'第一幕',hook_3s:'',beats:[{beat_id:'B01',phase:'起势',summary:'',visual_subtext:'',dialogue_hint:''}],ending:'',handoff_4d:ws.script_locked?{appearance:'',emotion_voice:'',blocking_gaze:'',space_prop:''}:null}],adaptation_table:[]};renderScriptRoom()">手动新建空白蓝图</button>
-        <button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.outline,'已复制给反重力 / 对话 Agent 的大纲指令')">复制给反重力 / 对话 Agent 出蓝图</button>
+        <button type="button" onclick="postWorkshop({action:'set_step',step:1})">返回创作简报</button>
+        <button type="button" onclick="createBlankOutline()">手动新建空白蓝图</button>
+        <button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.outline,'已复制给对话中的 AI 助手 的大纲指令')">交给 AI 助手起草蓝图</button>
       </div>
     </div>`;
   }
   return `<div class="card" style="display:grid;gap:14px">
-    <h3><span>Step 2 · 故事圣经与节拍大纲（先审可改，再写全文）</span><span class="pill ok">支持直接修改任意卡片</span></h3>
-    <div class="ws-field"><label for="olLogline">一句话故事核（Logline）</label><input id="olLogline" value="${esc(ol.logline || '')}"></div>
+    <h3><span>故事蓝图</span></h3>
+    <div class="ws-field"><label for="olLogline">用一句话讲故事</label><input id="olLogline" value="${esc(ol.logline || '')}"></div>
     <div class="ws-form-grid">
       <div class="ws-field"><label for="olFixedStyle">全片固定风格句（逐字复用）</label><textarea id="olFixedStyle" rows="2">${esc(ol.fixed_style_sentence || '')}</textarea></div>
-      <div class="ws-field"><label for="olAssetStyle">纯灰底资产风格句（不含环境光/夜景词）</label><textarea id="olAssetStyle" rows="2">${esc(ol.asset_style_sentence || '')}</textarea></div>
+      <div class="ws-field"><label for="olAssetStyle">角色和道具的底图风格</label><textarea id="olAssetStyle" rows="2">${esc(ol.asset_style_sentence || '')}</textarea></div>
     </div>
-    <div class="ws-field"><label for="olMood">情绪板与反 AI 糖水味约束</label><input id="olMood" value="${esc(ol.mood_and_anti_ai || '')}"></div>
+    <div class="ws-field"><label for="olMood">氛围与质感偏好</label><input id="olMood" value="${esc(ol.mood_and_anti_ai || '')}"></div>
 
     <div>
-      <div style="display:flex;justify-content:space-between;align-items:center"><strong>人物与声线锚（建议 ≤ 3 人）</strong><button type="button" onclick="addOutlineRow('actor')">+ 添加人物</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:center"><strong>人物和说话特点</strong><button type="button" onclick="addOutlineRow('actor')">+ 添加人物</button></div>
+      <div class="ws-outline-row column-labels"><span>编号</span><span>角色名</span><span>外形与服装</span><span>说话特点</span></div>
       ${(ol.actors || []).map((a, i) => `<div class="ws-outline-row" data-ol-actor="${i}" data-audio="${esc(a.ref_audio_path || '')}">
         <input data-f="id" value="${esc(a.id || '')}" placeholder="ACT-01">
         <input data-f="name" value="${esc(a.name || '')}" placeholder="角色名">
@@ -1962,7 +2096,8 @@ function renderWorkshopStep2(ws) {
     </div>
 
     <div>
-      <div style="display:flex;justify-content:space-between;align-items:center"><strong>独立单空间拓扑（建议 ≤ 2 处）</strong><button type="button" onclick="addOutlineRow('space')">+ 添加空间</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:center"><strong>主要场景（建议 1–2 处）</strong><button type="button" onclick="addOutlineRow('space')">+ 添加空间</button></div>
+      <div class="ws-outline-row space-row column-labels"><span>编号</span><span>场景名</span><span>空间与光线</span></div>
       ${(ol.spaces || []).map((s, i) => `<div class="ws-outline-row space-row" data-ol-space="${i}">
         <input data-f="id" value="${esc(s.id || '')}" placeholder="SPC-01">
         <input data-f="name" value="${esc(s.name || '')}" placeholder="单空间名">
@@ -1972,12 +2107,13 @@ function renderWorkshopStep2(ws) {
     </div>
 
     <div>
-      <div style="display:flex;justify-content:space-between;align-items:center"><strong>核心连戏道具（S0 → S1）</strong><button type="button" onclick="addOutlineRow('prop')">+ 添加道具</button></div>
+      <div style="display:flex;justify-content:space-between;align-items:center"><strong>重要道具及变化</strong><button type="button" onclick="addOutlineRow('prop')">+ 添加道具</button></div>
+      <div class="ws-outline-row prop-row column-labels"><span>编号</span><span>道具名</span><span>起初</span><span>后来</span></div>
       ${(ol.props || []).map((p, i) => `<div class="ws-outline-row prop-row" data-ol-prop="${i}">
         <input data-f="id" value="${esc(p.id || '')}" placeholder="PRP-01">
         <input data-f="name" value="${esc(p.name || '')}" placeholder="道具名">
-        <input data-f="s0" value="${esc(p.s0 || '')}" placeholder="S0 起始态">
-        <input data-f="s1" value="${esc(p.s1 || '')}" placeholder="S1 变化态">
+        <input data-f="s0" value="${esc(p.s0 || '')}" placeholder="起初的状态">
+        <input data-f="s1" value="${esc(p.s1 || '')}" placeholder="后来的状态">
         <button type="button" onclick="removeOutlineItem('prop',${i})">删</button>
       </div>`).join('')}
     </div>
@@ -1991,12 +2127,12 @@ function renderWorkshopStep2(ws) {
           <div class="ws-field"><label>黄金 3 秒钩子（视觉 + 听觉）</label><input data-f="hook_3s" value="${esc(act.hook_3s || '')}"></div>
         </div>
         ${act.handoff_4d ? `<div class="ws-adapt-box">
-          <strong>跨幕 4 维交接卡（第 ${esc(act.act_id)} 幕必填）</strong>
+          <strong>第 ${esc(act.act_id)} 幕如何接上前一幕</strong>
           <div class="ws-form-grid">
             <div class="ws-field"><label>1. 妆容与生理余韵</label><input data-h4="appearance" value="${esc(act.handoff_4d.appearance || '')}"></div>
             <div class="ws-field"><label>2. 情绪与声线弧</label><input data-h4="emotion_voice" value="${esc(act.handoff_4d.emotion_voice || '')}"></div>
             <div class="ws-field"><label>3. 站坐位与视线朝向</label><input data-h4="blocking_gaze" value="${esc(act.handoff_4d.blocking_gaze || '')}"></div>
-            <div class="ws-field"><label>4. 空间与道具状态(S0/S1)</label><input data-h4="space_prop" value="${esc(act.handoff_4d.space_prop || '')}"></div>
+            <div class="ws-field"><label>4. 场景与道具的变化</label><input data-h4="space_prop" value="${esc(act.handoff_4d.space_prop || '')}"></div>
           </div>
         </div>` : ''}
         <div style="display:grid;gap:6px">
@@ -2022,9 +2158,9 @@ function renderWorkshopStep2(ws) {
       <button type="button" onclick="postWorkshop({action:'save_outline',outline:collectOutlineFromDom()},'故事蓝图已保存')">保存蓝图修改</button>
       ${isCodex ? `<button type="button" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'generate_outline',outline:collectOutlineFromDom(),feedback:byId('olFeedback')?.value||''},'正在按意见迭代故事蓝图…')">按意见迭代蓝图</button>` : ''}
       ${isCodex
-        ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'generate_script',outline:collectOutlineFromDom(),feedback:byId('olFeedback')?.value||''},'正在按确认蓝图展开完整拍摄剧本…')">${isRunning ? '正在生成剧本…' : '按确认蓝图生成拍摄剧本 → Step 3'}</button>`
-        : `<button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_outline',outline:collectOutlineFromDom()});if(r)copyText(r.handoff_prompts.script,'已保存蓝图并复制指令，发给反重力 / 对话 Agent 即可生成完整拍摄剧本');})()">保存蓝图并复制给反重力 / 对话 Agent 写定稿</button>`}
-      <button type="button" style="margin-left:auto" onclick="postWorkshop({action:'set_step',step:3})">前往 Step 3 定稿</button>
+        ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'generate_script',outline:collectOutlineFromDom(),feedback:byId('olFeedback')?.value||''},'正在按确认蓝图展开完整拍摄剧本…')">${isRunning ? '正在生成剧本…' : '按确认蓝图生成拍摄剧本'}</button>`
+        : `<button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_outline',outline:collectOutlineFromDom()});if(r)copyText(r.handoff_prompts.script,'已保存蓝图并复制指令，发给对话中的 AI 助手 即可生成完整拍摄剧本');})()">交给 AI 助手写剧本</button>`}
+      <button type="button" style="margin-left:auto" onclick="postWorkshop({action:'set_step',step:3})">查看拍摄剧本</button>
     </div>
     ${ws.active_job?.message ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(ws.active_job.message)}</p>` : ''}
   </div>`;
@@ -2036,7 +2172,7 @@ function renderWorkshopStep3(ws) {
   const job = ws.active_job || {};
   const hasCandidate = job.kind === 'script' && Boolean(job.content);
   const isRunning = job.status === 'running';
-  const isCodex = ws.execution_mode === 'codex';
+  const isCodex = state.capabilities?.codex && ws.execution_mode === 'codex';
   const versions = ws.versions || [];
   const existingActs = ws.existing_acts || ['01'];
 
@@ -2059,11 +2195,11 @@ function renderWorkshopStep3(ws) {
     </div>
   </div>` : '';
 
-  const localReviseCard = !isOffline() && !scriptEditMode ? `<div class="card" style="display:grid;gap:10px">
+  const localReviseCard = sp.has_body && !isOffline() && !scriptEditMode ? `<div class="card" style="display:grid;gap:10px">
     <h3><span>${locked ? `追加第 ${esc(ws.next_act_id)} 幕或交接续写` : '局部定向改稿（仅改选中范围，其余章节原样保护）'}</span></h3>
     ${locked
       ? `<div class="toolbar">
-          <span class="muted">已锁定前幕受保护。如需继续写第 ${esc(ws.next_act_id)} 幕（自动带跨幕 4 维交接卡），可一键启动滚动追加流程：</span>
+          <span class="muted">前面的正文已锁定，可以继续规划第 ${esc(ws.next_act_id)} 幕。</span>
           <button type="button" class="btn-accent" onclick="postWorkshop({action:'set_step',step:1})">开始规划追加第 ${esc(ws.next_act_id)} 幕 →</button>
         </div>`
       : `<div class="ws-form-grid">
@@ -2085,8 +2221,8 @@ function renderWorkshopStep3(ws) {
         <div class="toolbar">
           ${isCodex
             ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'revise_script',scope:byId('wsReviseScope').value,feedback:byId('wsReviseNote').value},'正在按选定范围定向精修…')">${isRunning ? '定向改稿中…' : '定向生成修改稿'}</button>`
-            : `<button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.script + '\\n本次局部修改范围：' + (byId('wsReviseScope')?.value||'full') + '\\n修改意见：' + (byId('wsReviseNote')?.value||''),'已复制定向改稿指令给反重力 / 对话 Agent')">复制定向改稿指令给反重力 / 对话 Agent</button>`}
-          ${isCodex ? `<button type="button" class="quiet" onclick="copyText(state.script_workshop.handoff_prompts.script,'已复制剧本接力指令')">也可交给反重力 / 对话 Agent</button>` : ''}
+            : `<button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.script + '\\n本次局部修改范围：' + (byId('wsReviseScope')?.value||'full') + '\\n修改意见：' + (byId('wsReviseNote')?.value||''),'已复制定向改稿指令给对话中的 AI 助手')">复制定向改稿指令给对话中的 AI 助手</button>`}
+          ${isCodex ? `<button type="button" class="quiet" onclick="copyText(state.script_workshop.handoff_prompts.script,'已复制剧本接力指令')">也可交给对话中的 AI 助手</button>` : ''}
         </div>
         ${job.message && job.kind === 'script' ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(job.message)}</p>` : ''}`}
   </div>` : '';
@@ -2106,7 +2242,7 @@ function renderWorkshopStep3(ws) {
 
   const mainDoc = scriptEditMode
     ? `<div class="card" style="display:grid;gap:10px">
-        <h3><span>源码编辑 · 01_script_pack.md</span><span class="muted">保存后自动留存版本快照</span></h3>
+        <h3><span>编辑剧本正文</span><span class="muted">保存后自动留存版本快照</span></h3>
         <textarea id="scriptEditorBox" class="script-editor">${esc(sp.content || '')}</textarea>
         <div style="display:flex;gap:8px;justify-content:flex-end">
           <button type="button" onclick="toggleScriptEdit()">取消</button>
@@ -2116,10 +2252,10 @@ function renderWorkshopStep3(ws) {
     : `<div class="card">
         ${sp.has_body
           ? `<div class="md-doc">${renderMarkdown(sp.content)}</div>`
-          : `<div class="muted" style="padding:24px 0;text-align:center">尚无定稿剧本正文。建议先完成 Step 1 简报与 Step 2 蓝图，再在此处生成与精修；也可直接点右上角「编辑剧本」手写。</div>`}
+          : `<div class="muted" style="padding:24px 0;text-align:center">还没有剧本正文。点击「编辑剧本」开始写，也可以先整理故事蓝图。</div>`}
       </div>`;
 
-  return `${sp.has_body ? renderQaBanner(ws.validation, '当前剧本制片体检') : ''}${candidateCard}${localReviseCard}${versionCard}${mainDoc}`;
+  return `${sp.has_body ? renderQaBanner(ws.validation, '剧本完整度') : ''}${mainDoc}${candidateCard}${localReviseCard}${versionCard}`;
 }
 
 function renderScriptWorkshop() {
@@ -2132,13 +2268,13 @@ function renderScriptWorkshop() {
   const hasRefs = (state.reference_videos || []).length > 0;
   const stepper = `<div class="ws-stepper" role="tablist" aria-label="剧本共创三步流程">
     <button type="button" class="ws-step-btn ${step === 1 ? 'active' : (ws.brief?.premise || ws.brief?.reference_file ? 'done' : '')}" onclick="postWorkshop({action:'set_step',step:1})">
-      <strong>Step 1 · 创作简报与留/换</strong><small>${ws.script_locked ? `滚动追加第 ${esc(ws.next_act_id)} 幕` : (ws.brief?.mode === 'adaptation' ? '对标留骨架 / 换血肉' : '原创点子、时长与基调')}</small>
+      <strong>1 · 创作简报</strong><small>${ws.script_locked ? `滚动追加第 ${esc(ws.next_act_id)} 幕` : (ws.brief?.mode === 'adaptation' ? '对标留骨架 / 换血肉' : '原创点子、时长与基调')}</small>
     </button>
     <button type="button" class="ws-step-btn ${step === 2 ? 'active' : (ws.outline ? 'done' : '')}" onclick="postWorkshop({action:'set_step',step:2})">
-      <strong>Step 2 · 故事蓝图与节拍大纲</strong><small>${ws.outline ? `已就绪 · ${(ws.outline.actors || []).length}人 / ${(ws.outline.spaces || []).length}景` : '先审风格句、人物空间与节拍'}</small>
+      <strong>2 · 故事蓝图</strong><small>${ws.outline ? `已就绪 · ${(ws.outline.actors || []).length}人 / ${(ws.outline.spaces || []).length}景` : '安排人物、场景与转折'}</small>
     </button>
     <button type="button" class="ws-step-btn ${step === 3 ? 'active' : (state.script_pack?.has_body ? 'done' : '')}" onclick="postWorkshop({action:'set_step',step:3})">
-      <strong>Step 3 · 拍摄剧本与锁本</strong><small>${ws.script_locked ? '已锁本 · 可滚动追加新幕' : (state.script_pack?.has_body ? '分级体检、局部改稿与版本回退' : '按全 6 章模板展开正文')}</small>
+      <strong>3 · 拍摄剧本</strong><small>${ws.script_locked ? '已锁本 · 可滚动追加新幕' : (state.script_pack?.has_body ? '检查正文、修改或查看旧稿' : '写正文并确认定稿')}</small>
     </button>
   </div>`;
 
@@ -2162,14 +2298,19 @@ function renderScriptWorkshop() {
 }
 
 function renderScriptRoom() {
+  referenceRenderPending = false;
   const m = state.manifest;
   const sp = state.script_pack || { exists: false, content: '', has_body: false };
   const locked = Boolean(m.project.script_locked);
   const refVids = state.reference_videos || [];
   if (!scriptSubView) {
-    scriptSubView = (refVids.length && !sp.has_body) ? 'breakdown' : 'workshop';
+    scriptSubView = (!locked && refVids.length && !sp.has_body && !activeReplica() &&
+      !state.script_workshop?.brief?.premise && !state.script_workshop?.outline &&
+      !state.script_workshop?.brief?.direction_id && !state.script_workshop?.free_reference) ? 'breakdown' : 'workshop';
   }
 
+  if (!refVids.length) scriptSubView = 'workshop';
+  byId('scriptSubTabs').hidden = !refVids.length;
   const subB = byId('subTabBreakdown');
   const subW = byId('subTabWorkshop');
   if (subB && subW) {
@@ -2180,17 +2321,21 @@ function renderScriptRoom() {
   }
 
   const tb = [
-    `<span class="pill ${locked ? 'ok' : 'warn'}">${locked ? '已锁本' + (m.project.script_locked_at ? ' · ' + esc(m.project.script_locked_at.slice(0, 16).replace('T', ' ')) : '') : '待审阅锁本'}</span>`,
+    `<span class="pill ${locked ? 'ok' : 'warn'}">${locked ? '已锁本' + (m.project.script_locked_at ? ' · ' + esc(m.project.script_locked_at.slice(0, 16).replace('T', ' ')) : '') : (sp.has_body ? '待审阅锁本' : '草稿')}</span>`,
+    !isOffline() ? `<button type="button" class="quiet" onclick="byId('refImportDialog').showModal()">+ 导入参考片</button>` : '',
     scriptSubView === 'workshop' && refVids.length ? `<button type="button" onclick="refDrawerOpen=!refDrawerOpen;renderScriptRoom()">${refDrawerOpen ? '收起原片速查' : '原片速查抽屉'}</button>` : '',
-    !locked && sp.has_body ? `<button class="btn-ok" id="lockScriptBtn" onclick="lockProjectScript()">确认并锁本（进入阶段 0 出图）</button>` : '',
-    scriptSubView === 'workshop' ? `<button onclick="toggleScriptEdit()">${scriptEditMode ? '返回排版阅读' : '编辑剧本'}</button>` : '',
-    scriptSubView === 'workshop' && scriptEditMode ? `<button class="btn-accent" onclick="saveProjectScript()">保存剧本修改</button>` : '',
+    !locked && !scriptEditMode && sp.has_body && state.script_workshop?.step !== 3 ? `<button id="lockScriptBtn" onclick="lockProjectScript()">确认定稿并锁本</button>` : '',
+    !locked && scriptSubView === 'workshop' ? `<button onclick="toggleScriptEdit()">${scriptEditMode ? '返回排版阅读' : '编辑剧本'}</button>` : '',
     sp.has_body ? `<button onclick="copyText(state.script_pack?.content || '', '已复制完整剧本原文')">复制剧本原文</button>` : '',
   ].filter(Boolean).join('');
   document.querySelector('#scriptToolbar').innerHTML = tb;
 
   document.querySelector('#scriptContainer').innerHTML =
     scriptSubView === 'breakdown' ? renderBreakdownRoom() : renderScriptWorkshop();
+  const page = [currentSlug, scriptSubView, state.script_workshop?.step].join('/');
+  if (page !== lastScriptPage) topOfWork();
+  lastScriptPage = page;
+  renderNextActionBar();
   refreshReferenceAnalyses();
 }
 
@@ -2247,7 +2392,7 @@ function renderVideos() {
 
   const rep = activeReplica();
   const repMonitor = rep && rep.source_file && hasPlayableVideo(rep.source_file)
-    ? `<details class="card" style="margin-bottom:14px"><summary style="cursor:pointer;font-weight:600">原片复刻对照监视器 · ${esc(rep.source_file.split('/').pop())}（${rep.profile === 'reskin' ? '换壳同镜' : '高保真'} · ${rep.shot_map?.length || 0} 镜）</summary><div style="margin-top:10px"><video controls playsinline preload="metadata" style="width:100%;max-height:300px;background:#000;border-radius:8px" src="${esc(fileUrl(rep.source_file))}"></video></div></details>`
+    ? `<details class="card" style="margin-bottom:14px"><summary style="cursor:pointer;font-weight:600">原片对照 · ${esc(rep.source_file.split('/').pop())}（${rep.profile === 'reskin' ? '换设定复刻' : '高保真'} · ${rep.shot_map?.length || 0} 镜）</summary><div style="margin-top:10px"><video controls playsinline preload="metadata" style="width:100%;max-height:300px;background:#000;border-radius:8px" src="${esc(fileUrl(rep.source_file))}"></video></div></details>`
     : '';
 
   if (finals.length) {
@@ -2263,7 +2408,6 @@ function renderVideos() {
           <div class="pills">
             <span class="pill ${stCls}">${stLabel}</span>
             ${f.size_bytes ? `<span class="pill">${formatBytes(f.size_bytes)}</span>` : ''}
-            ${playable ? `<a href="${fileUrl(f.file)}" download="${esc(f.filename)}" style="color:var(--text);font-size:12.5px;text-decoration:none;padding:2px 9px;border:1px solid var(--line);border-radius:99px">下载 MP4</a>` : ''}
           </div>
         </div>
         <div class="video-stage">
@@ -2273,7 +2417,7 @@ function renderVideos() {
         <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
           <textarea class="vnote-input" placeholder="记录成片验收意见（如：00:25 字幕偏晚 0.2s、01:05 车铃切点很棒）…">${esc(f.review?.note || '')}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:8px">
-            ${playable ? `<a class="btn-accent" href="${esc(fileUrl(f.file))}" download="${esc(f.filename)}">下载视频</a>` : ''}
+            ${playable ? `<a class="btn-link-secondary" href="${esc(fileUrl(f.file))}" download="${esc(f.filename)}">下载视频</a>` : ''}
             <button class="btn-ok" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'approved')">确认成片定稿</button> ${deleteButton(f.file)}
             <button class="btn-warn" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'revise')">需后期微调</button>
             <button class="btn-err" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'reshoot')">需返工重剪</button>
@@ -2284,7 +2428,7 @@ function renderVideos() {
   } else {
     document.querySelector('#videosFinalBox').innerHTML = repMonitor + (clips.length
       ? '<div class="card" style="margin-bottom:14px"><div class="muted">已生成下方单镜视频，合成整片后完整放映厅会自动出现在这里。</div></div>'
-      : '<div class="card" style="margin-bottom:14px"><h3>视频成片放映厅</h3><div class="muted">本项目尚未生成阶段 4 动态视频。完成静态关键帧挑片解锁阶段 4 并开机出片后，完整成片、单镜视频与接缝质检图都会自动汇聚在这里在线放映与逐镜打分。</div></div>');
+      : '<div class="card" style="margin-bottom:14px"><h3>视频成片放映厅</h3><div class="muted">本幕画面定稿并通过检查后，就可以制作视频。在这里看整片、听每一镜，并记下修改意见。</div></div>');
   }
 
   if (clips.length) {
@@ -2324,7 +2468,7 @@ function renderVideos() {
           </div>
           ${refShot ? renderCompactReplicaCompare(refShot, '原片镜对照') : ''}
           ${c.dialogue && c.dialogue !== '无' ? `<div style="font-size:12.5px;color:var(--text)">${esc(c.dialogue)}</div>` : ''}
-          <div class="muted">${esc(c.file)}${c.camera_move ? ' · 运镜：' + esc(workLabel(c.camera_move)) : ''}</div>
+          ${c.camera_move ? `<div class="muted">运镜 · ${esc(workLabel(c.camera_move))}</div>` : ''}
           ${isOffline() ? '' : visualReviewControl('video',cid,'')}
           <textarea class="vnote-input" style="min-height:46px" placeholder="写下本镜具体秒位问题（如：00:02.1 咬字略轻 / 手部轻微穿模）…">${esc(c.review?.note || '')}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:6px">
@@ -2355,12 +2499,15 @@ function renderVideos() {
 
 
 function toggleScriptEdit() {
+  if (state.manifest.project.script_locked) return;
   scriptEditMode = !scriptEditMode;
-  renderScriptRoom();
+  scriptPage('workshop',3);
+  if (scriptEditMode) byId('scriptEditorBox')?.focus({preventScroll:true});
 }
 
 async function saveProjectScript() {
   const content = document.querySelector('#scriptEditorBox')?.value || '';
+  if (!content.trim()) { toast('请先写下剧本正文，再保存。'); byId('scriptEditorBox')?.focus(); return; }
   if (isOffline()) {
     if (state?.script_pack) {
       state.script_pack.content = content;
@@ -2383,7 +2530,16 @@ async function saveProjectScript() {
   await load();
 }
 
-async function lockProjectScript() {
+async function lockProjectScript(confirmed = false) {
+  if (state.manifest.project.script_locked || !state.script_pack?.has_body) return;
+  const missing = state.script_workshop?.validation?.p0 || [];
+  if (missing.length && !confirmed) {
+    byId('lockMissing').replaceChildren(...missing.map(item=>{
+      const li = document.createElement('li'); li.textContent = scriptCheckMessage(item); return li;
+    }));
+    byId('lockConfirmDialog').showModal();
+    return;
+  }
   if (isOffline()) {
     if (state?.manifest?.project) {
       state.manifest.project.script_locked = true;
@@ -2401,9 +2557,9 @@ async function lockProjectScript() {
     body: JSON.stringify({ project: currentSlug }),
   });
   if (!r.ok) return showResponseError(r, '锁本失败');
-  toast('已锁本，可以开始定调');
+  toast('剧本已锁定，现在可以挑选全片定调图');
   await load();
-  activateTab('create');
+  activateTab('assets');
 }
 
 function copyScriptFeedback() {
@@ -2486,12 +2642,18 @@ function dropReferenceVideo(e, el) {
 
 async function uploadReferenceVideo(file) {
   if (!file || isOffline()) return;
-  toast('正在上传并拆解对标视频，请稍候…');
+  const slug = currentSlug;
+  toast('正在导入参考片…');
   const params = new URLSearchParams({ filename: file.name });
   if (currentSlug) params.set('project', currentSlug);
   const r = await fetch('/api/upload-reference?' + params.toString(), { method: 'POST', body: file });
   if (!r.ok) return showResponseError(r, '对标视频上传失败');
   const data = await r.json();
+  if (currentSlug !== slug) return;
+  byId('refImportDialog').close();
+  selectedRefFile = data.file;
+  replicaDraft = null;
+  scriptSubView = 'breakdown';
   const frames = data.intake?.frames ? `，已自动拆出 ${data.intake.frames} 帧拉片接触表` : '';
   toast(`对标视频已上传：${data.name}${frames}`);
   await load();
@@ -2902,6 +3064,10 @@ document.querySelector('#scSave').onclick = () => {
 };
 
 function resetWorkbench() {
+  const notice = byId('toast');
+  clearTimeout(notice._t);
+  notice.style.display = 'none';
+  lastManualToastAt = -Infinity;
   productionView = null;
   byId('roughResult').replaceChildren();
   byId('roughAct').value = byId('productionAct').value = 1;
@@ -2912,10 +3078,13 @@ function resetWorkbench() {
   selectedRefFile = '';
   breakdownEditMode = false;
   breakdownMdMode = false;
+  outlineDraftDirty = false;
+  replicaDraft = null;
+  routeSaving = false;
+  lastScriptPage = '';
   refDrawerOpen = false;
   workshopCandidateTab = 'preview';
   workshopVersionDiff = null;
-  replicaProfileChoice = 'faithful';
   directorReplicaCompare = true;
   directorReplicaRefId = '';
   refAnalysisCache.clear();
@@ -2926,7 +3095,7 @@ function resetWorkbench() {
   delete body.dataset.unit;
   document.getElementById('ledgerScope').value = 'all';
   document.getElementById('ledgerStatus').value = 'all';
-  for (const dialog of document.querySelectorAll('#player, #compareModal, #fastReviewModal, #scribbleModal, #lightbox, #deleteMediaDialog')) {
+  for (const dialog of document.querySelectorAll('#workspaceShell dialog')) {
     if (dialog.open) dialog.close();
   }
 }
@@ -2947,7 +3116,7 @@ function renderWorkbench(view) {
 }
 
 function chooseVersion(unit, requested) {
-  const list = unit?.versions || [];
+  const list = (unit?.versions || []).filter(v=>!state.available_version_files || state.available_version_files.includes(v.file));
   return list.find(v => v.version === requested) || list.find(v => v.version === unit.approved_version) || list[list.length - 1];
 }
 
@@ -2959,12 +3128,14 @@ function openUnitInspector(id) {
   inspectorVersion = directorUnit === id ? directorVersion : null;
   renderInspector();
   document.getElementById('unitInspector').hidden = false;
+  byId('workspaceShell').classList.add('inspector-open');
   document.getElementById('closeInspector').focus({preventScroll:true});
 }
 
 function closeUnitInspector(restoreFocus = true) {
   inspectedUnit = inspectorVersion = null;
   document.getElementById('unitInspector').hidden = true;
+  byId('workspaceShell').classList.remove('inspector-open');
   if (restoreFocus && returnFocus?.isConnected) returnFocus.focus({preventScroll:true});
   returnFocus = null;
 }
@@ -2982,6 +3153,11 @@ function stageFrame(record, caption, emptyText) {
   </button>`;
 }
 
+function unitReferenceShot(unit) {
+  if (unit?.layer !== 'shot') return null;
+  const manual = unit.id === directorUnit && activeReplica()?.shot_map?.find(s=>s.ref_shot_id === directorReplicaRefId);
+  return manual || findReplicaShot({shotId:unit.shot_id, unitId:unit.id, shotOrder:unit.shot_order});
+}
 function renderInspector() {
   const unit = state?.manifest?.units?.[inspectedUnit];
   if (!unit) return closeUnitInspector(false);
@@ -2998,17 +3174,17 @@ function renderInspector() {
   const markup = sameUnit ? document.getElementById('mk-' + unit.id)?.value : '';
   const scrollTop = sameUnit ? body.scrollTop : 0;
   const lang = unit.prompt_cn ? `<details class="prompt-copy"><summary>中文对照</summary><pre>${esc(unit.prompt_cn)}</pre><button onclick="copyUnitPromptCn(this.closest('[data-unit]').dataset.unit)">复制中文对照</button></details>` : '';
-  const refShot = unit.layer === 'shot' ? findReplicaShot({ shotId: unit.shot_id, unitId: unit.id, shotOrder: unit.shot_order }) : null;
+  const refShot = unitReferenceShot(unit);
   body.dataset.unit = unit.id;
   body.innerHTML = `
-    <div class="inspector-overview"><div class="inspector-kicker">${esc(workLabel(unit.layer))} · ${uid}</div><h3>${esc(unit.title || unit.id)}</h3>
+    <div class="inspector-overview"><div class="inspector-kicker">${esc(workLabel(unit.layer))}</div><h3>${esc(unitDisplayName(unit,state.manifest.entities))}</h3>
       <div class="pills"><span class="pill ${statusPillClass(unit.review_status)}">${esc(workLabel(unit.review_status))}</span>
       ${unit.dirty ? '<span class="pill warn">上游改版 · 待重审</span>' : ''}
       ${unit.model ? `<span class="pill">${esc(unit.model)}</span>` : ''}
       ${unit.aspect_ratio ? `<span class="pill">${esc(unit.aspect_ratio)}</span>` : ''}</div></div>
     <div class="inspector-preview">${stageFrame(version, unit.title || unit.id, '待上传候选图')}</div>
-    ${refShot ? `<div class="inspector-block"><h3>原片复刻对照（纯视觉比对，绝不入模）</h3>${renderCompactReplicaCompare(refShot, '原片对应镜')}</div>` : ''}
-    <div class="inspector-block"><div class="asset-heading"><h3>版本血统</h3><span class="muted">${versions.length} 版</span></div>
+    ${refShot ? `<div class="inspector-block"><h3>原片画面对照</h3>${renderCompactReplicaCompare(refShot, '原片对应镜')}</div>` : ''}
+    <div class="inspector-block"><div class="asset-heading"><h3>画面版本</h3><span class="muted">${versions.length} 版</span></div>
       <div class="version-rail">${versions.map(v => `<button data-version="${esc(v.version)}" aria-pressed="${v.version === inspectorVersion}" title="${esc(v.original_filename || '')}" onclick="selectInspectorVersion(this.dataset.version)">${esc(v.version)}${v.version === unit.approved_version ? ' · 定稿' : ''}</button>`).join('') || '<span class="muted">尚无版本</span>'}</div>
       ${version ? `<p class="muted">${esc(version.version)} · ${version.parent_version ? '源自 ' + esc(version.parent_version) : '初始版本'}${version.markup_file ? ' · 已关联涂鸦' : ''} · ${esc(version.original_filename || '')}</p>` : ''}
       <div class="toolbar">
@@ -3065,13 +3241,16 @@ function renderDirector() {
   const shots = (state.storyboard || []).map(s => state.manifest.units[s.id] || s);
   const actEntries = Object.entries(state.manifest.acts || {});
   const acts = [...new Set([...actEntries.map(([key]) => workAct(key)), ...shots.map(s => workAct(s.act || '01'))])].sort();
-  if (!acts.includes(selectedAct)) selectedAct = acts[0] || '01';
+  if (!selectedAct) selectedAct = acts[0] || '01';
+  if (!acts.includes(selectedAct)) acts.push(selectedAct);
+  byId('productionAct').value = Number(selectedAct);
   const actPicker = document.getElementById('actSelect');
   actPicker.innerHTML = acts.map(a => `<option value="${esc(a)}">第 ${esc(a)} 幕</option>`).join('');
   actPicker.value = selectedAct;
   actPicker.disabled = !acts.length;
   activeShots = shots.filter(u => workAct(u.act || '01') === selectedAct);
   if (!activeShots.some(s => s.id === directorUnit)) {
+    directorReplicaRefId = '';
     directorUnit = activeShots[0]?.id;
     directorVersion = null;
   }
@@ -3081,8 +3260,7 @@ function renderDirector() {
   const duration = activeShots.reduce((n,s) => n + Number(s.est_duration_sec || 0), 0);
   const repObj = activeReplica();
   const repShots = repObj?.shot_map || [];
-  const autoRef = unit ? findReplicaShot({ shotId: unit.shot_id, unitId: unit.id, shotOrder: unit.shot_order }) : null;
-  const refShot = (directorReplicaRefId && repShots.find(s => s.ref_shot_id === directorReplicaRefId)) || autoRef;
+  const refShot = unitReferenceShot(unit);
   document.getElementById('storyStats').textContent = `${activeShots.length} 个关键帧 · ${duration.toFixed(1)} 秒${repObj ? ' · 原片复刻对照' : ''}`;
   document.getElementById('playAnimatic').disabled = !activeShots.length;
   document.getElementById('directorStage').innerHTML = refShot && directorReplicaCompare
@@ -3090,7 +3268,7 @@ function renderDirector() {
         <div class="replica-pane">
           <div class="replica-pane-head">
             <label style="display:inline-flex;align-items:center;gap:6px"><strong>原片对照</strong>
-              <select style="padding:2px 6px;font-size:12px" onchange="directorReplicaRefId=this.value;renderDirector()">
+              <select style="padding:2px 6px;font-size:12px" onchange="directorReplicaRefId=this.value;renderDirector();if(inspectedUnit)renderInspector()">
                 ${repShots.map(s => `<option value="${esc(s.ref_shot_id)}" ${s.ref_shot_id === refShot.ref_shot_id ? 'selected' : ''}>${esc(s.ref_shot_id)} (${Number(s.start_sec || 0).toFixed(1)}s–${Number(s.end_sec || 0).toFixed(1)}s)</option>`).join('')}
               </select>
             </label>
@@ -3103,13 +3281,13 @@ function renderDirector() {
           <div style="font-size:12.5px">${esc(refShot.visual_action || '')}</div>
         </div>
         <div class="replica-pane">
-          <div class="replica-pane-head"><strong>本剧复刻帧 · ${esc(unit.id)}</strong><span class="pill ${statusPillClass(unit.review_status)}">${esc(workLabel(unit.review_status))}</span></div>
+          <div class="replica-pane-head"><strong>本剧画面 · ${esc(unitDisplayName(unit,state.manifest.entities))}</strong><span class="pill ${statusPillClass(unit.review_status)}">${esc(workLabel(unit.review_status))}</span></div>
           ${stageFrame(version, unit?.title || directorUnit, '此关键帧待出图')}
         </div>
       </div>`
     : stageFrame(version, unit?.title || directorUnit, unit ? '此关键帧待出图' : '本幕尚无分镜');
   document.getElementById('stageControls').innerHTML = unit ? `
-    <div><strong>${esc(unit.title || unit.id)}</strong><p class="muted">${esc(unit.id)} · ${esc(workLabel(unit.keyframe_slot || 'start'))} · ${esc(workLabel(unit.planned_camera_move || 'locked'))} · ${esc(unit.est_duration_sec || 0)} 秒</p>
+    <div><strong>${esc(unitDisplayName(unit,state.manifest.entities))}</strong><p class="muted">${esc(workLabel(unit.keyframe_slot || 'start'))} · ${esc(workLabel(unit.planned_camera_move || 'locked'))} · ${esc(unit.est_duration_sec || 0)} 秒</p>
     ${unit.dialogue_excerpt ? `<p>「${esc(unit.dialogue_excerpt)}」</p>` : ''}${unit.cut_note ? `<p class="muted">${esc(unit.cut_note)}</p>` : ''}</div>
     <div class="toolbar"><div class="version-rail">${(unit.versions || []).map(v => `<button aria-pressed="${v.version === directorVersion}" data-version="${esc(v.version)}" onclick="selectDirectorVersion(this.dataset.version)">${esc(v.version)}</button>`).join('')}</div>
       ${refShot ? `<button type="button" class="${directorReplicaCompare ? 'btn-accent' : ''}" onclick="directorReplicaCompare=!directorReplicaCompare;renderDirector()">${directorReplicaCompare ? '隐藏原片对照' : '并排原片对照'}</button>` : ''}
@@ -3120,17 +3298,18 @@ function renderDirector() {
     const path = latestFile(s);
     return `<button class="film-frame" data-shot="${esc(s.id)}" aria-pressed="${s.id === directorUnit}" onclick="selectDirectorUnit(this.dataset.shot)">
       <span class="film-image">${path ? `<img src="${esc(fileUrl(path))}" alt="" loading="lazy">` : '<span>待出图</span>'}<small>${esc(s.est_duration_sec || 0)}s</small></span>
-      <b>${esc(s.title || s.id)}</b><span class="muted">${esc(workLabel(s.keyframe_slot || 'start'))} · ${esc(workLabel(s.planned_camera_move || 'locked'))}</span>
+      <b>${esc(unitDisplayName(s,state.manifest.entities))}</b><span class="muted">${esc(workLabel(s.keyframe_slot || 'start'))} · ${esc(workLabel(s.planned_camera_move || 'locked'))}</span>
     </button>`;
   }).join('');
   const warnings = Object.entries(state.breathing_warnings || {}).filter(([key]) => workAct(key) === selectedAct).flatMap(([,items]) => items);
   document.getElementById('breathingBox').innerHTML = warnings.map(w => `<p class="warning-banner">呼吸节奏 · ${esc(w.message)}</p>`).join('');
   const arc = actEntries.find(([key]) => workAct(key) === selectedAct)?.[1]?.visual_arc || [];
-  document.getElementById('arcBox').innerHTML = arc.length ? `<details open><summary>全幕视觉弧线 · Visual Arc</summary>${arc.map(line => `<p>${esc(line)}</p>`).join('')}</details>` : '';
+  document.getElementById('arcBox').innerHTML = arc.length ? `<details open><summary>全幕画面变化</summary>${arc.map(line => `<p>${esc(line)}</p>`).join('')}</details>` : '';
 }
 
 function selectDirectorUnit(id) {
   directorUnit = id;
+  directorReplicaRefId = '';
   directorVersion = null;
   renderDirector();
   if (inspectedUnit) openUnitInspector(id);
@@ -3140,11 +3319,20 @@ function selectDirectorVersion(version) {
   renderDirector();
   if (inspectedUnit === directorUnit) { inspectorVersion = version; renderInspector(); }
 }
-document.getElementById('actSelect').onchange = event => {
-  selectedAct = event.target.value;
+function changeAct(act) {
+  selectedAct = workAct(act);
+  directorUnit = directorVersion = null;
+  directorReplicaRefId = '';
+  productionView = null;
   renderDirector();
-  if (inspectedUnit && directorUnit) openUnitInspector(directorUnit);
-};
+  if (inspectedUnit) {
+    if (directorUnit) openUnitInspector(directorUnit);
+    else closeUnitInspector(false);
+  }
+  renderNextActionBar();
+  renderProductionDesk();
+}
+byId('actSelect').onchange = event => changeAct(event.target.value);
 
 function deleteButton(file) {
   if (isOffline()) return '';
@@ -3180,9 +3368,15 @@ function renderAssetLibrary() {
     ...(state.moodboard || []).map(item => [item, '情绪板']),
     ...(state.contact_sheets || []).map(item => [item, '拆片接触表']),
   ];
-  const bases = Object.values(state.manifest.units || {}).filter(u => u.layer === 'entity' || u.layer === 'hero');
+  const hero = state.manifest.units?.['HERO-LOOKDEV'];
+  const bases = Object.values(state.manifest.units || {}).filter(u=>u.layer === 'entity');
+  const heroFile = latestFile(hero);
+  byId('heroCard').innerHTML = `<div class="hero-image">${heroFile ? `<img src="${esc(fileUrl(heroFile))}" alt="全片定调图">` : icon('image',36)}</div>
+    <div><h3>全片定调图</h3><p>${approvedStill(hero) ? '已定稿，后续分镜沿用这版画面风格。' :
+      heroFile ? '候选画面已就绪，挑一版作为全片的视觉基准。' : '在这里确认全片的光线、色彩和质感。'}</p>
+    ${hero ? `<button onclick="openUnitInspector('HERO-LOOKDEV')">${heroFile ? '查看与挑片' : '查看定调要求'}</button>` : '<span class="muted">等待定调图</span>'}</div>`;
   const audio = state.audio_assets || [];
-  document.getElementById('assetCount').textContent = `${stills.length + bases.length} 项视觉资产 · ${audio.length} 条干声`;
+  document.getElementById('assetCount').textContent = `${stills.length + bases.length + (hero ? 1 : 0)} 项视觉资产 · ${audio.length} 条干声`;
   document.getElementById('moodboardBox').innerHTML = stills.map(([item,kind]) => `<figure class="asset-thumb">
     <button class="asset-preview" data-zoom-src="${esc(fileUrl(item.file))}" data-zoom-caption="${esc(item.name)}" onclick="openZoomEl(this)"><img loading="lazy" src="${esc(fileUrl(item.file))}" alt="${esc(item.name)}"></button>
     <figcaption><div><strong>${esc(item.name)}</strong><small>${kind}</small></div>${deleteButton(item.file)}</figcaption></figure>`).join('')
@@ -3196,8 +3390,8 @@ function renderAssetLibrary() {
     const file = latestFile(u);
     return `<button class="asset-thumb unit-thumb" data-unit="${esc(u.id)}" onclick="openUnitInspector(this.dataset.unit)">
       <span class="asset-preview">${file ? `<img loading="lazy" src="${esc(fileUrl(file))}" alt="">` : icon('image')}</span>
-      <strong>${esc(u.title || u.id)}</strong><small>${esc(workLabel(u.layer))} · ${esc(workLabel(u.review_status))}</small></button>`;
-  }).join('') || '<p class="muted">实体底座和定调帧会随剧目登记出现在这里。</p>';
+      <strong>${esc(unitDisplayName(u,state.manifest.entities))}</strong><small>${esc(workLabel(u.layer))} · ${esc(workLabel(u.review_status))}</small></button>`;
+  }).join('') || '<p class="muted">登记角色、场景和道具后，可以在这里逐项挑选底图。</p>';
 }
 
 async function showResponseError(response, label) {
@@ -3236,6 +3430,7 @@ function renderScreeningRoom() {
   picker.value = groups.has(selected) || selected === ':new' ? selected : '';
   document.getElementById('groupNameLabel').hidden = picker.value !== ':new';
   renderVideos();
+  updateRoughControls();
 }
 document.getElementById('videoGroup').onchange = event => {
   const label = document.getElementById('groupNameLabel');
@@ -3302,6 +3497,7 @@ function recomputePhase4Local() {
 
 let productionView = null;
 function visualReviewControl(kind,target,version) {
+  if (!state.capabilities?.codex || (kind === 'video' && !state.capabilities.ffmpeg)) return '';
   return `<div class="visual-review" data-kind="${esc(kind)}" data-target="${esc(target)}" data-version="${esc(version)}">
     <button type="button" onclick="runVisualReview(this)">${kind==='image'?'五项几何复核':'复核片段画面'}</button>
     <span role="status"></span></div>`;
@@ -3332,10 +3528,10 @@ function productionAct(id) {
   return Number.isInteger(n) && n >= 1 && n <= 99999 ? String(n).padStart(2,'0') : '';
 }
 function activeDesk(p) {
-  return productionView === p && currentSlug === p.slug && view === 'create' && !isOffline();
+  return productionView === p && currentSlug === p.slug && byId('autoProductionDialog').open && !isOffline();
 }
 function renderProductionDesk() {
-  if (isOffline() || view !== 'create' || !currentSlug) return;
+  if (isOffline() || !byId('autoProductionDialog').open || !currentSlug) return;
   const body = byId('productionBody');
   if (!state.manifest.project.script_locked) {
     productionView = null;
@@ -3360,7 +3556,7 @@ async function fetchProduction(p,path,extra={}) {
 }
 function deskTargets(p) {
   const items = Object.values(state.manifest.units || {}).filter(u=>['entity','hero','shot'].includes(u.layer) && (u.layer !== 'shot' || workAct(u.act) === p.act));
-  return items.map(u=>({kind:'image',id:u.id,label:(u.title || u.id) + (u.review_status === 'approved' ? ' · 已定稿' : ''),unit:u}))
+  return items.map(u=>({kind:'image',id:u.id,label:unitDisplayName(u,state.manifest.entities) + (u.review_status === 'approved' ? ' · 已定稿' : ''),unit:u}))
     .concat((p.episode?.segments || []).map(s=>({kind:'video',id:'E'+p.act+'/'+s,label:'视频片段 '+s})));
 }
 function targetOf(p, targets) {
@@ -3411,19 +3607,21 @@ function drawDesk(p) {
   };
   const rep = activeReplica();
   if (rep) {
-    say(row(), `原片复刻基准已启用（${rep.profile === 'reskin' ? '换壳复刻' : '原味高保真'} · 参考原片 ${rep.shot_map?.length || 0} 个拉片切点 · 有机归并 · 纯文本护栏）`);
+    say(row(), `原片复刻基准已启用（${rep.profile === 'reskin' ? '换设定复刻' : '原味高保真'} · 参考原片 ${rep.shot_map?.length || 0} 个拉片切点 · 有机归并 · 纯文本护栏）`);
   }
   const nextStage=p.prep?.steps.find(step=>!step.done);
   if (nextStage?.reason && !nextStage.enabled) say(row(),nextStage.reason);
   const planning=row();
   for (const step of p.prep?.steps || []) {
     const label=prepLabels[step.stage] || step.stage;
-    const b=button(planning,step.done ? label+' ✓' : label,()=>run('production-prepare',{stage:step.stage,act:p.act}),!step.enabled || p.prep.status==='running');
-    if (step===nextStage && step.enabled) b.className='btn-accent';
+    const b=button(planning,step.done ? label+' ✓' : label,()=>run('production-prepare',{stage:step.stage,act:p.act}),!state.capabilities?.codex || !step.enabled || p.prep.status==='running');
+    if (!state.capabilities?.codex) b.title='可用顶部 AI 助手交接继续制作';
     if (step.reason) b.title=step.reason;
   }
+  if (!state.capabilities?.codex) say(row(),'本机暂未连接写作助手，可用顶部交接卡继续。');
+  if (!state.capabilities?.jimeng_cli) say(row(),'本机暂未连接即梦，仍可手动上传素材。');
   if (p.prep?.message) say(row(),p.prep.message);
-  if (p.episode?.canvas?.status === 'unbound') {
+  if (state.capabilities?.jimeng_cli && p.episode?.canvas?.status === 'unbound') {
     const cloud=row();
     button(cloud,'新建本剧即梦个人画布',()=>run('production-canvas',{canvas_id:''}));
     button(cloud,'绑定已有个人画布',()=>{
@@ -3440,7 +3638,7 @@ function drawDesk(p) {
     for (const item of targets) selector.add(new Option(item.label,item.id));
     selector.value=t.id; selector.disabled=!!p.working;
     selector.onchange=()=>{p.selected=selector.value; p.job={}; refreshDesk(p);};
-    if (p.episode?.canvas?.status==='bound') {
+    if (state.capabilities?.jimeng_cli && p.episode?.canvas?.status==='bound') {
       const args={kind:t.kind,target:t.id};
       const j=p.job || {};
       const status=j.status || 'idle';
@@ -3454,10 +3652,10 @@ function drawDesk(p) {
       }
       say(media,j.message || genLabels[status] || status);
     }
-    if (t.kind==='image' && t.unit.versions?.length) button(media,'查看并挑片',()=>openUnitInspector(t.id));
-    if (t.kind==='video') button(media,'到放映厅听审',()=>activateTab('videos'));
+    if (t.kind==='image' && t.unit.versions?.length) button(media,'查看并挑片',()=>{byId('autoProductionDialog').close(); activateTab(t.unit.layer==='shot'?'create':'assets'); openUnitInspector(t.id);});
+    if (t.kind==='video') button(media,'到放映厅听审',()=>{byId('autoProductionDialog').close(); activateTab('videos');});
   }
-  if (p.episode?.segments?.length) button(row(),'前往放映厅合成粗剪',()=>{ byId('roughAct').value=Number(p.act); activateTab('videos'); });
+  if (p.episode?.segments?.length) button(row(),'前往放映厅合成粗剪',()=>{ byId('autoProductionDialog').close(); byId('roughAct').value=Number(p.act); activateTab('videos'); });
   if (p.message) say(row(),p.message).setAttribute('role','status');
   if (!p.prep && !p.working) button(row(),'重新读取制作状态',()=>refreshDesk(p));
 }
@@ -3478,6 +3676,15 @@ setInterval(async ()=>{
     finally {p.working=false; if (activeDesk(p)) drawDesk(p);}
   }
 }, 4000);
+function updateRoughControls() {
+  const clips = state.videos?.clips || [];
+  byId('roughCutBox').hidden = isOffline() || !clips.length;
+  const act = productionAct('roughAct');
+  const ready = (state.rough_cut_ready_acts || []).includes(act);
+  const available = state.capabilities?.jimeng_cli && state.capabilities?.ffmpeg;
+  byId('composeRough').disabled = !ready || !available;
+  byId('composeRough').title = !available ? '本机合成需要即梦与 FFmpeg' : !ready ? '先完成本幕片段听审' : '';
+}
 async function composeCurrentAct() {
   const slug=currentSlug, act=productionAct('roughAct'), b=byId('composeRough'), result=byId('roughResult');
   if (!act) {result.textContent='请输入 1 至 99999 的幕号。'; return;}
@@ -3487,9 +3694,9 @@ async function composeCurrentAct() {
     if (currentSlug!==slug || productionAct('roughAct')!==act) return;
     await load(slug);
     if (currentSlug!==slug || productionAct('roughAct')!==act) return;
-    const link=document.createElement('a'); link.href=fileUrl(data.file); link.download=data.file.split('/').pop(); link.textContent='下载本幕粗剪';
+    const link=document.createElement('a'); link.className='btn-link-secondary'; link.href=fileUrl(data.file); link.download=data.file.split('/').pop(); link.textContent='下载本幕粗剪';
     result.replaceChildren(link);
   } catch(e) { if (currentSlug===slug && productionAct('roughAct')===act) result.textContent=e.message; }
-  finally {b.disabled=false;}
+  finally {if (currentSlug === slug) updateRoughControls();}
 }
 bindShell();

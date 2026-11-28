@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from engine.ingest import attach_markup, ingest_bytes
 from engine.manifest import (
@@ -11,6 +13,7 @@ from engine.manifest import (
     load_manifest,
     lock_script,
     phase4_status,
+    sandbox_path,
     save_manifest,
     set_review,
     sync_units,
@@ -26,6 +29,20 @@ class ManifestTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    @unittest.skipUnless(os.name == "nt", "Windows extended path spelling")
+    def test_extended_resolved_path_must_still_match_the_literal_file(self):
+        root = self.projects.resolve()
+        target = root / "demo" / "note.md"
+        resolve = Path.resolve
+        for dest in (target, root.parent / "note.md"):
+            with self.subTest(dest=dest), patch.object(Path, "resolve",
+                    lambda p: Path("\\\\?\\" + str(dest)) if p == target else resolve(p)):
+                if dest == target:
+                    self.assertEqual(target, sandbox_path(root, "demo/note.md"))
+                else:
+                    with self.assertRaises(ManifestError):
+                        sandbox_path(root, "demo/note.md")
 
     def lock(self):
         (self.projects / "demo" / "01_script_pack.md").write_text("# Demo\n\nA real scene.\n", encoding="utf-8")

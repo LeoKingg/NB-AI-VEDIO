@@ -264,6 +264,16 @@ def replica_prompt_context(root: Path) -> dict[str, Any] | None:
     }
 
 
+def disable_replica(root: Path) -> None:
+    """Called under MANIFEST_LOCK together with the workshop route change."""
+    path = sandbox_path(root, REPLICA_FILE)
+    if path.is_file():
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("enabled"):
+            data.update(enabled=False, updated_at=utcnow())
+            atomic_write_json(path, data)
+
+
 def cleanup_replica_for_source(root: Path, relative_video: str) -> None:
     path = sandbox_path(root, REPLICA_FILE)
     if not path.is_file():
@@ -342,7 +352,7 @@ def create_replica(
             "shot_count": len(replica["shot_map"]),
         },
         "handoff_prompt": replica["handoff_prompt"],
-        "message": "原片复刻要求已保存（未生成机械占位模板）；接下来由 AI 吃透原片撰写完整复刻剧本。",
+        "message": "复刻要求已保存，可以交给 AI 助手起草剧本。",
     }
 
 
@@ -419,13 +429,12 @@ def replica_action(payload: dict[str, Any], projects_root: Path | None = None, r
 
     if action == "disable":
         with MANIFEST_LOCK:
-            load_manifest(slug, projects_root)
-            path = sandbox_path(root, REPLICA_FILE)
-            if path.is_file():
-                data = json.loads(path.read_text(encoding="utf-8"))
-                data["enabled"] = False
-                data["updated_at"] = utcnow()
-                atomic_write_json(path, data)
+            manifest = load_manifest(slug, projects_root)
+            disable_replica(root)
+            state = _read_state(root, manifest, _read_script(root))
+            if (state.get("active_job") or {}).get("source") == "replica":
+                state["active_job"] = None
+                _save_state(root, state)
         return {"status": "disabled", "replica": get_replica(slug, projects_root), "message": "已退出原片复刻模式，恢复自由共创。"}
 
     if action == "save_config":
@@ -445,36 +454,36 @@ def replica_action(payload: dict[str, Any], projects_root: Path | None = None, r
             profile = str(payload.get("profile") or (existing or {}).get("profile") or "faithful").strip()
             note = str(payload.get("note") if "note" in payload else (payload.get("feedback") or (existing or {}).get("note") or ""))
             overrides = payload.get("overrides") if isinstance(payload.get("overrides"), dict) else (existing or {}).get("overrides")
-            manifest, breakdown, replica = _save_replica_config(
-                slug,
-                ref_file,
-                profile=profile,
-                note=note,
-                overrides=overrides,
-                projects_root=projects_root,
-            )
-            current = _read_script(root)
-            state = _read_state(root, manifest, current)
-            state["brief"]["reference_file"] = ref_file
-            state["step"] = 3
-
-            thread, cli = _bound_thread(root.parent), _codex_cli()
-            if not thread or not cli:
-                _save_state(root, state)
-                return {
-                    "status": "handoff",
-                    "needs_agent_handoff": True,
-                    "replica": replica,
-                    "handoff_prompt": replica["handoff_prompt"],
-                    "message": "复刻要求已保存（未绑定本机 Codex），请点击复制指令发给反重力或当前对话 Agent，由它真正吃透原片写出有血有肉的复刻剧本。",
-                }
-
             lease_dir = sandbox_path(root.parent, ".script-workshop-locks")
             lease_dir.mkdir(exist_ok=True)
             lease = _try_lock(sandbox_path(lease_dir, root.name + ".lock"), create=True)
             if lease is None:
-                return {"status": "running", "replica": replica, "message": "剧本工坊正在撰写中，请稍候。"}
+                return {"status": "running", "replica": existing, "message": "剧本工坊正在撰写中，请稍候。"}
             try:
+                thread, cli = _bound_thread(root.parent), _codex_cli()
+                manifest, breakdown, replica = _save_replica_config(
+                    slug,
+                    ref_file,
+                    profile=profile,
+                    note=note,
+                    overrides=overrides,
+                    projects_root=projects_root,
+                )
+                current = _read_script(root)
+                state = _read_state(root, manifest, current)
+                state["brief"]["mode"] = "original"
+                state["brief"]["reference_file"] = ref_file
+                state["step"] = 3
+
+                if not thread or not cli:
+                    _save_state(root, state)
+                    return {
+                        "status": "handoff",
+                        "needs_agent_handoff": True,
+                        "replica": replica,
+                        "handoff_prompt": replica["handoff_prompt"],
+                        "message": "复刻要求已保存。复制指令，贴给当前对话里的 AI 助手，剧本写好后会自动同步。",
+                    }
                 platform = load_platforms(registry_root).get(manifest["project"].get("platform"), {})
                 prompt = build_replica_author_prompt(
                     manifest["project"],
@@ -486,6 +495,7 @@ def replica_action(payload: dict[str, Any], projects_root: Path | None = None, r
                 job = {
                     "job_id": str(uuid.uuid4()),
                     "kind": "script",
+                    "source": "replica",
                     "status": "running",
                     "message": "AI 正在吃透原片画面、人物与节奏，撰写有血有肉的复刻剧本…",
                     "thread": thread,
