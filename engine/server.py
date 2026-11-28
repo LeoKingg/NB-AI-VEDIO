@@ -55,6 +55,7 @@ from .reference_breakdown import (
     save_breakdown,
     save_breakdown_markdown,
 )
+from .reference_replica import cleanup_replica_for_source, get_replica, replica_action
 from .registry import REGISTRY_ROOT, load_models, load_platforms
 from .script_workshop import get_workshop, save_script_draft_direct, workshop_action
 from .ui_template import render_workbench
@@ -417,6 +418,7 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "contact_sheets": _media_rows(files, "reference/contact", IMAGE_EXTS, "contact_sheet"),
             "reference_videos": ref_videos,
             "reference_breakdowns": list_reference_breakdowns(root, ref_videos),
+            "reference_replica": get_replica(slug, projects_root),
             "script_workshop": get_workshop(slug, projects_root),
             "audio_assets": _media_rows(files, "assets/audio", AUDIO_EXTS, recursive=True),
             "available_version_files": sorted({
@@ -450,6 +452,7 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "contact_sheets": [],
         "reference_videos": [],
         "reference_breakdowns": {},
+        "reference_replica": None,
         "script_workshop": None,
         "audio_assets": [],
         "available_version_files": [],
@@ -621,6 +624,7 @@ def _delete_asset(slug: str, relative: str, projects_root: Path | None) -> None:
                 raise
         if len(parts) == 2 and parts[0] == "reference" and target.suffix.lower() in VIDEO_EXTS:
             cleanup_breakdown(root, relative)
+            cleanup_replica_for_source(root, relative)
 
 
 def find_available_port(host: str, start_port: int, span: int = 25) -> int:
@@ -855,7 +859,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
         def _handle_read(self, head_only: bool = False) -> None:
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
-            if parsed.path in {"/api/script-generation", "/api/script-workshop", "/api/production-prepare", "/api/generation-status", "/api/artifact-review", "/api/production-episode"}:
+            if parsed.path in {"/api/script-generation", "/api/script-workshop", "/api/reference-replica", "/api/production-prepare", "/api/generation-status", "/api/artifact-review", "/api/production-episode"}:
                 try:
                     if not self._local_cli_access():
                         self._error(HTTPStatus.FORBIDDEN, "请在本机暗房查看制作任务", head_only=head_only)
@@ -867,6 +871,8 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         result = get_script_generation(slug, projects_root)
                     elif parsed.path == "/api/script-workshop":
                         result = get_workshop(slug, projects_root)
+                    elif parsed.path == "/api/reference-replica":
+                        result = get_replica(slug, projects_root) or {"enabled": False}
                     elif parsed.path == "/api/production-prepare":
                         from .production_prepare import get_prepare
                         result = get_prepare(slug, act, projects_root)
@@ -1108,6 +1114,17 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     result = workshop_action(payload, projects_root)
                     active_status = (result.get("active_job") or {}).get("status") if isinstance(result, dict) else None
                     self._json(result, HTTPStatus.ACCEPTED if active_status in ("queued", "running") else HTTPStatus.OK)
+                    return
+                if parsed.path == "/api/reference-replica":
+                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房操作原片复刻")
+                        return
+                    if self.headers.get_content_type() != "application/json":
+                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请求格式无效")
+                        return
+                    payload = json.loads(self._body(max_bytes=128 * 1024))
+                    result = replica_action(payload, projects_root, registry_root)
+                    self._json(result, HTTPStatus.ACCEPTED if result.get("status") == "running" else HTTPStatus.OK)
                     return
                 if parsed.path == "/api/reference-analysis":
                     if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -1437,6 +1454,8 @@ def _collect_bundle_files(root: Path, state: dict[str, Any]) -> list[str]:
         for item in bd_dir.rglob("*"):
             if item.is_file() and not any(part.startswith(".") for part in item.relative_to(bd_dir).parts):
                 rels.add(item.relative_to(root).as_posix())
+    if (root / "reference_replica.json").is_file():
+        rels.add("reference_replica.json")
 
     safe_rels: list[str] = []
     resolved_root = root.resolve()

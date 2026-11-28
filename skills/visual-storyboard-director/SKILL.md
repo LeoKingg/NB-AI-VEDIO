@@ -23,9 +23,9 @@ description: AI剧情短片制片系统专家1——视觉分镜导演（兼前�
 
 ### 态 A｜前置创意孵化、改编共创与锁本
 按需查阅 [`references/story-craft-playbook.md`](references/story-craft-playbook.md)：
-- **入口 A（参考视频 2.0 拆片改编）**：后台跑 `studio.py prepare-ref` 抽取真实切镜高清帧（`S01/S02...`）、内嵌字幕/静音节拍与可选转写证据包，看图拉片后通过 `studio.py save-breakdown` 双格式落盘 5 大制片模块至 `reference/breakdown/`（片核与钩子 / 节拍骨架 / 逐镜表 / 风格 DNA 与 AI 减法 / 留骨架换血肉蓝图）。
-- **入口 B（原创共创 & 三步剧本工坊）**：统一走暗房与对话双轨互通的三步共创流：① 简报与留/换配置（`studio.py workshop-status` 读取）→ ② 结构化故事蓝图与节拍大纲（`studio.py save-outline` 落盘，先确认片核、风格句、人物/单空间减法与节拍）→ ③ 按 [`references/script-pack-template.md`](references/script-pack-template.md)（结合 [`references/visual-bible-starter.md`](references/visual-bible-starter.md)）交付拍摄定稿剧本并跑 P0/P1 分级体检（`studio.py save-script-draft`，支持局部定向改稿与锁本后追加第 N≥2 幕 4 维交接卡）。
-- **交付锁本**：确认 `projects/<slug>/01_script_pack.md` 通过 P0 必检后，请创作者在本地暗房「新剧本工坊」或对话确认「锁本」，后台执行 `studio.py lock-script`。
+- **入口 A（参考视频 2.0 拆片改编 / 原片 1:1 复刻）**：后台跑 `studio.py prepare-ref` 抽取真实切镜高清帧（`S01/S02...`）、字幕/静音节拍与可选转写证据包，通过 `studio.py save-breakdown` 双落盘 5 大模块至 `reference/breakdown/`。创作者可选「留骨架换血肉原创改编」，或走 `studio.py init-replica` 开启 **原片复刻**（支持 `faithful` 高保真 / `reskin` 换壳同镜，严格执行**纯文本复刻护栏**：绝不把原片帧喂给生图/视频模型，仅用暗房并排视觉对照）。
+- **入口 B（原创共创 & 三步剧本工坊）**：统一走暗房与对话双轨互通的三步共创流：① 简报与留/换配置（`studio.py workshop-status` 读取）→ ② 结构化故事蓝图与节拍大纲（`studio.py save-outline` 落盘）→ ③ 按 [`references/script-pack-template.md`](references/script-pack-template.md) 交付拍摄定稿剧本并跑 P0/P1 分级体检（`studio.py save-script-draft`，支持局部定向改稿与锁本后追加第 N≥2 幕 4 维交接卡）。
+- **交付锁本**：确认 `projects/<slug>/01_script_pack.md` 通过 P0 必检后，请创作者在本地暗房「新剧本工坊」或对话确认「锁本」，后台执行 `studio.py lock-script`；若启用了 `reference_replica.json`，阶段 1 拆镜须 1:1 对齐原片 `S01..Snn` 镜号、景别、运镜与秒位（严禁把原片帧写入 `refs`/`aux_inputs`）。
 
 ### 态 B｜阶段 0：全剧底座定调（默认「L1 极速通道」）
 1. **情绪板校准**：如有 `reference/moodboard/` 截图，按 [`02_lighting_and_color.md`](../../registry/cinematography/02_lighting_and_color.md) 提炼物理光源与反 AI 糖水肌理。

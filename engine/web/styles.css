@@ -321,8 +321,16 @@ button[aria-pressed=true],.safe-toggle-btn.active { color:#a3c4ff; border-color:
 .ws-diff-line.ctx { color:#a1a1aa; }
 .ws-handoff-banner { border:1px dashed rgba(96,165,250,.45); border-radius:9px; padding:10px 12px; background:rgba(59,130,246,.07); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; font-size:13px; }
 .ws-version-bar { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.replica-panel { border:1px solid rgba(52,211,153,.42); border-radius:11px; padding:14px; background:rgba(16,185,129,.06); display:grid; gap:12px; }
+.replica-banner { border:1px solid rgba(52,211,153,.4); border-radius:9px; padding:10px 13px; background:rgba(16,185,129,.07); display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:10px; font-size:13px; }
+.replica-split { display:grid; gap:12px; grid-template-columns:repeat(2,minmax(0,1fr)); width:100%; align-items:stretch; }
+.replica-pane { display:grid; gap:6px; border:1px solid var(--line); border-radius:9px; padding:10px; background:#111116; align-content:start; }
+.replica-pane-head { display:flex; justify-content:space-between; align-items:center; gap:8px; font-size:12.5px; }
+.replica-pane img { width:100%; max-height:360px; object-fit:contain; border-radius:6px; background:#09090b; cursor:zoom-in; display:block; }
+.replica-compare-card { display:grid; gap:8px; grid-template-columns:108px minmax(0,1fr); align-items:start; border:1px solid rgba(52,211,153,.35); border-radius:8px; padding:8px; background:rgba(16,185,129,.05); font-size:12px; }
+.replica-compare-card img { width:108px; height:68px; object-fit:cover; border-radius:5px; cursor:zoom-in; background:#09090b; display:block; }
 @media(max-width:960px) {
-  .breakdown-grid, .ws-shell.with-drawer { grid-template-columns:minmax(0,1fr); }
+  .breakdown-grid, .ws-shell.with-drawer, .replica-split { grid-template-columns:minmax(0,1fr); }
   .breakdown-rail, .ws-drawer { position:static; max-height:none; }
   .ws-stepper { grid-template-columns:minmax(0,1fr); }
   .ws-outline-row, .ws-outline-row.space-row, .ws-outline-row.prop-row, .ws-beat-row { grid-template-columns:minmax(0,1fr); }

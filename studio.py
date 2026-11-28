@@ -33,6 +33,7 @@ from engine.post import render_subs_check_sheet, render_title_card
 from engine.ref_intake import intake_reference
 from engine.reference_analysis import bind_current_chat, prepare_evidence_for_reference
 from engine.reference_breakdown import save_breakdown
+from engine.reference_replica import create_replica, get_replica
 from engine.registry import RegistryError, freshness_issues
 from engine.script_workshop import get_workshop, save_outline_direct, save_script_draft_direct
 from engine.server import export_artifact, export_bundle, export_html, make_server
@@ -360,6 +361,29 @@ def command_save_script_draft(args) -> None:
     )
 
 
+def command_init_replica(args) -> None:
+    overrides = {
+        "style_override": args.style or "",
+        "actor_swap": args.actors or "",
+        "space_swap": args.space or "",
+        "prop_swap": args.props or "",
+        "dialogue_policy": args.dialogue_policy or "keep",
+    }
+    emit(
+        create_replica(
+            args.slug,
+            args.reference_file,
+            profile=args.profile,
+            overrides=overrides,
+            accept=not args.draft_only,
+        )
+    )
+
+
+def command_replica_status(args) -> None:
+    emit(get_replica(args.slug) or {"enabled": False})
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="NB-AI-VEDIO local production studio")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -512,6 +536,22 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--append-act", default=None, help="append as act N>=2 when script is already locked")
     item.add_argument("--accept", action="store_true", help="immediately write into 01_script_pack.md after P0 check")
     item.set_defaults(func=command_save_script_draft)
+
+    item = sub.add_parser("init-replica", help="create a pure-text 1:1 reference replica contract and compile screenplay")
+    item.add_argument("slug")
+    item.add_argument("reference_file", help="project-relative path like reference/sample.mp4")
+    item.add_argument("--profile", default="faithful", choices=["faithful", "reskin"])
+    item.add_argument("--style", default="", help="reskin visual style override")
+    item.add_argument("--actors", default="", help="reskin character override")
+    item.add_argument("--space", default="", help="reskin space override")
+    item.add_argument("--props", default="", help="reskin core prop override")
+    item.add_argument("--dialogue-policy", default="keep", choices=["keep", "rewrite_same_beat", "silent"])
+    item.add_argument("--draft-only", action="store_true", help="stage as candidate instead of accepting immediately")
+    item.set_defaults(func=command_init_replica)
+
+    item = sub.add_parser("replica-status", help="inspect active pure-text 1:1 reference replica contract")
+    item.add_argument("slug")
+    item.set_defaults(func=command_replica_status)
 
     post_cmd = sub.add_parser("post", help="zero-credit local cinema post-production tools")
     post_sub = post_cmd.add_subparsers(dest="post_command", required=True)

@@ -1149,6 +1149,194 @@ async function sendDirectionToWorkshop(file, directionId) {
   }
 }
 
+let replicaProfileChoice = 'faithful';
+let directorReplicaCompare = true;
+
+function activeReplica() {
+  const rep = state?.reference_replica;
+  return rep && rep.enabled ? rep : null;
+}
+
+function findReplicaShot({ shotId = '', unitId = '', clipName = '', shotOrder = null } = {}) {
+  const rep = activeReplica();
+  if (!rep || !Array.isArray(rep.shot_map) || !rep.shot_map.length) return null;
+  const list = rep.shot_map;
+  const normSid = String(shotId || '').trim().toUpperCase();
+  const normUid = String(unitId || '').trim().toUpperCase();
+  const normClip = String(clipName || '').trim().toUpperCase();
+  if (normSid) {
+    const exact = list.find(s => String(s.target_shot_id || '').toUpperCase() === normSid || String(s.ref_shot_id || '').toUpperCase() === normSid);
+    if (exact) return exact;
+    const suffix = normSid.split('-').pop();
+    const bySuffix = list.find(s => String(s.ref_shot_id || '').toUpperCase() === suffix);
+    if (bySuffix) return bySuffix;
+  }
+  if (normClip) {
+    const byClip = list.find(s => String(s.ref_shot_id || '').toUpperCase() === normClip || String(s.target_shot_id || '').toUpperCase() === normClip);
+    if (byClip) return byClip;
+  }
+  if (normUid) {
+    const m = normUid.match(/\b(S\d{1,3})\b/);
+    if (m) {
+      const byToken = list.find(s => String(s.ref_shot_id || '').toUpperCase() === m[1]);
+      if (byToken) return byToken;
+    }
+  }
+  if (Number.isInteger(Number(shotOrder)) && Number(shotOrder) >= 1) {
+    const byOrder = list.find(s => Number(s.order) === Number(shotOrder));
+    if (byOrder) return byOrder;
+  }
+  return null;
+}
+
+function collectReplicaOverrides() {
+  return {
+    style_override: byId('repStyleOverride')?.value?.trim() || '',
+    actor_swap: byId('repActorSwap')?.value?.trim() || '',
+    space_swap: byId('repSpaceSwap')?.value?.trim() || '',
+    prop_swap: byId('repPropSwap')?.value?.trim() || '',
+    dialogue_policy: byId('repDialoguePolicy')?.value || 'keep',
+  };
+}
+
+async function createReplicaFromBreakdown(file) {
+  if (!currentSlug || !file || isOffline()) return;
+  try {
+    const res = await readApi('/api/reference-replica', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project: currentSlug,
+        action: 'create',
+        reference: file,
+        profile: replicaProfileChoice,
+        overrides: replicaProfileChoice === 'reskin' ? collectReplicaOverrides() : { dialogue_policy: byId('repDialoguePolicy')?.value || 'keep' },
+        accept: true,
+      }),
+    });
+    state.reference_replica = res.replica;
+    if (res.workshop) state.script_workshop = res.workshop;
+    scriptSubView = 'workshop';
+    refDrawerOpen = true;
+    toast(res.message || '已生成 1:1 原片复刻剧本');
+    await load(currentSlug);
+  } catch (err) {
+    toast(err.message || '启动原片复刻失败');
+  }
+}
+
+async function polishReplicaScript() {
+  if (!currentSlug || isOffline()) return;
+  const feedback = byId('repPolishNote')?.value?.trim() || '';
+  try {
+    const res = await readApi('/api/reference-replica', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: currentSlug, action: 'polish', feedback }),
+    });
+    if (res.needs_agent_handoff) {
+      copyText(res.handoff_prompt || '', '未绑定 Codex：已复制复刻精修指令给反重力 / 对话 Agent');
+      return;
+    }
+    toast(res.message || '正在后台精修复刻剧本…');
+    await refreshWorkshopState();
+  } catch (err) {
+    toast(err.message || '发起复刻精修失败');
+  }
+}
+
+async function disableReplicaMode() {
+  if (!currentSlug || isOffline()) return;
+  try {
+    const res = await readApi('/api/reference-replica', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ project: currentSlug, action: 'disable' }),
+    });
+    state.reference_replica = res.replica;
+    toast(res.message || '已退出原片复刻模式');
+    await load(currentSlug);
+  } catch (err) {
+    toast(err.message || '关闭原片复刻失败');
+  }
+}
+
+function renderActiveReplicaBanner() {
+  const rep = activeReplica();
+  if (!rep) return '';
+  const locked = Boolean(state?.manifest?.project?.script_locked);
+  const label = rep.profile === 'reskin' ? '换壳同镜 1:1 复刻' : '1:1 高保真复刻';
+  const isCodex = state?.script_workshop?.execution_mode === 'codex';
+  return `<div class="replica-banner">
+    <div>
+      <strong>原片复刻模式已启用 · ${esc(label)}（锁定 ${rep.shot_map?.length || 0} 镜）</strong>
+      <div class="muted" style="font-size:12px">纯文本复刻护栏生效：绝不把原片帧喂给生图/视频模型；分镜导演台、检查器与放映厅均已开启原片逐镜并排视觉对照。</div>
+    </div>
+    ${!isOffline() ? `<div class="toolbar">
+      ${!locked && isCodex ? `<button type="button" onclick="polishReplicaScript()">AI 精修复刻细节</button>` : ''}
+      ${!locked ? `<button type="button" onclick="copyText(state.reference_replica?.handoff_prompt || '', '已复制原片复刻精修指令给反重力 / 对话 Agent')">复制给反重力 / 对话 Agent</button>` : ''}
+      ${!locked ? `<button type="button" onclick="disableReplicaMode()">退出复刻模式</button>` : ''}
+    </div>` : ''}
+  </div>`;
+}
+
+function renderCompactReplicaCompare(shot, label = '原片对照') {
+  if (!shot) return '';
+  const thumb = shot.frame_file
+    ? `<img loading="lazy" src="${esc(fileUrl(shot.frame_file))}" alt="${esc(shot.ref_shot_id)}" data-zoom-src="${esc(fileUrl(shot.frame_file))}" data-zoom-caption="原片 ${esc(shot.ref_shot_id)} (${Number(shot.start_sec || 0).toFixed(2)}s–${Number(shot.end_sec || 0).toFixed(2)}s)" onclick="openZoomEl(this)">`
+    : '<div class="muted" style="padding:18px 6px;text-align:center;border:1px dashed var(--line);border-radius:5px">无帧</div>';
+  return `<div class="replica-compare-card">
+    ${thumb}
+    <div style="display:grid;gap:3px">
+      <div><strong>${esc(label)} · ${esc(shot.ref_shot_id)}</strong> <span class="pill">${Number(shot.start_sec || 0).toFixed(1)}s–${Number(shot.end_sec || 0).toFixed(1)}s (${Number(shot.duration_sec || 0).toFixed(1)}s)</span></div>
+      <div class="muted">${esc(shot.shot_size || '')} · ${esc(shot.camera_angle_move || '')}</div>
+      <div>${esc(shot.visual_action || '—')}</div>
+      ${shot.trim_note ? `<div class="muted" style="font-size:11.5px">${esc(shot.trim_note)}</div>` : ''}
+    </div>
+  </div>`;
+}
+
+function renderReplicaPanel(file, bd) {
+  const locked = Boolean(state?.manifest?.project?.script_locked);
+  const existing = activeReplica();
+  const isReskin = replicaProfileChoice === 'reskin';
+  const ov = (existing && existing.source_file === file ? existing.overrides : null) || {};
+  return `<div class="replica-panel" id="replicaPanel">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <div>
+        <strong style="font-size:15px">路线 A · 一键原片 1:1 复刻（直通全链路）</strong>
+        <div class="muted" style="font-size:12.5px">跳过复杂改编简报，直接按上方 ${bd.shots?.length || 0} 个真实切镜锁定 1:1 复刻剧本、分镜镜号、运镜与时长；下游严格走<strong>纯文本复刻</strong>（绝不把原片帧喂给模型），并在暗房逐镜并排视觉对照。</div>
+      </div>
+      <span class="pill ok">纯文本护栏 · 0 秒直出可锁本</span>
+    </div>
+    <div class="segmented" role="group" aria-label="原片复刻档位">
+      <button type="button" class="${!isReskin ? 'active' : ''}" onclick="replicaProfileChoice='faithful';renderScriptRoom()">1:1 高保真复刻（还原画面、动作与节奏）</button>
+      <button type="button" class="${isReskin ? 'active' : ''}" onclick="replicaProfileChoice='reskin';renderScriptRoom()">换壳同镜复刻（锁死运镜/时长/构图，换角色/画风/场景）</button>
+    </div>
+    ${isReskin ? `<div class="ws-form-grid">
+      <div class="ws-field"><label for="repStyleOverride">新画风（可选，留空沿用原片质感）</label><input id="repStyleOverride" value="${esc(ov.style_override || '')}" placeholder="例如：国漫三维写实电影质感 / 王家卫胶片霓虹质感"></div>
+      <div class="ws-field"><label for="repActorSwap">替换角色形象（逗号分隔，建议 1–3 人）</label><input id="repActorSwap" value="${esc(ov.actor_swap || '')}" placeholder="例如：白发退休修表匠、背帆布包的年轻女儿"></div>
+      <div class="ws-field"><label for="repSpaceSwap">替换场景外壳（保留原机位与纵深）</label><input id="repSpaceSwap" value="${esc(ov.space_swap || '')}" placeholder="例如：雨夜老巷 24 小时便利店"></div>
+      <div class="ws-field"><label for="repPropSwap">替换核心连戏道具</label><input id="repPropSwap" value="${esc(ov.prop_swap || '')}" placeholder="例如：旧怀表（停走 → 突然走动）"></div>
+    </div>` : ''}
+    <div class="ws-form-grid">
+      <div class="ws-field">
+        <label for="repDialoguePolicy">台词处理策略</label>
+        <select id="repDialoguePolicy">
+          <option value="keep" ${(ov.dialogue_policy || 'keep') === 'keep' ? 'selected' : ''}>保留原片台词/字幕节奏</option>
+          <option value="rewrite_same_beat" ${ov.dialogue_policy === 'rewrite_same_beat' ? 'selected' : ''}>同秒位节拍改写台词（贴合新外壳）</option>
+          <option value="silent" ${ov.dialogue_policy === 'silent' ? 'selected' : ''}>无台词（纯动作 + 实景音效复刻）</option>
+        </select>
+      </div>
+    </div>
+    <div class="toolbar">
+      ${locked
+        ? '<span class="muted">当前剧目已锁本；如需切换复刻配置，请新建剧目或查看下方剧本。</span>'
+        : `<button type="button" class="btn-ok" onclick="createReplicaFromBreakdown('${esc(file)}')">一键生成 1:1 复刻剧本并进入审阅锁本 →</button>`}
+    </div>
+  </div>`;
+}
+
 function refreshReferenceAnalyses() {
   if (document.hidden || view !== 'script' || !currentSlug || isOffline()) return;
   const refVids = state?.reference_videos || [];
@@ -1537,8 +1725,8 @@ function renderBreakdownRoom() {
         ${(dna.ai_subtraction_advice || []).length ? `<div><strong>AI 制片减法建议：</strong><ul>${dna.ai_subtraction_advice.map(a => `<li>${esc(a)}</li>`).join('')}</ul></div>` : ''}
       </div>`;
 
-      const m5 = `<div class="card" style="display:grid;gap:12px">
-        <h3><span>5. 改编蓝图（留骨架 vs 换血肉）</span><span class="pill ok">点选仅预填，不盲写</span></h3>
+      const m5 = `${!isOffline() ? renderReplicaPanel(activeVid.file, bd) : ''}<div class="card" style="display:grid;gap:12px">
+        <h3><span>路线 B · 改编蓝图（留骨架 vs 换血肉）</span><span class="pill ok">点选仅预填，不盲写</span></h3>
         <div class="ws-form-grid">
           <div><strong>建议保留的节奏骨架</strong><ul>${(adapt.keep_skeleton || []).map(k => `<li>${esc(k)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>
           <div><strong>建议替换的血肉维度</strong><ul>${(adapt.swap_dimensions || []).map(s => `<li>${esc(s)}</li>`).join('') || '<li class="muted">—</li>'}</ul></div>
@@ -1553,7 +1741,7 @@ function renderBreakdownRoom() {
         </article>`).join('') || '<p class="muted">暂无具体改编方向，可直接前往新剧本工坊自由配置。</p>'}</div>
       </div>`;
 
-      rightMain = topTools + m1 + m2 + m3 + m4 + m5;
+      rightMain = topTools + (!isOffline() ? `<div class="replica-banner"><span>拆解已完成（${shots.length} 镜）：想直接 1:1 复刻原片？</span><button type="button" class="btn-ok" onclick="byId('replicaPanel')?.scrollIntoView({behavior:'smooth',block:'center'})">前往原片复刻直通车 ↓</button></div>` : '') + m1 + m2 + m3 + m4 + m5;
     }
   } else if (evidence) {
     rightMain = `<div class="card" style="display:grid;gap:12px">
@@ -1946,7 +2134,7 @@ function renderScriptWorkshop() {
   </div>` : '';
 
   return `<div class="ws-shell ${refDrawerOpen && hasRefs ? 'with-drawer' : ''}">
-    <div class="ws-main">${!isOffline() ? stepper : ''}${bodyHtml}${offlineNote}</div>
+    <div class="ws-main">${renderActiveReplicaBanner()}${!isOffline() ? stepper : ''}${bodyHtml}${offlineNote}</div>
     ${refDrawerOpen && hasRefs ? renderReferenceQuickDrawer() : ''}
   </div>`;
 }
@@ -2035,8 +2223,13 @@ function renderVideos() {
   const safeStyle = safeMarginStyle();
   const safeLbl = esc(safeLabelText());
 
+  const rep = activeReplica();
+  const repMonitor = rep && rep.source_file && hasPlayableVideo(rep.source_file)
+    ? `<details class="card" style="margin-bottom:14px"><summary style="cursor:pointer;font-weight:600">原片复刻对照监视器 · ${esc(rep.source_file.split('/').pop())}（${rep.profile === 'reskin' ? '换壳同镜' : '高保真'} · ${rep.shot_map?.length || 0} 镜）</summary><div style="margin-top:10px"><video controls playsinline preload="metadata" style="width:100%;max-height:300px;background:#000;border-radius:8px" src="${esc(fileUrl(rep.source_file))}"></video></div></details>`
+    : '';
+
   if (finals.length) {
-    document.querySelector('#videosFinalBox').innerHTML = finals.map(f => {
+    document.querySelector('#videosFinalBox').innerHTML = repMonitor + finals.map(f => {
       const st = f.review?.status || 'pending';
       const [stLabel, stCls] = videoStatusMeta(st);
       const cid = f.clip_id || f.name;
@@ -2067,9 +2260,9 @@ function renderVideos() {
       </div>`;
     }).join('');
   } else {
-    document.querySelector('#videosFinalBox').innerHTML = clips.length
+    document.querySelector('#videosFinalBox').innerHTML = repMonitor + (clips.length
       ? '<div class="card" style="margin-bottom:14px"><div class="muted">已生成下方单镜视频，合成整片后完整放映厅会自动出现在这里。</div></div>'
-      : '<div class="card" style="margin-bottom:14px"><h3>视频成片放映厅</h3><div class="muted">本项目尚未生成阶段 4 动态视频。完成静态关键帧挑片解锁阶段 4 并开机出片后，完整成片、单镜视频与接缝质检图都会自动汇聚在这里在线放映与逐镜打分。</div></div>';
+      : '<div class="card" style="margin-bottom:14px"><h3>视频成片放映厅</h3><div class="muted">本项目尚未生成阶段 4 动态视频。完成静态关键帧挑片解锁阶段 4 并开机出片后，完整成片、单镜视频与接缝质检图都会自动汇聚在这里在线放映与逐镜打分。</div></div>');
   }
 
   if (clips.length) {
@@ -2087,6 +2280,7 @@ function renderVideos() {
         const cid = c.clip_id || c.name;
         const playable = hasPlayableVideo(c.file);
         const poster = playable ? null : clipPosterFile(c);
+        const refShot = findReplicaShot({ clipName: c.name, shotId: c.name });
         const mediaHtml = playable
           ? `<video controls playsinline preload="metadata" src="${fileUrl(c.file)}"></video>`
           : (poster
@@ -2106,6 +2300,7 @@ function renderVideos() {
             ${mediaHtml}
             <div class="safe-overlay video-safe-overlay"><div class="safe-inner" style="${safeStyle}"><span class="safe-label">${safeLbl}</span></div></div>
           </div>
+          ${refShot ? renderCompactReplicaCompare(refShot, '原片镜对照') : ''}
           ${c.dialogue && c.dialogue !== '无' ? `<div style="font-size:12.5px;color:var(--text)">${esc(c.dialogue)}</div>` : ''}
           <div class="muted">${esc(c.file)}${c.camera_move ? ' · 运镜：' + esc(workLabel(c.camera_move)) : ''}</div>
           ${isOffline() ? '' : visualReviewControl('video',cid,'')}
@@ -2698,6 +2893,8 @@ function resetWorkbench() {
   refDrawerOpen = false;
   workshopCandidateTab = 'preview';
   workshopVersionDiff = null;
+  replicaProfileChoice = 'faithful';
+  directorReplicaCompare = true;
   refAnalysisCache.clear();
   clearTimeout(timer);
   closeUnitInspector(false);
@@ -2778,6 +2975,7 @@ function renderInspector() {
   const markup = sameUnit ? document.getElementById('mk-' + unit.id)?.value : '';
   const scrollTop = sameUnit ? body.scrollTop : 0;
   const lang = unit.prompt_cn ? `<details class="prompt-copy"><summary>中文对照</summary><pre>${esc(unit.prompt_cn)}</pre><button onclick="copyUnitPromptCn(this.closest('[data-unit]').dataset.unit)">复制中文对照</button></details>` : '';
+  const refShot = unit.layer === 'shot' ? findReplicaShot({ shotId: unit.shot_id, unitId: unit.id, shotOrder: unit.shot_order }) : null;
   body.dataset.unit = unit.id;
   body.innerHTML = `
     <div class="inspector-overview"><div class="inspector-kicker">${esc(workLabel(unit.layer))} · ${uid}</div><h3>${esc(unit.title || unit.id)}</h3>
@@ -2786,6 +2984,7 @@ function renderInspector() {
       ${unit.model ? `<span class="pill">${esc(unit.model)}</span>` : ''}
       ${unit.aspect_ratio ? `<span class="pill">${esc(unit.aspect_ratio)}</span>` : ''}</div></div>
     <div class="inspector-preview">${stageFrame(version, unit.title || unit.id, '待上传候选图')}</div>
+    ${refShot ? `<div class="inspector-block"><h3>原片复刻对照（纯视觉比对，绝不入模）</h3>${renderCompactReplicaCompare(refShot, '原片对应镜')}</div>` : ''}
     <div class="inspector-block"><div class="asset-heading"><h3>版本血统</h3><span class="muted">${versions.length} 版</span></div>
       <div class="version-rail">${versions.map(v => `<button data-version="${esc(v.version)}" aria-pressed="${v.version === inspectorVersion}" title="${esc(v.original_filename || '')}" onclick="selectInspectorVersion(this.dataset.version)">${esc(v.version)}${v.version === unit.approved_version ? ' · 定稿' : ''}</button>`).join('') || '<span class="muted">尚无版本</span>'}</div>
       ${version ? `<p class="muted">${esc(version.version)} · ${version.parent_version ? '源自 ' + esc(version.parent_version) : '初始版本'}${version.markup_file ? ' · 已关联涂鸦' : ''} · ${esc(version.original_filename || '')}</p>` : ''}
@@ -2857,13 +3056,30 @@ function renderDirector() {
   const version = chooseVersion(unit, directorVersion);
   directorVersion = version?.version || null;
   const duration = activeShots.reduce((n,s) => n + Number(s.est_duration_sec || 0), 0);
-  document.getElementById('storyStats').textContent = `${activeShots.length} 个关键帧 · ${duration.toFixed(1)} 秒`;
+  const refShot = unit ? findReplicaShot({ shotId: unit.shot_id, unitId: unit.id, shotOrder: unit.shot_order }) : null;
+  document.getElementById('storyStats').textContent = `${activeShots.length} 个关键帧 · ${duration.toFixed(1)} 秒${activeReplica() ? ' · 原片复刻对照' : ''}`;
   document.getElementById('playAnimatic').disabled = !activeShots.length;
-  document.getElementById('directorStage').innerHTML = stageFrame(version, unit?.title || directorUnit, unit ? '此关键帧待出图' : '本幕尚无分镜');
+  document.getElementById('directorStage').innerHTML = refShot && directorReplicaCompare
+    ? `<div class="replica-split">
+        <div class="replica-pane">
+          <div class="replica-pane-head"><strong>原片对照 · ${esc(refShot.ref_shot_id)}</strong><span class="pill">${Number(refShot.start_sec || 0).toFixed(1)}s–${Number(refShot.end_sec || 0).toFixed(1)}s (${Number(refShot.duration_sec || 0).toFixed(1)}s)</span></div>
+          ${refShot.frame_file
+            ? `<img src="${esc(fileUrl(refShot.frame_file))}" alt="${esc(refShot.ref_shot_id)}" data-zoom-src="${esc(fileUrl(refShot.frame_file))}" data-zoom-caption="原片 ${esc(refShot.ref_shot_id)}" onclick="openZoomEl(this)">`
+            : '<span class="stage-empty">原片该镜无抽帧</span>'}
+          <div class="muted" style="font-size:12px">${esc(refShot.shot_size)} · ${esc(refShot.camera_angle_move)}</div>
+          <div style="font-size:12.5px">${esc(refShot.visual_action || '')}</div>
+        </div>
+        <div class="replica-pane">
+          <div class="replica-pane-head"><strong>本剧复刻帧 · ${esc(unit.id)}</strong><span class="pill ${statusPillClass(unit.review_status)}">${esc(workLabel(unit.review_status))}</span></div>
+          ${stageFrame(version, unit?.title || directorUnit, '此关键帧待出图')}
+        </div>
+      </div>`
+    : stageFrame(version, unit?.title || directorUnit, unit ? '此关键帧待出图' : '本幕尚无分镜');
   document.getElementById('stageControls').innerHTML = unit ? `
     <div><strong>${esc(unit.title || unit.id)}</strong><p class="muted">${esc(unit.id)} · ${esc(workLabel(unit.keyframe_slot || 'start'))} · ${esc(workLabel(unit.planned_camera_move || 'locked'))} · ${esc(unit.est_duration_sec || 0)} 秒</p>
     ${unit.dialogue_excerpt ? `<p>「${esc(unit.dialogue_excerpt)}」</p>` : ''}${unit.cut_note ? `<p class="muted">${esc(unit.cut_note)}</p>` : ''}</div>
     <div class="toolbar"><div class="version-rail">${(unit.versions || []).map(v => `<button aria-pressed="${v.version === directorVersion}" data-version="${esc(v.version)}" onclick="selectDirectorVersion(this.dataset.version)">${esc(v.version)}</button>`).join('')}</div>
+      ${refShot ? `<button type="button" class="${directorReplicaCompare ? 'btn-accent' : ''}" onclick="directorReplicaCompare=!directorReplicaCompare;renderDirector()">${directorReplicaCompare ? '隐藏原片对照' : '并排原片对照'}</button>` : ''}
       <button onclick="openUnitInspector(directorUnit)">检查器</button><button onclick="openScribble(directorUnit,chooseVersion(state.manifest.units[directorUnit], directorVersion)?.file)">涂鸦</button>
       <button onclick="openCompareModal(directorUnit)" ${(unit.versions || []).length < 2 ? 'disabled' : ''}>对比</button><button onclick="openFastReview(directorUnit)">键盘快审</button>
     </div>` : '';
@@ -3160,6 +3376,10 @@ function drawDesk(p) {
     } catch(e) { p.message=e.message; }
     finally { p.working=false; if (activeDesk(p)) drawDesk(p); }
   };
+  const rep = activeReplica();
+  if (rep) {
+    say(row(), `原片复刻已启用（${rep.profile === 'reskin' ? '换壳同镜' : '高保真'} · 锁定 ${rep.shot_map?.length || 0} 镜 · 纯文本护栏，严禁把原片帧喂给模型）`);
+  }
   const nextStage=p.prep?.steps.find(step=>!step.done);
   if (nextStage?.reason && !nextStage.enabled) say(row(),nextStage.reason);
   const planning=row();

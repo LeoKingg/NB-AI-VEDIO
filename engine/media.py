@@ -12,7 +12,7 @@ IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
 AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg"}
 WATCH_DIRS = ("reference", "assets", "shots", "out", "script_workshop")
-WATCH_FILES = ("manifest.json", "01_script_pack.md", ".canvas_layout.json")
+WATCH_FILES = ("manifest.json", "01_script_pack.md", ".canvas_layout.json", "reference_replica.json")
 Inventory = dict[str, tuple[int, int]]
 
 
