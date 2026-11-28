@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
+from .channels.dreamina_cli import jimeng_connection
 from .ingest import attach_markup_bytes, ingest_bytes
 from .linter import lint_manifest, summary as lint_summary
 from .manifest import (
@@ -46,6 +47,7 @@ from .manifest import (
 )
 from .media import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, Inventory, project_inventory, valid_component, visible_output
 from .ref_intake import intake_reference
+from .rough_cut import canvas_binding, compose_rough_cut, connect_canvas, episode_segments
 from .reference_analysis import get_analysis, request_analysis
 from .registry import REGISTRY_ROOT, load_models, load_platforms
 from .ui_template import render_workbench
@@ -54,6 +56,22 @@ from .video_linter import lint_video_file, parse_video_document, resolve_binding
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 MAX_REF_VIDEO_BYTES = 256 * 1024 * 1024
+
+
+def _check_generated_review(slug, kind, target, version, projects_root):
+    root = project_dir(slug, projects_root)
+    if not sandbox_path(root, ".production").is_dir():
+        return
+    if kind == "video" and not re.fullmatch(r"E[0-9]{2,5}/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", target):
+        return  # Complete movies and separately uploaded cuts use the screening-room review.
+    from .production_generation import generation_status
+    if generation_status(slug, kind, target, projects_root)["status"] == "idle":
+        return
+    from .production_review import get_artifact_review
+    check = get_artifact_review(slug, kind, target, projects_root, version=version)
+    if check.get("status") != "done" or check.get("verdict") != "PASS":
+        raise ManifestError("请先运行当前版本的独立视觉复核并通过，再确认挑片。")
+
 SLOT_ORDER = {"start": 0, "mid": 1, "end": 2}
 
 
@@ -741,8 +759,8 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     result["intake"] = intake
             self._json(result, HTTPStatus.CREATED)
 
-        def _local_analysis_access(self) -> bool:
-            # This endpoint can enqueue a turn with the local user's Codex identity.
+        def _local_cli_access(self) -> bool:
+            # These endpoints use the local user's CLI installations.
             # Check both the peer and the Host used by the browser (DNS rebinding).
             try:
                 host = urlparse("//" + self.headers.get("Host", "")).hostname
@@ -758,8 +776,8 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
             if target != base and base not in target.parents:
                 self._error(HTTPStatus.FORBIDDEN, "Path escapes project sandbox", head_only=head_only)
                 return
-            if any(part.casefold() == ".reference-analysis" for part in target.relative_to(base).parts):
-                self._error(HTTPStatus.FORBIDDEN, "请通过原片播放器查看拆解结果", head_only=head_only)
+            if any(part.startswith(".") for part in target.relative_to(base).parts):
+                self._error(HTTPStatus.FORBIDDEN, "请通过工作台查看制作记录", head_only=head_only)
                 return
             if not target.is_file():
                 self._error(HTTPStatus.NOT_FOUND, "File not found", head_only=head_only)
@@ -823,6 +841,34 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
         def _handle_read(self, head_only: bool = False) -> None:
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
+            if parsed.path in {"/api/script-generation", "/api/production-prepare", "/api/generation-status", "/api/artifact-review", "/api/production-episode"}:
+                try:
+                    if not self._local_cli_access():
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房查看制作任务", head_only=head_only)
+                        return
+                    slug = query.get("project", [""])[0]
+                    act = query.get("act", ["01"])[0]
+                    if parsed.path == "/api/script-generation":
+                        from .script_generation import get_script_generation
+                        result = get_script_generation(slug, projects_root)
+                    elif parsed.path == "/api/production-prepare":
+                        from .production_prepare import get_prepare
+                        result = get_prepare(slug, act, projects_root)
+                    elif parsed.path == "/api/generation-status":
+                        from .production_generation import generation_status
+                        result = generation_status(slug, query.get("kind", [""])[0], query.get("target", [""])[0], projects_root)
+                    elif parsed.path == "/api/artifact-review":
+                        from .production_review import get_artifact_review
+                        result = get_artifact_review(slug, query.get("kind", [""])[0], query.get("target", [""])[0],
+                                                     projects_root, version=query.get("version", [None])[0] or None)
+                    else:
+                        root = project_dir(slug, projects_root)
+                        load_manifest(slug, projects_root)
+                        result = {"canvas": canvas_binding(root), "segments": episode_segments(root, act)}
+                    self._json(result, head_only=head_only)
+                except (ValueError, OSError) as exc:
+                    self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
+                return
             if parsed.path == "/":
                 body = render_workbench().encode("utf-8")
                 self.send_response(200)
@@ -834,7 +880,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 return
             if parsed.path == "/api/reference-analysis":
                 try:
-                    if not self._local_analysis_access():
+                    if not self._local_cli_access():
                         self._json({"status": "unavailable", "message": "请在本机暗房开始拆解"}, head_only=head_only)
                         return
                     result = get_analysis(query.get("project", [""])[0], query.get("file", [""])[0], projects_root)
@@ -930,8 +976,62 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 if origin and urlparse(origin).netloc != self.headers.get("Host"):
                     self._error(HTTPStatus.FORBIDDEN, "请从本机暗房页面提交修改")
                     return
+                operations = {
+                    "/api/script-generation", "/api/production-prepare", "/api/production-canvas",
+                    "/api/generation-quote", "/api/generation-confirm", "/api/generation-poll", "/api/rough-cut", "/api/artifact-review",
+                }
+                if parsed.path in operations:
+                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房执行制作操作")
+                        return
+                    if self.headers.get_content_type() != "application/json":
+                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请通过工作台提交制作请求")
+                        return
+                    payload = json.loads(self._body(max_bytes=16384))
+                    if not isinstance(payload, dict) or not all(isinstance(v, str) for v in payload.values()):
+                        raise ManifestError("制作请求格式无效")
+                    slug = payload.get("project", "")
+                    act = payload.get("act", "01")
+                    if parsed.path == "/api/script-generation":
+                        from .script_generation import script_generation_action
+                        result = script_generation_action(payload, projects_root)
+                    elif parsed.path == "/api/production-prepare":
+                        from .production_prepare import request_prepare
+                        result = request_prepare(slug, payload.get("stage", ""), act, projects_root)
+                    elif parsed.path == "/api/rough-cut":
+                        result = compose_rough_cut(slug, act, projects_root)
+                    elif parsed.path == "/api/artifact-review":
+                        from .production_review import review_artifact
+                        result = review_artifact(slug, payload.get("kind", ""), payload.get("target", ""), projects_root,
+                                                 version=payload.get("version") or None)
+                    elif parsed.path == "/api/production-canvas":
+                        if "canvas_id" not in payload:
+                            raise ManifestError("请选择新建或绑定画布")
+                        result = connect_canvas(slug, payload["canvas_id"], projects_root)
+                    else:
+                        from .production_generation import confirm_generation, poll_generation, quote_generation
+                        kind, target = payload.get("kind", ""), payload.get("target", "")
+                        if parsed.path == "/api/generation-confirm":
+                            result = confirm_generation(slug, kind, target, payload.get("quote_id", ""), projects_root)
+                        elif parsed.path == "/api/generation-quote":
+                            result = quote_generation(slug, kind, target, projects_root)
+                        else:
+                            result = poll_generation(slug, kind, target, projects_root)
+                    self._json(result, HTTPStatus.ACCEPTED if result.get("status") in ("queued", "running") else HTTPStatus.OK)
+                    return
+                if parsed.path == "/api/jimeng-status":
+                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房检查即梦连接")
+                        return
+                    if self.headers.get_content_type() != "application/json":
+                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请从暗房检查即梦连接")
+                        return
+                    if json.loads(self._body(max_bytes=128)) != {}:
+                        raise ManifestError("即梦连接检查无需参数")
+                    self._json(jimeng_connection())
+                    return
                 if parsed.path == "/api/reference-analysis":
-                    if not self._local_analysis_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
+                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
                         self._error(HTTPStatus.FORBIDDEN, "请在本机暗房开始拆解")
                         return
                     if self.headers.get_content_type() != "application/json":
@@ -1078,15 +1178,12 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     if not target_slug:
                         raise ManifestError("请先新建或选择一个剧目")
                     unit_id = str(payload.get("unit_id", ""))
-                    data = set_review(
-                        target_slug,
-                        unit_id,
-                        str(payload.get("status", "")),
-                        version=payload.get("version"),
-                        note=str(payload.get("note", "")),
-                        fallback_route=payload.get("fallback_route"),
-                        projects_root=projects_root,
-                    )
+                    with MANIFEST_LOCK:
+                        if payload.get("status") == "approved":
+                            _check_generated_review(target_slug, "image", unit_id, payload.get("version"), projects_root)
+                        data = set_review(target_slug, unit_id, str(payload.get("status", "")),
+                                          version=payload.get("version"), note=str(payload.get("note", "")),
+                                          fallback_route=payload.get("fallback_route"), projects_root=projects_root)
                     root_dir = project_dir(target_slug, projects_root)
                     ready, blockers = phase4_status(data, project_root=root_dir)
                     self._json(
@@ -1106,13 +1203,11 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     if not target_slug:
                         raise ManifestError("请先新建或选择一个剧目")
                     clip_id = str(payload.get("clip_id", "")).strip().strip("/")
-                    data = set_video_review(
-                        target_slug,
-                        clip_id,
-                        str(payload.get("status", "")),
-                        note=str(payload.get("note", "")),
-                        projects_root=projects_root,
-                    )
+                    with MANIFEST_LOCK:
+                        if payload.get("status") == "approved":
+                            _check_generated_review(target_slug, "video", clip_id, None, projects_root)
+                        data = set_video_review(target_slug, clip_id, str(payload.get("status", "")),
+                                                note=str(payload.get("note", "")), projects_root=projects_root)
                     self._json({"review": data["video_reviews"][clip_id], "video_reviews": data["video_reviews"]})
                     return
 

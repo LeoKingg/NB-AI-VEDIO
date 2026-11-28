@@ -59,6 +59,10 @@
           <button data-mode="director"><span data-icon="film"></span>分镜导演台</button>
         </div>
       </div>
+      <section id="productionDesk" class="production-desk card online-only" aria-label="本幕制作">
+        <div class="toolbar"><h2>本幕制作</h2><label>幕号 <input id="productionAct" type="number" min="1" max="99999" value="1"></label></div>
+        <div id="productionBody" aria-live="polite"></div>
+      </section>
       <div id="pipelineCanvas"></div>
       <section id="story" class="work-panel director-pane" hidden>
   <div class="director-bar">
@@ -97,10 +101,15 @@
     <div class="toolbar online-only"><label>归档到 <select id="videoGroup"></select></label><label id="groupNameLabel" hidden>分组名称 <input type="text" id="groupName" placeholder="例如 E01" maxlength="64"></label><label class="file-button">上传视频<input id="videoUpload" type="file" accept=".mp4,.mov,.webm,.mkv"></label></div>
   </div>
   <div id="videosToolbar" class="toolbar"></div>
+  <section class="production-desk card online-only"><h3>按剧本顺序合成粗剪</h3>
+    <div class="toolbar"><label>幕号 <input id="roughAct" type="number" min="1" max="99999" value="1"></label>
+    <button id="composeRough" class="btn-accent">合成粗剪</button><span id="roughResult" role="status"></span></div>
+  </section>
   <div id="videosLintBox"></div><div id="videosFinalBox"></div><div id="videosClipsBox"></div><div id="videosQaBox"></div>
 </section>
 <section id="ledger" class="work-panel" hidden>
   <div class="room-title"><h2>门禁与总账</h2><div class="toolbar"><button id="runLintPlan">规划期体检</button><button id="runLintReady">运行机械门禁</button><button id="copyAgentSummary">复制挑片摘要</button></div></div>
+  <div class="toolbar online-only"><button id="checkJimeng" onclick="checkJimengConnection(this)">检查即梦连接</button><span id="jimengStatus" class="muted" role="status"></span></div>
   <div class="ledger-overview"><div id="gateBox" class="card"></div><div id="lintBox" class="card"></div></div>
   <div id="entitiesBox" class="asset-section"></div>
   <div class="toolbar asset-section">

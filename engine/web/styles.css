@@ -362,3 +362,9 @@ dialog::backdrop { background:rgba(0,0,0,.76); backdrop-filter:blur(4px); }
   #pipelineCanvas { min-height:min(320px,55dvh) }
   .cv-dock,.cv-map { bottom:64px }
 }
+.production-desk { margin:12px 0; padding:14px 18px; }
+.production-desk h2,.production-desk h3 { margin:0 0 6px; }
+.production-desk input[type=number] { width:4.5em; }
+.production-desk select { max-width:100%; }
+.production-desk .production-line { display:flex; align-items:center; flex-wrap:wrap; gap:8px; margin-top:10px; }
+.production-desk [role=status] { overflow-wrap:anywhere; }

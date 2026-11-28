@@ -228,6 +228,7 @@ function render() {
     });
   }
   showInstruction();
+  renderProductionDesk();
 }
 function busyForRefresh() {
   return document.hidden || pointerBusy || dropping || projectSaving || StudioCanvas.busy() ||
@@ -299,6 +300,9 @@ async function pollRevision() {
 }
 function shellAction(task) { Promise.resolve().then(task).catch(e=>toast(e.message || '操作失败，请重试')); }
 function bindShell() {
+  byId('productionAct').onchange = () => { productionView = null; renderProductionDesk(); };
+  byId('roughAct').onchange = () => { byId('roughResult').replaceChildren(); };
+  byId('composeRough').onclick = composeCurrentAct;
   for (const el of document.querySelectorAll('[data-icon]')) el.innerHTML = icon(el.dataset.icon);
   byId('projectSearch').oninput = filterProjects;
   byId('aspectFilter').onchange = filterProjects;
@@ -861,6 +865,30 @@ function filteredLedgerUnits(units) {
   });
 }
 
+async function checkJimengConnection(button) {
+  if (isOffline() || button.disabled) return;
+  const output = byId('jimengStatus');
+  button.disabled = true;
+  output.textContent = '正在检查本机即梦 CLI…';
+  try {
+    const response = await fetch('/api/jimeng-status', {
+      method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
+    });
+    if (!response.ok) throw new Error();
+    const result = await response.json();
+    const labels = {
+      logged_in:'已授权', not_logged_in:'等待授权，可请 Agent 打开即梦授权页',
+      missing:'未检测到即梦 CLI，可请 Agent 安装', unknown:'暂时无法确认授权，请稍后重试'
+    };
+    output.textContent = [result.version && ('即梦 ' + result.version), labels[result.status] || labels.unknown]
+      .filter(Boolean).join(' · ');
+  } catch {
+    output.textContent = '检查失败，请确认已连接本机暗房后重试。';
+  } finally {
+    button.disabled = false;
+  }
+}
+
 function renderLedger() {
   const m = state.manifest;
   const units = Object.values(m.units || {});
@@ -935,6 +963,10 @@ function referenceAnalysisPanel(file) {
     <button type="button" class="btn-accent" data-analysis-button disabled onclick="handleAnalysisButton(this)">开始拆解</button>
     <p class="analysis-status" role="status">${analysisLabels.loading}</p>
     <div class="analysis-report md-doc" hidden></div>
+    <div data-adapt hidden>
+      <label>改编方向 <select data-directions onchange="labelReferenceAction(this)"></select></label>
+      <button type="button" onclick="useReferenceForScript(this)">填写改编方向</button>
+    </div>
   </div>`;
 }
 
@@ -957,6 +989,25 @@ function showAnalysisStatus(panel, status, message, report = '', model = '') {
   const body = panel.querySelector('.analysis-report');
   body.hidden = !report;
   body.innerHTML = report ? renderMarkdown(report) : '';
+  const adapt = panel.querySelector('[data-adapt]');
+  adapt.hidden = !report || state?.manifest?.project?.script_locked || scriptEditMode;
+  if (!adapt.hidden) {
+    const choices = adapt.querySelector('select');
+    choices.replaceChildren(new Option('在剧本区填写方向', ''));
+    const lines = report.split('\n');
+    const start = lines.findIndex(line => /^(?:#{1,6}\s*|\*\*)(?:.{0,30})(?:改编方向|原创改编|改编建议)/.test(line.trim()));
+    if (start !== -1) {
+      for (let i = start + 1; i < lines.length; i++) {
+        const line = lines[i].trim();
+        if (/^#{1,2}\s/.test(line)) break;
+        if (!/^(?:[-*]\s|\d+[.、)]\s*|#{3,}\s)/.test(line)) continue;
+        const choice = line.replace(/^(?:[-*]\s+|\d+[.、)]\s*|#{3,}\s+)/,'').replace(/\*\*/g,'').trim();
+        if (choice) choices.add(new Option(choice.slice(0, 90), choice.slice(0, 2800)));
+      }
+    }
+    if (choices.length > 1) choices.selectedIndex = 1;
+    labelReferenceAction(choices);
+  }
 }
 
 async function requestReferenceAnalysis(project, file, start) {
@@ -1017,6 +1068,100 @@ function refreshReferenceAnalyses() {
   for (const panel of document.querySelectorAll('.reference-analysis')) {
     if (['loading','queued','running'].includes(panel.dataset.status)) updateReferenceAnalysis(panel);
   }
+  const editor = byId('scriptGeneration');
+  if (editor && ['loading','running'].includes(editor.dataset.status)) updateScriptGeneration(editor);
+}
+
+function scriptGenerationPanel(hasBody) {
+  return `<div id="scriptGeneration" class="card" data-status="loading" data-project="${esc(currentSlug)}">
+    <h3>${hasBody ? '剧本改稿' : '起草剧本'}</h3>
+    <p data-source hidden><span></span> <button type="button" onclick="clearScriptReference()">移除参考</button></p>
+    <label for="scriptBrief">${hasBody ? '修改意见' : '故事点子或改编方向'}</label>
+    <textarea id="scriptBrief" maxlength="3000" placeholder="${hasBody ? '例如：让妈妈用一个动作回应，删去解释性的台词。' : '例如：全家福拍了三遍，过生日的人每次都站在镜头外。'}"></textarea>
+    <button class="btn-accent" type="button" data-generate disabled onclick="runScriptGeneration(this)">${hasBody ? '生成修改稿' : '生成剧本'}</button>
+    <p role="status" class="muted" data-script-status></p>
+    <section data-candidate hidden><h3>候选剧本</h3><div class="md-doc" data-content></div>
+      <button type="button" data-accept class="btn-ok" onclick="runScriptGeneration(this,'accept')">采用这版剧本</button>
+    </section></div>`;
+}
+
+function labelReferenceAction(select) {
+  select.closest('[data-adapt]').querySelector('button').textContent = select.value ? '按这个方向起草剧本' : '填写改编方向';
+}
+
+function useReferenceForScript(button) {
+  const panel = button.closest('.reference-analysis');
+  const editor = byId('scriptGeneration');
+  if (!editor) return;
+  editor.dataset.reference = panel.dataset.file;
+  const source = editor.querySelector('[data-source]');
+  source.hidden = false;
+  source.querySelector('span').textContent = '参考拆解 · ' + panel.dataset.file.split('/').pop();
+  const direction = panel.querySelector('[data-directions]').value;
+  if (direction) byId('scriptBrief').value = direction;
+  editor.scrollIntoView({block:'center'});
+  if (direction) {
+    runScriptGeneration(editor.querySelector('[data-generate]'));
+  } else {
+    byId('scriptBrief').focus({preventScroll:true});
+  }
+}
+
+function clearScriptReference() {
+  const editor = byId('scriptGeneration');
+  delete editor.dataset.reference;
+  editor.querySelector('[data-source]').hidden = true;
+}
+
+function showScriptGeneration(editor, data) {
+  editor.dataset.status = data.status;
+  editor.dataset.job = data.job_id || '';
+  editor.dataset.candidate = data.content && !data.outdated ? data.job_id : '';
+  editor.querySelector('[data-script-status]').textContent = data.outdated
+    ? '原剧本已变动。可对照候选稿手动合并，或基于新剧本重新生成。' : data.message || '';
+  editor.querySelector('[data-generate]').disabled = data.status === 'running';
+  const candidate = editor.querySelector('[data-candidate]');
+  candidate.hidden = !data.content;
+  if (data.content) {
+    candidate.querySelector('[data-content]').innerHTML = renderMarkdown(data.content);
+    candidate.querySelector('[data-accept]').disabled = Boolean(data.outdated) || data.status !== 'ready';
+    editor.querySelector('[data-generate]').textContent = data.outdated ? '按当前剧本重新生成' : '按意见修改候选稿';
+  }
+}
+
+async function updateScriptGeneration(editor, payload) {
+  if (editor.dataset.busy) return;
+  const project = editor.dataset.project;
+  editor.dataset.busy = 'true';
+  editor.querySelector('[data-generate]').disabled = true;
+  editor.querySelector('[data-accept]').disabled = true;
+  try {
+    const data = payload
+      ? await readApi('/api/script-generation', {method:'POST', headers:{'Content-Type':'application/json'},
+          body:JSON.stringify({project, ...payload})})
+      : await readApi('/api/script-generation?' + new URLSearchParams({project}), {cache:'no-store'});
+    if (!editor.isConnected || currentSlug !== project) return;
+    showScriptGeneration(editor, data);
+    if (payload?.action === 'accept') { await load(project); toast('已采用剧本，请审阅后锁本'); }
+  } catch (error) {
+    if (!editor.isConnected) return;
+    editor.querySelector('[data-script-status]').textContent = error.message;
+    editor.querySelector('[data-generate]').disabled = false;
+    editor.querySelector('[data-accept]').disabled = !editor.dataset.candidate;
+    if (editor.dataset.status === 'loading') editor.dataset.status = 'failed';
+  } finally {
+    delete editor.dataset.busy;
+  }
+}
+
+function runScriptGeneration(button, action = 'generate') {
+  const editor = button.closest('#scriptGeneration');
+  if (action === 'accept') return updateScriptGeneration(editor, {action, job_id:editor.dataset.job});
+  const brief = byId('scriptBrief');
+  if (!brief.value.trim()) { brief.focus(); toast('请先填写创作方向或修改意见'); return; }
+  const payload = {action, direction:brief.value.trim(), reference:editor.dataset.reference || ''};
+  if (editor.dataset.candidate) payload.candidate_id = editor.dataset.candidate;
+  return updateScriptGeneration(editor, payload);
 }
 
 function renderScriptRoom() {
@@ -1049,7 +1194,7 @@ function renderScriptRoom() {
     : `<div class="card">
         ${sp.has_body
           ? `<div class="md-doc">${renderMarkdown(sp.content)}</div>`
-          : `<div class="muted" style="padding:24px 0;text-align:center">当前尚未起草剧本正文。在对话框聊完故事创意，或在右侧上传对标参考视频，定稿剧本包就会直接排版展示在这里。</div>`}
+          : `<div class="muted" style="padding:24px 0;text-align:center">尚无剧本。可以手动编辑，也可以根据点子或原片拆解起草。</div>`}
       </div>`;
 
   const sideCards = [];
@@ -1080,7 +1225,7 @@ function renderScriptRoom() {
       <div class="mood-strip">${thumbs}</div>
     </div>`);
   }
-  sideCards.push(`<div class="card">
+  if (isOffline()) sideCards.push(`<div class="card">
     <h3><span>导演审阅批注</span><span class="pill">${locked ? '已定本' : '改稿 / 确认'}</span></h3>
     <textarea id="scriptFeedbackNote" placeholder="写下你想调整的场景、角色性别或台词修改意见（例如：把第 4 组天台换成老书店，主角改成女性）…"></textarea>
     <div style="display:flex;flex-wrap:wrap;gap:8px">
@@ -1090,7 +1235,7 @@ function renderScriptRoom() {
   </div>`);
 
   document.querySelector('#scriptContainer').innerHTML = `<div class="script-layout ">
-    <div>${mainCard}</div>
+    <div>${!isOffline() && !locked && !scriptEditMode ? scriptGenerationPanel(sp.has_body) : ''}${mainCard}</div>
     <aside class="script-sidebar">${sideCards.join('')}</aside>
   </div>`;
   refreshReferenceAnalyses();
@@ -1170,6 +1315,7 @@ function renderVideos() {
         <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
           <textarea class="vnote-input" placeholder="记录成片验收意见（如：00:25 字幕偏晚 0.2s、01:05 车铃切点很棒）…">${esc(f.review?.note || '')}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:8px">
+            ${playable ? `<a class="btn-accent" href="${esc(fileUrl(f.file))}" download="${esc(f.filename)}">下载视频</a>` : ''}
             <button class="btn-ok" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'approved')">确认成片定稿</button> ${deleteButton(f.file)}
             <button class="btn-warn" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'revise')">需后期微调</button>
             <button class="btn-err" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'reshoot')">需返工重剪</button>
@@ -1219,6 +1365,7 @@ function renderVideos() {
           </div>
           ${c.dialogue && c.dialogue !== '无' ? `<div style="font-size:12.5px;color:var(--text)">${esc(c.dialogue)}</div>` : ''}
           <div class="muted">${esc(c.file)}${c.camera_move ? ' · 运镜：' + esc(workLabel(c.camera_move)) : ''}</div>
+          ${isOffline() ? '' : visualReviewControl('video',cid,'')}
           <textarea class="vnote-input" style="min-height:46px" placeholder="写下本镜具体秒位问题（如：00:02.1 咬字略轻 / 手部轻微穿模）…">${esc(c.review?.note || '')}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:6px">
             <button class="btn-ok" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'approved')">通过</button>
@@ -1296,6 +1443,7 @@ async function lockProjectScript() {
   if (!r.ok) return showResponseError(r, '锁本失败');
   toast('已锁本，可以开始定调');
   await load();
+  activateTab('create');
 }
 
 function copyScriptFeedback() {
@@ -1794,6 +1942,9 @@ document.querySelector('#scSave').onclick = () => {
 };
 
 function resetWorkbench() {
+  productionView = null;
+  byId('roughResult').replaceChildren();
+  byId('roughAct').value = byId('productionAct').value = 1;
   selectedAct = directorUnit = directorVersion = null;
   activeShots = [];
   scriptEditMode = false;
@@ -1903,6 +2054,7 @@ function renderInspector() {
       </div><label class="file-button">挂载本地涂鸦<input type="file" accept=".png,.jpg,.jpeg,.webp" onchange="uploadMarkup(this.closest('[data-unit]').dataset.unit,this.files[0])"></label>
     </div>`}
     <div class="inspector-block"><h3>挑片意见</h3>
+      ${version && !isOffline() ? visualReviewControl('image',unit.id,version.version) : ''}
       <textarea id="note-${uid}" aria-label="挑片意见" placeholder="写下需要调整的画面和位置">${esc(unit.review_note || '')}</textarea>
       <div class="toolbar"><button class="btn-accent" data-action="approve" ${version ? '' : 'disabled'}>锁定 ${esc(version?.version || '当前版')}</button><button data-action="revise">退回微调</button></div>
       <div class="toolbar"><select id="fb-${uid}" aria-label="换法路线"><option value="scribble">涂鸦定框</option><option value="nano-banana-2.1">Nano Banana 2.1</option><option value="chatgpt-image">ChatGPT Image</option><option value="bridge-to-seedream">跨模桥接回 Seedream</option></select><button data-action="fallback">提交换法</button></div>
@@ -2148,4 +2300,192 @@ function recomputePhase4Local() {
   for (const act of Object.keys(state.phase4_by_act || {})) state.phase4_by_act[act] = check(act);
 }
 
+let productionView = null;
+function visualReviewControl(kind,target,version) {
+  return `<div class="visual-review" data-kind="${esc(kind)}" data-target="${esc(target)}" data-version="${esc(version)}">
+    <button type="button" onclick="runVisualReview(this)">${kind==='image'?'五项几何复核':'复核片段画面'}</button>
+    <span role="status"></span></div>`;
+}
+async function runVisualReview(button) {
+  const box=button.parentElement, output=box.querySelector('[role=status]');
+  const payload={project:currentSlug,...box.dataset};
+  button.disabled=true;
+  output.textContent='正在独立复核画面…';
+  try {
+    let check=await productionPost('artifact-review',payload);
+    while (check.status==='running' || check.status==='queued') {
+      await new Promise(resolve=>setTimeout(resolve,3000));
+      if (!box.isConnected || currentSlug!==payload.project) return;
+      check=await readApi('/api/artifact-review?'+new URLSearchParams(payload),{cache:'no-store'});
+    }
+    output.textContent=[check.verdict,check.report || check.message].filter(Boolean).join(' · ');
+  } catch(e) {output.textContent=e.message;}
+  finally {button.disabled=false;}
+}
+const prepLabels = {bases:'准备角色和场景', hero:'准备定调图', shots:'编排本幕分镜', video:'编排视频片段'};
+const genLabels = {idle:'待报价',quoted:'已报价',submitting:'正在提交',running:'正在生成',uncertain:'等待即梦确认',done:'已入库',failed:'未完成'};
+function productionPost(path, payload) {
+  return readApi('/api/' + path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+}
+function productionAct(id) {
+  const n = Number(byId(id).value);
+  return Number.isInteger(n) && n >= 1 && n <= 99999 ? String(n).padStart(2,'0') : '';
+}
+function activeDesk(p) {
+  return productionView === p && currentSlug === p.slug && view === 'create' && !isOffline();
+}
+function renderProductionDesk() {
+  if (isOffline() || view !== 'create' || !currentSlug) return;
+  const body = byId('productionBody');
+  if (!state.manifest.project.script_locked) {
+    productionView = null;
+    body.innerHTML = '<p>先在剧本页起草并确认剧本，再准备角色和场景。</p><button type="button">打开剧本页</button>';
+    body.querySelector('button').onclick = () => activateTab('script');
+    return;
+  }
+  const act = productionAct('productionAct');
+  if (!act) { productionView = null; body.textContent = '请输入 1 至 99999 的幕号。'; return; }
+  if (productionView?.slug !== currentSlug || productionView.act !== act) {
+    productionView = {slug:currentSlug, act, selected:'', job:{}, revision:null, message:''};
+  }
+  const p = productionView;
+  if (p.revision !== state.revision && !p.working) {
+    p.revision = state.revision;
+    refreshDesk(p);
+  } else if (!p.working) drawDesk(p);
+}
+async function fetchProduction(p,path,extra={}) {
+  const query = new URLSearchParams({project:p.slug,act:p.act,...extra});
+  return readApi('/api/' + path + '?' + query,{cache:'no-store'});
+}
+function deskTargets(p) {
+  const items = Object.values(state.manifest.units || {}).filter(u=>['entity','hero','shot'].includes(u.layer) && (u.layer !== 'shot' || workAct(u.act) === p.act));
+  return items.map(u=>({kind:'image',id:u.id,label:(u.title || u.id) + (u.review_status === 'approved' ? ' · 已定稿' : ''),unit:u}))
+    .concat((p.episode?.segments || []).map(s=>({kind:'video',id:'E'+p.act+'/'+s,label:'视频片段 '+s})));
+}
+function targetOf(p, targets) {
+  return targets.find(t=>t.id===p.selected) || targets.find(t=>!t.unit || t.unit.review_status !== 'approved') || targets[0];
+}
+async function refreshDesk(p) {
+  if (p.working || !activeDesk(p)) return;
+  p.working = true;
+  drawDesk(p);
+  try {
+    [p.prep,p.episode] = await Promise.all([fetchProduction(p,'production-prepare'),fetchProduction(p,'production-episode')]);
+    if (!activeDesk(p)) return;
+    const t = targetOf(p,deskTargets(p));
+    if (t) {
+      p.selected = t.id;
+      p.job = await fetchProduction(p,'generation-status',{kind:t.kind,target:t.id});
+    } else p.job = {};
+    p.message='';
+  } catch(e) { p.message=e.message; }
+  finally { p.working=false; if (activeDesk(p)) drawDesk(p); }
+}
+function drawDesk(p) {
+  if (!activeDesk(p)) return;
+  const body=byId('productionBody');
+  body.replaceChildren();
+  const row=(parent=body)=>{ const el=document.createElement('div'); el.className='production-line'; parent.append(el); return el; };
+  const say=(parent,text)=>{ const el=document.createElement('span'); el.textContent=text; parent.append(el); return el; };
+  function button(parent,label,action,disabled=false) {
+    const b=document.createElement('button'); b.type='button'; b.textContent=label; b.disabled=disabled || !!p.working;
+    b.onclick=action; parent.append(b); return b;
+  }
+  const run=async (path,params,job=false)=>{
+    if (p.working || !activeDesk(p)) return;
+    p.working=true; p.message='正在处理…'; drawDesk(p);
+    try {
+      const result=await productionPost(path,{...params,project:p.slug});
+      if (!activeDesk(p)) return;
+      if (job) p.job=result;
+      else if (path==='production-prepare') p.prep=result;
+      else p.episode={...p.episode,canvas:result};
+      p.message=result.message || '';
+      if (result.status==='done') {
+        await load(p.slug);
+        if (activeDesk(p)) p.prep=await fetchProduction(p,'production-prepare');
+      }
+    } catch(e) { p.message=e.message; }
+    finally { p.working=false; if (activeDesk(p)) drawDesk(p); }
+  };
+  const nextStage=p.prep?.steps.find(step=>!step.done);
+  if (nextStage?.reason && !nextStage.enabled) say(row(),nextStage.reason);
+  const planning=row();
+  for (const step of p.prep?.steps || []) {
+    const label=prepLabels[step.stage] || step.stage;
+    const b=button(planning,step.done ? label+' ✓' : label,()=>run('production-prepare',{stage:step.stage,act:p.act}),!step.enabled || p.prep.status==='running');
+    if (step===nextStage && step.enabled) b.className='btn-accent';
+    if (step.reason) b.title=step.reason;
+  }
+  if (p.prep?.message) say(row(),p.prep.message);
+  if (p.episode?.canvas?.status === 'unbound') {
+    const cloud=row();
+    button(cloud,'新建本剧即梦个人画布',()=>run('production-canvas',{canvas_id:''}));
+    button(cloud,'绑定已有个人画布',()=>{
+      const id=window.prompt('输入即梦画布网址中的 projectId 数字编号');
+      if (id?.trim()) run('production-canvas',{canvas_id:id.trim()});
+    });
+  }
+  const targets=deskTargets(p);
+  const t=targetOf(p,targets);
+  if (t) {
+    const media=row();
+    const selector=document.createElement('select');
+    selector.setAttribute('aria-label','要制作的素材或片段'); media.append(selector);
+    for (const item of targets) selector.add(new Option(item.label,item.id));
+    selector.value=t.id; selector.disabled=!!p.working;
+    selector.onchange=()=>{p.selected=selector.value; p.job={}; refreshDesk(p);};
+    if (p.episode?.canvas?.status==='bound') {
+      const args={kind:t.kind,target:t.id};
+      const j=p.job || {};
+      const status=j.status || 'idle';
+      if (['idle','done','failed'].includes(status)) {
+        button(media,status==='done'?'重新报价':'获取即梦报价',()=>run('generation-quote',args,true));
+      } else if (status==='quoted') {
+        say(media,`预计 ${j.credits} 积分 · 余额 ${j.balance} 积分`);
+        button(media,`确认花费 ${j.credits} 积分并生成`,()=>run('generation-confirm',{...args,quote_id:j.quote_id},true));
+      } else {
+        button(media,'查询生成结果',()=>run('generation-poll',args,true));
+      }
+      say(media,j.message || genLabels[status] || status);
+    }
+    if (t.kind==='image' && t.unit.versions?.length) button(media,'查看并挑片',()=>openUnitInspector(t.id));
+    if (t.kind==='video') button(media,'到放映厅听审',()=>activateTab('videos'));
+  }
+  if (p.episode?.segments?.length) button(row(),'前往放映厅合成粗剪',()=>{ byId('roughAct').value=Number(p.act); activateTab('videos'); });
+  if (p.message) say(row(),p.message).setAttribute('role','status');
+  if (!p.prep && !p.working) button(row(),'重新读取制作状态',()=>refreshDesk(p));
+}
+setInterval(async ()=>{
+  const p=productionView;
+  if (!p || document.hidden || !activeDesk(p) || p.working) return;
+  if (p.prep?.status==='running' || p.prep?.status==='queued') {
+    await refreshDesk(p);
+    if (activeDesk(p) && p.prep?.status==='done') await load(p.slug);
+  } else if (['running','submitting'].includes(p.job?.status)) {
+    const t=targetOf(p,deskTargets(p)); if (!t) return;
+    p.working=true;
+    drawDesk(p);
+    try {
+      p.job=await productionPost('generation-poll',{project:p.slug,kind:t.kind,target:t.id});
+      if (activeDesk(p) && p.job.status==='done') await load(p.slug);
+    } catch(e) {p.message=e.message;}
+    finally {p.working=false; if (activeDesk(p)) drawDesk(p);}
+  }
+}, 4000);
+async function composeCurrentAct() {
+  const slug=currentSlug, act=productionAct('roughAct'), b=byId('composeRough'), result=byId('roughResult');
+  if (!act) {result.textContent='请输入 1 至 99999 的幕号。'; return;}
+  b.disabled=true; result.textContent='正在检查已通过的片段并拼接…';
+  try {
+    const data=await productionPost('rough-cut',{project:slug,act});
+    if (currentSlug!==slug || productionAct('roughAct')!==act) return;
+    await load(slug);
+    if (currentSlug!==slug || productionAct('roughAct')!==act) return;
+    const link=document.createElement('a'); link.href=fileUrl(data.file); link.download=data.file.split('/').pop(); link.textContent='下载本幕粗剪';
+    result.replaceChildren(link);
+  } catch(e) { if (currentSlug===slug && productionAct('roughAct')===act) result.textContent=e.message; }
+  finally {b.disabled=false;}
+}
 bindShell();

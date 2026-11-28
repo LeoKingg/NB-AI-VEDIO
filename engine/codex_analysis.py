@@ -125,15 +125,24 @@ def _failure(detail: str) -> CodexAnalysisError:
         return CodexAnalysisError("当前 Codex 账户或命令行暂时无法使用所选模型进行识图，请检查模型权限与版本后重试。")
     if any(key in text for key in ("network", "connection", "timed out", "error sending request")):
         return CodexAnalysisError("未能连接 Codex 模型服务，请检查网络后重试。")
-    return CodexAnalysisError("Codex 没有返回完整的拆解报告，请检查本机登录和网络后重试。")
+    return CodexAnalysisError("Codex 没有返回完整内容，请检查本机登录和网络后重试。")
 
 
 def analyze_images(cli: Path, model: str, images: list[Path], prompt: str, workdir: Path) -> str:
     """Run a fresh, read-only Codex turn with supplied images as attachments."""
-    if not _MODEL_ID.fullmatch(model):
-        raise CodexAnalysisError("无法确认拆解模型，请重新绑定聊天后重试。")
     if not images or not all(image.is_file() for image in images):
         raise CodexAnalysisError("拆解所需的画面不完整，请重新抽帧后重试。")
+    return _run_model(cli, model, images, prompt, workdir)
+
+
+def generate_text(cli: Path, model: str, prompt: str, workdir: Path) -> str:
+    """Generate text in a fresh session with the same login and tool isolation."""
+    return _run_model(cli, model, [], prompt, workdir)
+
+
+def _run_model(cli: Path, model: str, images: list[Path], prompt: str, workdir: Path) -> str:
+    if not _MODEL_ID.fullmatch(model):
+        raise CodexAnalysisError("无法确认生成模型，请重新绑定聊天后重试。")
     env = _codex_env()
     _require_chatgpt_login(cli, workdir, env)
     args = [
@@ -157,7 +166,7 @@ def analyze_images(cli: Path, model: str, images: list[Path], prompt: str, workd
             check=False, encoding="utf-8", errors="replace", creationflags=_NO_WINDOW, env=env,
         )
     except subprocess.TimeoutExpired:
-        raise CodexAnalysisError("模型拆解超时，请稍后重试。") from None
+        raise CodexAnalysisError("模型生成超时，请稍后重试。") from None
     except OSError:
         raise CodexAnalysisError("无法启动本机 Codex，请检查安装后重试。") from None
 

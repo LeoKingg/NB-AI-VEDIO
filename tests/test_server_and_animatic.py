@@ -65,6 +65,21 @@ class ServerTests(unittest.TestCase):
         with self.request(f"/api/{kind}?{params}", body, method="POST") as response:
             return json.load(response)
 
+    def test_jimeng_status_is_local_and_accepts_no_command(self):
+        from unittest.mock import patch
+
+        route = "/api/jimeng-status"
+        result = {"version": "1.0.12", "status": "logged_in"}
+        with patch("engine.server.jimeng_connection", return_value=result) as check:
+            self.assertEqual(result, self.post_json(route))
+            for extra, data, code in (({"Host": "outside.invalid"}, {}, 403),
+                                      ({"Sec-Fetch-Site": "cross-site"}, {}, 403),
+                                      ({}, {"command": "login"}, 400)):
+                with self.subTest(extra=extra, data=data), self.assertRaises(urllib.error.HTTPError) as error:
+                    self.request(route, json.dumps(data).encode(), {"Content-Type": "application/json", **extra}, "POST")
+                self.assertEqual(code, error.exception.code)
+            check.assert_called_once_with()
+
     def test_reference_analysis_only_accepts_a_local_scoped_media_request(self):
         from unittest.mock import patch
 
