@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import base64
 import json
 import mimetypes
+import shutil
 import socket
+import subprocess
+import tempfile
 import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -789,4 +793,154 @@ def export_bundle(slug: str, projects_root: Path | None = None, registry_root: P
             zf.write(src, arcname=rel, compress_type=compress)
     tmp.replace(target)
     return target
+
+
+def _encode_image_data_uri(src: Path, *, max_width: int = 960, ffmpeg_bin: str | None = None, tmp_dir: Path | None = None) -> str:
+    raw = src.read_bytes()
+    if ffmpeg_bin and tmp_dir and len(raw) > 45_000:
+        out_jpg = tmp_dir / f"{src.stem}_{abs(hash(str(src))) % 100000}.jpg"
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(src),
+                "-vf",
+                f"scale='min({max_width},iw)':-2",
+                "-q:v",
+                "6",
+                "-frames:v",
+                "1",
+                str(out_jpg),
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0 and out_jpg.is_file() and out_jpg.stat().st_size < len(raw):
+            b64 = base64.b64encode(out_jpg.read_bytes()).decode("ascii")
+            return f"data:image/jpeg;base64,{b64}"
+    mime = mimetypes.guess_type(src.name)[0] or "image/png"
+    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
+
+
+def _encode_video_preview_data_uri(
+    src: Path,
+    *,
+    max_width: int = 640,
+    max_raw_bytes: int = 3_500_000,
+    ffmpeg_bin: str | None = None,
+    tmp_dir: Path | None = None,
+) -> str | None:
+    if ffmpeg_bin and tmp_dir:
+        out_mp4 = tmp_dir / f"{src.stem}_preview.mp4"
+        proc = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-y",
+                "-v",
+                "error",
+                "-i",
+                str(src),
+                "-vf",
+                f"scale='min({max_width},iw)':-2",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "30",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "48k",
+                "-ac",
+                "1",
+                "-movflags",
+                "+faststart",
+                str(out_mp4),
+            ],
+            capture_output=True,
+            check=False,
+        )
+        if proc.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size <= max_raw_bytes:
+            return f"data:video/mp4;base64,{base64.b64encode(out_mp4.read_bytes()).decode('ascii')}"
+    if src.stat().st_size <= max_raw_bytes:
+        return f"data:video/mp4;base64,{base64.b64encode(src.read_bytes()).decode('ascii')}"
+    return None
+
+
+def export_artifact(
+    slug: str,
+    out_path: str | Path | None = None,
+    *,
+    include_final_video: bool = True,
+    projects_root: Path | None = None,
+    registry_root: Path | None = None,
+) -> dict[str, Any]:
+    """Export a 100% self-contained interactive standalone Darkroom HTML (zero localhost required)."""
+    directory = project_dir(slug, projects_root)
+    resolved_root = directory.resolve()
+    state = build_state(slug, projects_root, registry_root)
+    ffmpeg_bin = shutil.which("ffmpeg")
+
+    image_rels: dict[str, int] = {}
+    manifest = state.get("manifest") or {}
+    for unit in (manifest.get("units") or {}).values():
+        for ver in unit.get("versions") or []:
+            if ver.get("file"):
+                image_rels[str(ver["file"])] = 960
+            if ver.get("markup_file"):
+                image_rels[str(ver["markup_file"])] = 960
+        for aux in unit.get("aux_inputs") or []:
+            if aux:
+                image_rels[str(aux)] = 960
+    for item in state.get("moodboard") or []:
+        if item.get("file"):
+            image_rels[str(item["file"])] = 960
+    for item in state.get("contact_sheets") or []:
+        if item.get("file"):
+            image_rels[str(item["file"])] = 1280
+    videos = state.get("videos") or {}
+    for item in videos.get("qa_sheets") or []:
+        if item.get("file"):
+            image_rels[str(item["file"])] = 1280
+
+    embedded_assets: dict[str, str] = {}
+    embedded_videos = 0
+    with tempfile.TemporaryDirectory(prefix="nb_artifact_") as tmp:
+        tmp_dir = Path(tmp)
+        for rel, max_w in sorted(image_rels.items()):
+            cand = (resolved_root / rel).resolve()
+            if cand == resolved_root or resolved_root not in cand.parents or not cand.is_file():
+                continue
+            embedded_assets[rel] = _encode_image_data_uri(cand, max_width=max_w, ffmpeg_bin=ffmpeg_bin, tmp_dir=tmp_dir)
+        if include_final_video:
+            for fin in (videos.get("finals") or [])[:1]:
+                rel = str(fin.get("file") or "")
+                if not rel:
+                    continue
+                cand = (resolved_root / rel).resolve()
+                if cand == resolved_root or resolved_root not in cand.parents or not cand.is_file():
+                    continue
+                uri = _encode_video_preview_data_uri(cand, ffmpeg_bin=ffmpeg_bin, tmp_dir=tmp_dir)
+                if uri:
+                    embedded_assets[rel] = uri
+                    embedded_videos += 1
+
+    target = Path(out_path) if out_path else (directory / "exports" / f"{slug}_darkroom.html")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    html = render_workbench(state, asset_prefix="./", embedded_assets=embedded_assets)
+    tmp_file = target.parent / f".{target.name}.tmp"
+    tmp_file.write_text(html, encoding="utf-8")
+    tmp_file.replace(target)
+    return {
+        "status": "exported",
+        "file": str(target),
+        "size_bytes": target.stat().st_size,
+        "embedded_images": len(embedded_assets) - embedded_videos,
+        "embedded_videos": embedded_videos,
+    }
+
 

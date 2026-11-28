@@ -28,7 +28,7 @@ from engine.parser import ParseError, parse_document
 from engine.post import render_subs_check_sheet, render_title_card
 from engine.ref_intake import intake_reference
 from engine.registry import RegistryError, freshness_issues
-from engine.server import export_bundle, export_html, make_server
+from engine.server import export_artifact, export_bundle, export_html, make_server
 from engine.video_linter import lint_video_file
 
 
@@ -172,6 +172,10 @@ def command_export(args) -> None:
 def command_export_bundle(args) -> None:
     path = export_bundle(args.slug)
     emit({"status": "exported", "file": str(path), "size_bytes": path.stat().st_size})
+
+
+def command_export_artifact(args) -> None:
+    emit(export_artifact(args.slug, out_path=args.out, include_final_video=not args.no_video))
 
 
 def command_status(args) -> None:
@@ -363,6 +367,12 @@ def build_parser() -> argparse.ArgumentParser:
     item = sub.add_parser("export-bundle", help="export a self-contained portable offline review ZIP bundle")
     item.add_argument("slug")
     item.set_defaults(func=command_export_bundle)
+
+    item = sub.add_parser("export-artifact", help="export a single-file self-contained interactive Darkroom HTML artifact (zero localhost)")
+    item.add_argument("slug")
+    item.add_argument("--out", default=None, help="optional destination .html path")
+    item.add_argument("--no-video", action="store_true", help="skip embedding final MP4 preview")
+    item.set_defaults(func=command_export_artifact)
 
     item = sub.add_parser("status", help="show production-gate status")
     item.add_argument("slug")

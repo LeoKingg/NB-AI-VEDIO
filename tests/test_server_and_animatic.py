@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 
 from engine.manifest import init_project, lock_script, sync_units
-from engine.server import export_bundle, export_html, make_server
+from engine.server import export_artifact, export_bundle, export_html, make_server
 
 
 class ServerTests(unittest.TestCase):
@@ -359,6 +359,18 @@ class ServerTests(unittest.TestCase):
             self.assertIn("EMBEDDED_STATE={", bundled_html)
         bundle_disk = export_bundle("yuanque_test", self.projects)
         self.assertTrue(bundle_disk.is_file())
+
+        # Verify self-contained standalone HTML artifact (zero localhost).
+        art_out = Path(self.temp.name) / "standalone_darkroom.html"
+        art_info = export_artifact("yuanque_test", out_path=art_out, projects_root=self.projects)
+        self.assertEqual("exported", art_info["status"])
+        self.assertTrue(art_out.is_file())
+        self.assertGreaterEqual(art_info["embedded_images"], 1)
+        art_html = art_out.read_text(encoding="utf-8")
+        self.assertIn("EMBEDDED_ASSETS={", art_html)
+        self.assertIn("data:image/png;base64,", art_html)
+        self.assertIn("hasPlayableVideo", art_html)
+        self.assertIn("saveOfflineDraft", art_html)
 
 
 if __name__ == "__main__":

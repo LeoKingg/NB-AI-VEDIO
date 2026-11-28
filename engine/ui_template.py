@@ -4,13 +4,22 @@ import json
 from typing import Any
 
 
-def render_workbench(embedded_state: dict[str, Any] | None = None, asset_prefix: str = "../") -> str:
+def render_workbench(
+    embedded_state: dict[str, Any] | None = None,
+    asset_prefix: str = "../",
+    embedded_assets: dict[str, str] | None = None,
+) -> str:
     state_json = (
         json.dumps(embedded_state, ensure_ascii=False).replace("</", "<\\/")
         if embedded_state is not None
         else "null"
     )
     prefix_json = json.dumps(asset_prefix, ensure_ascii=False)
+    assets_json = (
+        json.dumps(embedded_assets, ensure_ascii=False).replace("</", "<\\/")
+        if embedded_assets is not None
+        else "null"
+    )
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -666,6 +675,7 @@ dialog::backdrop {{ background: rgba(2, 4, 8, 0.84); backdrop-filter: blur(4px);
 <script>
 const EMBEDDED_STATE={state_json};
 const OFFLINE_ASSET_PREFIX={prefix_json};
+const EMBEDDED_ASSETS={assets_json};
 let state = null;
 let currentSlug = null;
 let promptFilter = 'all';
@@ -690,10 +700,108 @@ let frSelectedVer = null;
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({{ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }}[c]));
 const isOffline = () => EMBEDDED_STATE !== null;
 const fileUrl = p => {{
+  if (EMBEDDED_ASSETS && Object.prototype.hasOwnProperty.call(EMBEDDED_ASSETS, p)) return EMBEDDED_ASSETS[p];
   if (isOffline()) return OFFLINE_ASSET_PREFIX + p;
   const encoded = p.split('/').map(encodeURIComponent).join('/');
   return currentSlug ? `/p/${{encodeURIComponent(currentSlug)}}/files/${{encoded}}` : `/files/${{encoded}}`;
 }};
+const hasPlayableVideo = p => {{
+  if (!isOffline()) return true;
+  if (!EMBEDDED_ASSETS) return true;
+  return Object.prototype.hasOwnProperty.call(EMBEDDED_ASSETS, p);
+}};
+
+function clipPosterFile(clip) {{
+  const units = state?.manifest?.units || {{}};
+  const name = String(clip?.name || '');
+  for (const u of Object.values(units)) {{
+    if (u.id === name || u.shot_id === name || String(u.id || '').endsWith('-' + name)) {{
+      const f = latestFile(u);
+      if (f) return f;
+    }}
+  }}
+  return null;
+}}
+
+function recomputePhase4Local() {{
+  if (!state?.manifest) return;
+  const m = state.manifest;
+  const blockers = [];
+  if (!m.project?.script_locked) blockers.push('剧本尚未锁本');
+  const units = Object.values(m.units || {{}});
+  const hero = m.units?.['HERO-LOOKDEV'];
+  if (!hero || hero.review_status !== 'approved' || hero.dirty) blockers.push('HERO-LOOKDEV 未过审定调');
+  const shots = units.filter(u => u.layer === 'shot');
+  if (!shots.length) blockers.push('尚无分镜镜头');
+  shots.forEach(s => {{
+    if (s.review_status !== 'approved' || s.dirty) blockers.push(`${{s.id}} 未过审`);
+  }});
+  state.phase4_ready = blockers.length === 0;
+  state.phase4_blockers = blockers;
+}}
+
+function draftStorageKey() {{
+  return currentSlug ? 'nb_ai_vedio_draft_' + currentSlug : '';
+}}
+
+function saveOfflineDraft() {{
+  if (!isOffline() || !state?.manifest) return;
+  try {{
+    const key = draftStorageKey();
+    if (!key) return;
+    const unitReviews = {{}};
+    Object.entries(state.manifest.units || {{}}).forEach(([uid, u]) => {{
+      unitReviews[uid] = {{
+        review_status: u.review_status,
+        approved_version: u.approved_version,
+        review_note: u.review_note,
+        fallback_route: u.fallback_route,
+        dirty: u.dirty,
+      }};
+    }});
+    localStorage.setItem(key, JSON.stringify({{
+      script_locked: state.manifest.project?.script_locked,
+      script_content: state.script_pack?.content,
+      unitReviews,
+      video_reviews: state.manifest.video_reviews || {{}},
+    }}));
+  }} catch (_err) {{
+    // Sandboxed iframes may disallow localStorage; in-memory state still works cleanly.
+  }}
+}}
+
+function restoreOfflineDraft() {{
+  if (!isOffline() || !state?.manifest) return;
+  try {{
+    const key = draftStorageKey();
+    if (!key) return;
+    const raw = localStorage.getItem(key);
+    if (!raw) return;
+    const saved = JSON.parse(raw);
+    if (typeof saved.script_locked === 'boolean') state.manifest.project.script_locked = saved.script_locked;
+    if (typeof saved.script_content === 'string' && state.script_pack) {{
+      state.script_pack.content = saved.script_content;
+      state.script_pack.has_body = Boolean(saved.script_content.trim());
+    }}
+    if (saved.unitReviews) {{
+      Object.entries(saved.unitReviews).forEach(([uid, rec]) => {{
+        const u = state.manifest.units?.[uid];
+        if (u) Object.assign(u, rec);
+      }});
+    }}
+    if (saved.video_reviews) {{
+      state.manifest.video_reviews = saved.video_reviews;
+      const v = state.videos || {{}};
+      [...(v.finals || []), ...(v.clips || [])].forEach(item => {{
+        const cid = item.clip_id || item.name;
+        if (saved.video_reviews[cid]) item.review = saved.video_reviews[cid];
+      }});
+    }}
+    recomputePhase4Local();
+  }} catch (_err) {{
+    // Ignore storage access or parse errors safely.
+  }}
+}}
 
 function isTypingTarget(el) {{
   if (!el) return false;
@@ -875,8 +983,11 @@ async function copyText(text, label = '已复制') {{
 async function load(slugOverride) {{
   if (slugOverride !== undefined) currentSlug = slugOverride;
   if (isOffline()) {{
-    state = EMBEDDED_STATE;
-    currentSlug = state?.manifest?.project?.slug || null;
+    if (!state) {{
+      state = EMBEDDED_STATE;
+      currentSlug = state?.manifest?.project?.slug || null;
+      restoreOfflineDraft();
+    }}
     render();
     return;
   }}
@@ -934,7 +1045,8 @@ function renderHeader() {{
   const approvedShots = shots.filter(u => u.review_status === 'approved' && !u.dirty).length;
   const dirtyCount = units.filter(u => u.dirty).length;
   const platName = state.platform ? `${{state.platform.name}} (${{state.platform.aspect_ratio}})` : m.project.platform;
-  document.querySelector('#projectSubtitle').textContent = `${{m.project.title}} · ${{platName}}${{isOffline() ? ' · [离线审片包]' : ''}}`;
+  const modeSuffix = isOffline() ? (EMBEDDED_ASSETS ? ' · 独立交互暗房（免服务直开）' : ' · 离线审片包') : '';
+  document.querySelector('#projectSubtitle').textContent = `${{m.project.title}} · ${{platName}}${{modeSuffix}}`;
   const pills = [
     `<span class="pill ${{m.project.script_locked ? 'ok' : 'bad'}}">锁本:${{m.project.script_locked ? '已锁' : '未锁'}}</span>`,
     `<span class="pill info">镜头定稿:${{approvedShots}}/${{shots.length}}</span>`,
@@ -1028,7 +1140,7 @@ function renderPromptDeck() {{
       <div class="toolbar" style="margin-bottom:0">
         <button onclick="copyUnitPrompt('${{esc(u.id)}}')">📋 复制纯净提示词</button>
         ${{u.prompt_cn ? `<button onclick="copyUnitPromptCn('${{esc(u.id)}}')">复制中文对照</button>` : ''}}
-        ${{isOffline() ? '' : `<button type="button" onclick="openScribble('${{esc(u.id)}}', '')">🎨 网页画 30s 涂鸦</button>`}}
+        <button type="button" onclick="openScribble('${{esc(u.id)}}', '')">🎨 网页画 30s 涂鸦</button>
       </div>
       ${{isOffline() ? '' : `
       <div class="dropzone" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropImage(event,'${{esc(u.id)}}',this)">
@@ -1084,7 +1196,7 @@ function renderReviewRoom() {{
           <span class="pill">${{esc(v.model || '')}}</span>
         </div>
         <div class="muted">${{esc(v.original_filename || '')}}</div>
-        ${{isOffline() ? '' : `<div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-ok" style="flex:1" onclick="submitReview('${{esc(u.id)}}','approved','${{esc(v.version)}}')">✅ 锁定 ${{esc(v.version)}}</button><button type="button" data-sc-unit="${{esc(u.id)}}" data-sc-file="${{esc(v.file)}}" onclick="openScribble(this.dataset.scUnit,this.dataset.scFile)">🎨 涂鸦</button></div>`}}
+        <div style="display:flex;gap:6px;flex-wrap:wrap"><button class="btn-ok" style="flex:1" onclick="submitReview('${{esc(u.id)}}','approved','${{esc(v.version)}}')">✅ 锁定 ${{esc(v.version)}}</button><button type="button" data-sc-unit="${{esc(u.id)}}" data-sc-file="${{esc(v.file)}}" onclick="openScribble(this.dataset.scUnit,this.dataset.scFile)">🎨 涂鸦</button></div>
       </div>`;
     }}).join('') || '<p class="muted">尚未上传候选图，请先在「出图复制台」拖拽入账。</p>';
 
@@ -1098,7 +1210,6 @@ function renderReviewRoom() {{
         </span>
       </h3>
       <div class="versions">${{versionsHtml}}</div>
-      ${{isOffline() ? (u.review_note ? `<div class="muted">📝 ${{esc(u.review_note)}}</div>` : '') : `
       <div class="review-form">
         <textarea id="note-${{esc(u.id)}}" placeholder="输入单轮精修意见（微调只改 1 处）或换法说明…">${{esc(u.review_note || '')}}</textarea>
         <div class="review-actions">
@@ -1111,7 +1222,7 @@ function renderReviewRoom() {{
           </select>
           <button class="btn-bad" onclick="submitReview('${{esc(u.id)}}','fallback',null)">🔀 换法救场 (fallback)</button>
         </div>
-      </div>`}}
+      </div>
     </article>`;
   }}).join('') || '<p class="muted">当前筛选下暂无单元。</p>';
 }}
@@ -1165,11 +1276,8 @@ function openCompareModal(unitId) {{
   lSel.value = defaultLeft;
   rSel.value = defaultRight;
   document.querySelector('#compareTitle').textContent = `🔀 多版本滑块对比 · ${{u.id}} · ${{u.title || ''}}`;
-  const actions = document.querySelector('#cmpActions');
-  if (actions) {{
-    document.querySelector('#cmpApproveLeft').style.display = isOffline() ? 'none' : 'inline-block';
-    document.querySelector('#cmpApproveRight').style.display = isOffline() ? 'none' : 'inline-block';
-  }}
+  document.querySelector('#cmpApproveLeft').style.display = 'inline-block';
+  document.querySelector('#cmpApproveRight').style.display = 'inline-block';
   renderComparePair();
   document.querySelector('#compareModal').showModal();
   syncSafeButtons();
@@ -1204,7 +1312,7 @@ function renderFastReviewCurrent() {{
   }}
   document.querySelector('#frSafeInner').style.cssText = safeMarginStyle();
   document.querySelector('#frCompareBtn').style.display = vers.length >= 2 ? 'inline-block' : 'none';
-  document.querySelector('#frScribbleBtn').style.display = isOffline() ? 'none' : 'inline-block';
+  document.querySelector('#frScribbleBtn').style.display = 'inline-block';
   document.querySelector('#frVerStrip').innerHTML = vers.length
     ? `<span class="muted">版本切换：</span>` + vers.map(v => {{
         const active = v.version === frSelectedVer ? 'active' : '';
@@ -1213,19 +1321,14 @@ function renderFastReviewCurrent() {{
       }}).join('')
     : '<span class="muted">暂无候选版本</span>';
 
-  document.querySelector('#frLiveControls').style.display = isOffline() ? 'none' : 'flex';
+  document.querySelector('#frLiveControls').style.display = 'flex';
   const offNote = document.querySelector('#frOfflineNote');
-  if (isOffline()) {{
-    offNote.style.display = 'block';
-    offNote.textContent = u.review_note ? '批注：' + u.review_note : '离线只读模式 · 使用左右方向键快速翻阅';
-  }} else {{
-    offNote.style.display = 'none';
-    document.querySelector('#frNote').value = u.review_note || '';
-    document.querySelector('#frFallback').value = u.fallback_route || 'scribble';
-    const appBtn = document.querySelector('#frApproveBtn');
-    appBtn.disabled = !curVerObj;
-    appBtn.textContent = curVerObj ? `✅ 锁定 ${{curVerObj.version}} (A)` : '暂无版本可锁';
-  }}
+  offNote.style.display = 'none';
+  document.querySelector('#frNote').value = u.review_note || '';
+  document.querySelector('#frFallback').value = u.fallback_route || 'scribble';
+  const appBtn = document.querySelector('#frApproveBtn');
+  appBtn.disabled = !curVerObj;
+  appBtn.textContent = curVerObj ? `✅ 锁定 ${{curVerObj.version}} (A)` : '暂无版本可锁';
   syncSafeButtons();
 }}
 
@@ -1246,20 +1349,38 @@ function openFastReview(startUnitId) {{
 }}
 
 async function fastReviewAction(status) {{
-  if (isOffline() || !frUnits.length) return;
+  if (!frUnits.length) return;
   const id = frUnits[frIdx];
   const note = document.querySelector('#frNote')?.value || '';
   const fallbackRoute = status === 'fallback' ? (document.querySelector('#frFallback')?.value || 'scribble') : null;
   const version = status === 'approved' ? frSelectedVer : null;
   if (status === 'approved' && !version) return toast('该镜头尚无候选图版本');
-  const r = await fetch('/api/review', {{
-    method: 'POST',
-    headers: {{ 'Content-Type': 'application/json' }},
-    body: JSON.stringify({{ project: currentSlug, unit_id: id, status, version, note, fallback_route: fallbackRoute }}),
-  }});
-  if (!r.ok) return toast('保存失败：' + (await r.text()));
-  toast(`${{id}} 已标记为 ${{status}}${{version ? ' (' + version + ')' : ''}}`);
-  await load();
+  if (isOffline()) {{
+    const u = state?.manifest?.units?.[id];
+    if (!u) return;
+    u.review_status = status;
+    u.review_note = note;
+    if (status === 'approved') {{
+      u.approved_version = version;
+      u.dirty = false;
+      u.fallback_route = null;
+    }} else if (status === 'fallback') {{
+      u.fallback_route = fallbackRoute;
+    }}
+    recomputePhase4Local();
+    saveOfflineDraft();
+    render();
+    toast(`${{id}} 已暂存为 ${{status}} · 审完点顶部「复制摘要给 Agent」即可同步`);
+  }} else {{
+    const r = await fetch('/api/review', {{
+      method: 'POST',
+      headers: {{ 'Content-Type': 'application/json' }},
+      body: JSON.stringify({{ project: currentSlug, unit_id: id, status, version, note, fallback_route: fallbackRoute }}),
+    }});
+    if (!r.ok) return toast('保存失败：' + (await r.text()));
+    toast(`${{id}} 已标记为 ${{status}}${{version ? ' (' + version + ')' : ''}}`);
+    await load();
+  }}
   if (status === 'approved' && frIdx + 1 < frUnits.length) {{
     frIdx += 1;
     frSelectedVer = null;
@@ -1363,14 +1484,14 @@ function renderScriptRoom() {{
 
   const tb = [
     `<span class="pill ${{locked ? 'ok' : 'warn'}}">${{locked ? '✅ 已锁本' + (m.project.script_locked_at ? ' · ' + esc(m.project.script_locked_at.slice(0, 16).replace('T', ' ')) : '') : '⏳ 待导演审阅锁本'}}</span>`,
-    !isOffline() && !locked && sp.has_body ? `<button class="btn-ok" id="lockScriptBtn" onclick="lockProjectScript()">🔒 确认并锁本（进入阶段 0 出图）</button>` : '',
-    !isOffline() ? `<button onclick="toggleScriptEdit()">${{scriptEditMode ? '👀 返回排版阅读' : '✏️ 在线微调剧本'}}</button>` : '',
-    scriptEditMode && !isOffline() ? `<button class="btn-accent" onclick="saveProjectScript()">💾 保存剧本修改</button>` : '',
+    !locked && sp.has_body ? `<button class="btn-ok" id="lockScriptBtn" onclick="lockProjectScript()">🔒 确认并锁本（进入阶段 0 出图）</button>` : '',
+    `<button onclick="toggleScriptEdit()">${{scriptEditMode ? '👀 返回排版阅读' : '✏️ 在线微调剧本'}}</button>`,
+    scriptEditMode ? `<button class="btn-accent" onclick="saveProjectScript()">💾 保存剧本修改</button>` : '',
     `<button onclick="copyText(state.script_pack?.content || '', '已复制完整剧本原文')">📋 复制剧本原文</button>`,
   ].filter(Boolean).join('');
   document.querySelector('#scriptToolbar').innerHTML = tb;
 
-  const hasSidebar = refVids.length > 0 || sheets.length > 0 || mb.length > 0 || !isOffline();
+  const hasSidebar = true;
   const mainCard = scriptEditMode
     ? `<div class="card">
         <h3><span>编辑剧本包 · 01_script_pack.md</span><span class="muted">保存后直接生效</span></h3>
@@ -1391,7 +1512,7 @@ function renderScriptRoom() {{
     sideCards.push(`<div class="card">
       <h3><span>🎞️ 对标参考原片</span><span class="pill info">${{refVids.length}} 条</span></h3>
       ${{refVids.map(v => `<div>
-        <video controls playsinline preload="metadata" style="width:100%;max-height:240px;background:#000;border-radius:7px" src="${{fileUrl(v.file)}}"></video>
+        ${{hasPlayableVideo(v.file) ? `<video controls playsinline preload="metadata" style="width:100%;max-height:240px;background:#000;border-radius:7px" src="${{fileUrl(v.file)}}"></video>` : `<div class="muted" style="padding:8px 10px;background:#0c1018;border:1px solid var(--line);border-radius:7px">原片已建档（查看下方拉片接触表对照逐镜画面）</div>`}}
         <div class="muted" style="margin-top:4px">${{esc(v.name)}} ${{v.size_bytes ? '· ' + formatBytes(v.size_bytes) : ''}}</div>
       </div>`).join('')}}
     </div>`);
@@ -1411,7 +1532,7 @@ function renderScriptRoom() {{
     <textarea id="scriptFeedbackNote" placeholder="写下你想调整的场景、角色性别或台词修改意见（例如：把第 4 组天台换成老书店，主角改成女性）…"></textarea>
     <div style="display:flex;flex-wrap:wrap;gap:8px">
       <button onclick="copyScriptFeedback()">📋 复制修改意见给 Agent</button>
-      ${{!isOffline() && !locked && sp.has_body ? `<button class="btn-ok" onclick="lockProjectScript()">✅ 满意，立即锁本</button>` : ''}}
+      ${{!locked && sp.has_body ? `<button class="btn-ok" onclick="lockProjectScript()">✅ 满意，立即锁本</button>` : ''}}
     </div>
   </div>`);
 
@@ -1483,6 +1604,7 @@ function renderVideos() {{
       const st = f.review?.status || 'pending';
       const [stLabel, stCls] = videoStatusMeta(st);
       const cid = f.clip_id || f.name;
+      const playable = hasPlayableVideo(f.file);
       return `
       <div class="video-theater" data-video-card="1" data-clip-id="${{esc(cid)}}">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
@@ -1490,14 +1612,13 @@ function renderVideos() {{
           <div class="pills">
             <span class="pill ${{stCls}}">${{stLabel}}</span>
             ${{f.size_bytes ? `<span class="pill">${{formatBytes(f.size_bytes)}}</span>` : ''}}
-            <a href="${{fileUrl(f.file)}}" download="${{esc(f.filename)}}" style="color:var(--accent);font-size:12.5px;text-decoration:none;padding:2px 9px;border:1px solid var(--line);border-radius:99px">⬇ 下载 MP4</a>
+            ${{playable ? `<a href="${{fileUrl(f.file)}}" download="${{esc(f.filename)}}" style="color:var(--accent);font-size:12.5px;text-decoration:none;padding:2px 9px;border:1px solid var(--line);border-radius:99px">⬇ 下载 MP4</a>` : ''}}
           </div>
         </div>
         <div class="video-stage">
-          <video controls playsinline preload="metadata" src="${{fileUrl(f.file)}}"></video>
+          ${{playable ? `<video controls playsinline preload="metadata" src="${{fileUrl(f.file)}}"></video>` : `<div class="muted" style="padding:36px 16px;text-align:center">高清原片请在侧栏视频产物卡片播放</div>`}}
           <div class="safe-overlay video-safe-overlay"><div class="safe-inner" style="${{safeStyle}}"><span class="safe-label">${{safeLbl}}</span></div></div>
         </div>
-        ${{!isOffline() ? `
         <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
           <textarea class="vnote-input" placeholder="记录成片验收意见（如：00:25 字幕偏晚 0.2s、01:05 车铃切点很棒）…">${{esc(f.review?.note || '')}}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:8px">
@@ -1505,7 +1626,7 @@ function renderVideos() {{
             <button class="btn-warn" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'revise')">✂ 需后期微调</button>
             <button class="btn-err" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'reshoot')">🔄 需返工重剪</button>
           </div>
-        </div>` : (f.review?.note ? `<div class="muted" style="margin-top:8px">📝 ${{esc(f.review.note)}}</div>` : '')}}
+        </div>
       </div>`;
     }}).join('');
   }} else {{
@@ -1527,6 +1648,13 @@ function renderVideos() {{
         const st = c.review?.status || 'pending';
         const [stLabel, stCls] = videoStatusMeta(st);
         const cid = c.clip_id || c.name;
+        const playable = hasPlayableVideo(c.file);
+        const poster = playable ? null : clipPosterFile(c);
+        const mediaHtml = playable
+          ? `<video controls playsinline preload="metadata" src="${{fileUrl(c.file)}}"></video>`
+          : (poster
+              ? `<img src="${{fileUrl(poster)}}" alt="${{esc(c.name)}}" style="width:100%;max-height:220px;object-fit:contain;display:block;cursor:zoom-in" data-zoom-src="${{esc(fileUrl(poster))}}" data-zoom-caption="${{esc(cid)}} · 首帧参考" onclick="openZoomEl(this)">`
+              : `<div class="muted" style="padding:28px 12px;text-align:center">片头/片尾卡 · 请看上方完整成片</div>`);
         return `
         <article class="card video-card" data-video-card="1" data-clip-id="${{esc(cid)}}">
           <h3>
@@ -1538,18 +1666,17 @@ function renderVideos() {{
             </span>
           </h3>
           <div class="video-stage">
-            <video controls playsinline preload="metadata" src="${{fileUrl(c.file)}}"></video>
+            ${{mediaHtml}}
             <div class="safe-overlay video-safe-overlay"><div class="safe-inner" style="${{safeStyle}}"><span class="safe-label">${{safeLbl}}</span></div></div>
           </div>
           ${{c.dialogue && c.dialogue !== '无' ? `<div style="font-size:12.5px;color:#ffe6ab">💬 ${{esc(c.dialogue)}}</div>` : ''}}
           <div class="muted">${{esc(c.file)}}${{c.camera_move ? ' · 运镜：' + esc(c.camera_move) : ''}}</div>
-          ${{!isOffline() ? `
           <textarea class="vnote-input" style="min-height:46px" placeholder="写下本镜具体秒位问题（如：00:02.1 咬字略轻 / 手部轻微穿模）…">${{esc(c.review?.note || '')}}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:6px">
             <button class="btn-ok" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'approved')">✅ 通过</button>
             <button class="btn-warn" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'revise')">✂ 裁剪/调音</button>
             <button class="btn-err" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'reshoot')">🔄 需重拍</button>
-          </div>` : (c.review?.note ? `<div class="muted">📝 ${{esc(c.review.note)}}</div>` : '')}}
+          </div>
         </article>`;
       }}).join('')}}</div>
     `).join('');
@@ -1605,8 +1732,18 @@ function toggleScriptEdit() {{
 }}
 
 async function saveProjectScript() {{
-  if (isOffline()) return toast('离线快照无法保存');
   const content = document.querySelector('#scriptEditorBox')?.value || '';
+  if (isOffline()) {{
+    if (state?.script_pack) {{
+      state.script_pack.content = content;
+      state.script_pack.has_body = Boolean(content.trim());
+    }}
+    scriptEditMode = false;
+    saveOfflineDraft();
+    render();
+    copyText(content, '💾 已暂存剧本修改并复制全文，可粘贴发给 Agent 同步落盘');
+    return;
+  }}
   const r = await fetch('/api/script', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -1619,7 +1756,17 @@ async function saveProjectScript() {{
 }}
 
 async function lockProjectScript() {{
-  if (isOffline()) return toast('离线快照无法锁本');
+  if (isOffline()) {{
+    if (state?.manifest?.project) {{
+      state.manifest.project.script_locked = true;
+      state.manifest.project.script_locked_at = new Date().toISOString();
+    }}
+    recomputePhase4Local();
+    saveOfflineDraft();
+    render();
+    copyText(`《${{state?.manifest?.project?.title || ''}}》剧本已审阅确认，请正式锁本并启动阶段 0 定调。`, '✅ 已标记锁本并复制确认指令，发回对话即可立即开机');
+    return;
+  }}
   const r = await fetch('/api/lock-script', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -1703,9 +1850,26 @@ async function uploadMarkup(id, file) {{
 }}
 
 async function submitReview(id, status, version) {{
-  if (isOffline()) return toast('离线快照为只读');
   const note = document.querySelector(`#note-${{CSS.escape(id)}}`)?.value || '';
   const fallbackRoute = status === 'fallback' ? (document.querySelector(`#fb-${{CSS.escape(id)}}`)?.value || 'scribble') : null;
+  if (isOffline()) {{
+    const u = state?.manifest?.units?.[id];
+    if (!u) return;
+    u.review_status = status;
+    u.review_note = note;
+    if (status === 'approved') {{
+      u.approved_version = version || u.approved_version || (u.versions?.length ? u.versions[u.versions.length - 1].version : null);
+      u.dirty = false;
+      u.fallback_route = null;
+    }} else if (status === 'fallback') {{
+      u.fallback_route = fallbackRoute;
+    }}
+    recomputePhase4Local();
+    saveOfflineDraft();
+    render();
+    toast(`${{id}} 已暂存为 ${{status}} · 审完点顶部「复制摘要给 Agent」即可同步`);
+    return;
+  }}
   const r = await fetch('/api/review', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -1717,7 +1881,7 @@ async function submitReview(id, status, version) {{
 }}
 
 async function runLint(mode) {{
-  if (isOffline()) return toast('离线快照无法运行服务端门禁');
+  if (isOffline()) return toast('独立审片页已附最新门禁结果；需重跑时在对话里通知我即可');
   const r = await fetch('/api/lint', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -1729,10 +1893,22 @@ async function runLint(mode) {{
 }}
 
 async function submitVideoReview(btn, status) {{
-  if (isOffline()) return toast('离线快照为只读');
   const clipId = btn?.dataset?.clipId || '';
   const card = btn?.closest('[data-video-card]');
   const note = card?.querySelector('.vnote-input')?.value || '';
+  if (isOffline()) {{
+    const rec = {{ clip_id: clipId, status, note, updated_at: new Date().toISOString() }};
+    if (!state.manifest.video_reviews) state.manifest.video_reviews = {{}};
+    state.manifest.video_reviews[clipId] = rec;
+    const v = state.videos || {{}};
+    [...(v.finals || []), ...(v.clips || [])].forEach(item => {{
+      if ((item.clip_id || item.name) === clipId) item.review = rec;
+    }});
+    saveOfflineDraft();
+    render();
+    toast(`${{clipId}} 已暂存为 ${{videoStatusMeta(status)[0]}} · 点上方「复制视频审片/返工单给 Agent」即可发回`);
+    return;
+  }}
   const r = await fetch('/api/video-review', {{
     method: 'POST',
     headers: {{ 'Content-Type': 'application/json' }},
@@ -1928,8 +2104,8 @@ window.addEventListener('keydown', e => {{
   if (frDlg.open && !isTypingTarget(e.target)) {{
     if (e.code === 'ArrowLeft' || e.code === 'KeyK') {{ e.preventDefault(); frIdx -= 1; frSelectedVer = null; renderFastReviewCurrent(); }}
     else if (e.code === 'ArrowRight' || e.code === 'KeyJ') {{ e.preventDefault(); frIdx += 1; frSelectedVer = null; renderFastReviewCurrent(); }}
-    else if (e.code === 'KeyA' && !isOffline()) {{ e.preventDefault(); fastReviewAction('approved'); }}
-    else if (e.code === 'KeyR' && !isOffline()) {{ e.preventDefault(); document.querySelector('#frNote')?.focus(); }}
+    else if (e.code === 'KeyA') {{ e.preventDefault(); fastReviewAction('approved'); }}
+    else if (e.code === 'KeyR') {{ e.preventDefault(); document.querySelector('#frNote')?.focus(); }}
     else if (e.code === 'KeyC' && frUnits.length) {{ e.preventDefault(); openCompareModal(frUnits[frIdx]); }}
     else if (e.code === 'KeyS') {{ e.preventDefault(); toggleSafeZone(); }}
   }}
@@ -1983,7 +2159,6 @@ function scRedraw() {{
 }}
 
 function openScribble(unitId, relPath) {{
-  if (isOffline()) return toast('离线快照无法保存涂鸦');
   scUnitId = unitId;
   scOps = [];
   scDrawing = null;
@@ -2050,6 +2225,24 @@ document.querySelector('#scUndo').onclick = () => {{ scOps.pop(); scRedraw(); }}
 document.querySelector('#scClear').onclick = () => {{ scOps = []; scRedraw(); }};
 document.querySelector('#scSave').onclick = () => {{
   if (!scUnitId) return;
+  if (isOffline()) {{
+    const dataUrl = scCanvas.toDataURL('image/png');
+    const key = `assets/markups/${{scUnitId}}_scribble_${{Date.now()}}.png`;
+    if (EMBEDDED_ASSETS) EMBEDDED_ASSETS[key] = dataUrl;
+    const u = state?.manifest?.units?.[scUnitId];
+    if (u) {{
+      if (!u.aux_inputs) u.aux_inputs = [];
+      u.aux_inputs.push(key);
+    }}
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = `${{scUnitId}}_scribble.png`;
+    a.click();
+    document.querySelector('#scribbleModal').close();
+    render();
+    toast(`${{scUnitId}} 涂鸦已下载到本地，直接拖进对话框发给我即可按涂鸦精修`);
+    return;
+  }}
   scCanvas.toBlob(async blob => {{
     if (!blob) return toast('生成涂鸦失败');
     const params = new URLSearchParams({{ unit_id: scUnitId, filename: `${{scUnitId}}_scribble.png` }});

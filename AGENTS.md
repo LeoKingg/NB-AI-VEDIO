@@ -12,6 +12,6 @@
 3. **人类与 Agent 永不手改 `projects/*/manifest.json`**：所有初始化、锁本、实体登记、分幕同步、入账、静态挑片与视频审片裁决一律通过 `studio.py` 或本地暗房看板 HTTP API 完成，确保原子写盘与版本血统完整。
 4. **独立只读上下文盲审（静态 + 视频双覆盖）**：静态分镜与阶段 4 视频提示词均须先过零依赖机械门禁（`studio.py lint` / `studio.py lint-video`），再派发独立只读子 Agent（或新上下文）盲审，仅输出 `PASS / FAIL`、单元/段 ID 与最小修正坐标。
 5. **双语可读铁律**：凡输出英文提示词（如 Nano Banana 2.1 / ChatGPT）或英文镜头术语，必须在 `prompt_cn` 或正文下方附带忠实中文对照。
-6. **创作者零命令行铁律（导演优先交互）**：创作者是非技术人员，**严禁要求创作者自己敲命令行、手写协议标记或阅读 JSON / 代码报错堆栈**。所有 `studio.py` 与 `jimeng-novel` 脚本调用、项目初始化、锁本、同步、门禁、合成与启动暗房看板均由 AI 在后台自动执行；创作者在 5 标签暗房工作台（剧本审阅锁本 → 发牌入账 → 静态挑片涂鸦 → 预演 → 视频放映审片）点鼠标拍板即可，对话全程使用自然中文影视制片语言沟通。
+6. **创作者零命令行铁律（导演优先交互）**：创作者是非技术人员，**严禁要求创作者自己敲命令行、手写协议标记或阅读 JSON / 代码报错堆栈**。所有 `studio.py` 与 `jimeng-novel` 脚本调用、项目初始化、锁本、同步、门禁、合成与暗房交付均由 AI 在后台自动执行；在远端云沙箱环境中一律通过 `studio.py export-artifact` 输出**零 `localhost`、自包含交互 `.html` 暗房产物**供创作者随时点开审阅与复制裁决（严禁给出本机无法直连的 `localhost` 卡片），仅在本机环境才启动 `studio.py serve`；创作者在暗房工作台（剧本审阅锁本 → 发牌入账 → 静态挑片涂鸦 → 预演 → 视频放映审片）点鼠标拍板即可，对话全程使用自然中文影视制片语言沟通。
 
 Use the existing checkout. Do not create a worktree unless the user explicitly requests one. Runtime code and tests must use Python 3.10–3.13+ standard library only.
