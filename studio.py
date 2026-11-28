@@ -374,8 +374,8 @@ def command_init_replica(args) -> None:
             args.slug,
             args.reference_file,
             profile=args.profile,
+            note=args.note or "",
             overrides=overrides,
-            accept=not args.draft_only,
         )
     )
 
@@ -537,16 +537,16 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--accept", action="store_true", help="immediately write into 01_script_pack.md after P0 check")
     item.set_defaults(func=command_save_script_draft)
 
-    item = sub.add_parser("init-replica", help="create a pure-text 1:1 reference replica contract and compile screenplay")
+    item = sub.add_parser("init-replica", help="save pure-text AI reference replica intent & reference shot index")
     item.add_argument("slug")
     item.add_argument("reference_file", help="project-relative path like reference/sample.mp4")
     item.add_argument("--profile", default="faithful", choices=["faithful", "reskin"])
+    item.add_argument("--note", default="", help="director note on what to keep, emphasize, or tweak")
     item.add_argument("--style", default="", help="reskin visual style override")
     item.add_argument("--actors", default="", help="reskin character override")
     item.add_argument("--space", default="", help="reskin space override")
     item.add_argument("--props", default="", help="reskin core prop override")
     item.add_argument("--dialogue-policy", default="keep", choices=["keep", "rewrite_same_beat", "silent"])
-    item.add_argument("--draft-only", action="store_true", help="stage as candidate instead of accepting immediately")
     item.set_defaults(func=command_init_replica)
 
     item = sub.add_parser("replica-status", help="inspect active pure-text 1:1 reference replica contract")

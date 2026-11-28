@@ -19,7 +19,7 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
 3. **角色声线与实体底座**：继承 `entities.actors[*].voice_profile`（`tone_notes` 与归档在 `assets/audio/` 的 `ref_audio_path`）及 `anchors` / `spaces` / `props.states`。
 4. **预埋影视意图**：读取镜头单元上的 `shot_id`、`keyframe_slot`、`est_duration_sec`、`speaker_id`、`dialogue_excerpt`、`shot_function`、`planned_camera_move`、`audio_bridge`、`cut_note`、`state_tags`、`motion_intent`。
 5. **目标视频模型卡**：读取 `registry/models/<video_model>/guide.md` 与 `recipes.md`。
-6. **原片复刻契约（可选）**：若存在已启用的 `reference_replica.json`，须严格按 `shot_map` 逐镜 1:1 对齐 `S01..Snn` 顺序、景别、运镜与时长（`<4s` 短镜按 `4s` 出片并在备注标明剪映精确裁切秒位），且**严禁把原片画面或原片视频作为参考输入模型**。
+6. **原片复刻基准（可选）**：若存在已启用的 `reference_replica.json`，应承接原片的镜头语法、运镜方向与情绪节奏，按 Seedance 规律把零碎快切有机归并为 4–15s 流畅段/连拍段（不机械拆几十条废片），且**严禁把原片画面或原片视频作为参考输入模型**。
 
 ## 实拍沉淀的 4 条核心导戏铁律
 1. **首尾帧真图物理对齐（先看图再写动作）**：首尾帧直驱开场动作必须无缝承接第 0 帧真实肢体、持物与视线高度（有尾帧时平滑收敛至尾帧落点）；头顶贴边时禁大幅推进，改为原景别极微缓推防裁头裁手。

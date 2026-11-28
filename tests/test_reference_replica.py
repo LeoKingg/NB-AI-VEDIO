@@ -2,24 +2,36 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import tempfile
 import threading
+import time
 import unittest
 import urllib.request
+import uuid
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import studio
+from engine import reference_replica as rep_mod
 from engine.ingest import ingest_bytes
 from engine.manifest import init_project, load_manifest, lock_script, set_review, sync_units
 from engine.production_prepare import _author_prompt, _source
 from engine.reference_breakdown import save_breakdown
-from engine.reference_replica import create_replica, get_replica, replica_action, replica_prompt_context
-from engine.script_workshop import validate_script_pack
+from engine.reference_replica import (
+    build_replica_author_prompt,
+    create_replica,
+    get_replica,
+    replica_action,
+    replica_prompt_context,
+)
+from engine.script_workshop import get_workshop, workshop_action
 from engine.server import export_bundle, make_server
 from tests.test_reference_breakdown_v2 import SAMPLE_BREAKDOWN_JSON
+from tests.test_script_workshop_v2 import VALID_FULL_SCRIPT
 
 
 class ReferenceReplicaTests(unittest.TestCase):
@@ -31,7 +43,6 @@ class ReferenceReplicaTests(unittest.TestCase):
         self.root = self.projects / "rep"
         self.ref_video = "reference/orig.mp4"
         (self.root / self.ref_video).write_bytes(b"fake-video")
-        # Seed a real frame file inside breakdown to prove it is NEVER fed into production_prepare images!
         bd_payload = json.loads(json.dumps(SAMPLE_BREAKDOWN_JSON))
         bd_payload["shots"][0]["start_sec"] = 0.0
         bd_payload["shots"][0]["end_sec"] = 2.4
@@ -46,56 +57,85 @@ class ReferenceReplicaTests(unittest.TestCase):
         (self.root / "reference/breakdown/fake/frames/S02.jpg").write_bytes(b"\xff\xd8ref2\xff\xd9")
         save_breakdown("rep", self.ref_video, bd_payload, projects_root=self.projects, model="antigravity")
 
-    def test_faithful_and_reskin_compile_p0_valid_replica_scripts_with_trim_notes(self):
-        # 1. Faithful mode
-        res = create_replica("rep", self.ref_video, profile="faithful", accept=True, projects_root=self.projects)
-        self.assertEqual("ready", res["status"])
-        replica = res["replica"]
-        self.assertTrue(replica["enabled"])
-        self.assertTrue(replica["pure_text_only"])
-        self.assertEqual("faithful", replica["profile"])
-        self.assertEqual(2, len(replica["shot_map"]))
-        # S01 is 2.4s (<4s) -> recommended video duration clamped to 4s with explicit trim note.
-        self.assertEqual(4, replica["shot_map"][0]["recommended_video_sec"])
-        self.assertIn("裁至 2.40s", replica["shot_map"][0]["trim_note"])
-        self.assertEqual("dolly-in", replica["shot_map"][1]["planned_camera_move"])
-
-        script_text = (self.root / "01_script_pack.md").read_text(encoding="utf-8")
-        qa = validate_script_pack(script_text, mode="original", target_act="01")
-        self.assertTrue(qa["ok"], qa["p0"])
-        self.assertIn("ACT01-S01", script_text)
-        self.assertIn("ACT01-S02", script_text)
-        self.assertIn("纯文本复刻护栏", script_text)
-
-        # 2. Reskin mode overwrites unlocked script with swapped style/actors/space/props & silent dialogue policy
-        res2 = create_replica(
+    def test_create_replica_saves_intent_without_mechanical_placeholder_dump(self):
+        original_script = (self.root / "01_script_pack.md").read_text(encoding="utf-8")
+        res = create_replica(
             "rep",
             self.ref_video,
             profile="reskin",
-            overrides={
-                "style_override": "国漫三维电影渲染质感，柔和冷暖对比",
-                "actor_swap": "白发修表师傅、年轻女儿",
-                "space_swap": "雨夜老巷修表铺",
-                "prop_swap": "旧怀表",
-                "dialogue_policy": "silent",
-            },
-            accept=True,
+            note="保留原片压抑后爆发的呼吸感，但主角换成老修表匠父女",
+            overrides={"actor_swap": "老修表匠、女儿", "space_swap": "老巷修表铺", "dialogue_policy": "rewrite_same_beat"},
             projects_root=self.projects,
         )
-        self.assertEqual("reskin", res2["replica"]["profile"])
-        reskin_script = (self.root / "01_script_pack.md").read_text(encoding="utf-8")
-        qa2 = validate_script_pack(reskin_script, mode="original", target_act="01")
-        self.assertTrue(qa2["ok"], qa2["p0"])
-        self.assertIn("国漫三维电影渲染质感", reskin_script)
-        self.assertIn("白发修表师傅", reskin_script)
-        self.assertIn("雨夜老巷修表铺", reskin_script)
-        self.assertIn("无台词（纯动作与实景音效）", reskin_script)
+        self.assertEqual("configured", res["status"])
+        self.assertTrue(res["replica"]["enabled"])
+        self.assertTrue(res["replica"]["organic_grouping"])
+        self.assertEqual("保留原片压抑后爆发的呼吸感，但主角换成老修表匠父女", res["replica"]["note"])
+        # Must NOT overwrite 01_script_pack.md with robotic '核心角色1' template text!
+        self.assertEqual(original_script, (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
+        self.assertNotIn("核心角色1", original_script)
+        self.assertIn("老修表匠父女", res["handoff_prompt"])
+
+        # Verify author prompt contains full text-only breakdown intelligence & anti-mechanical instructions, ZERO image paths!
+        prompt = build_replica_author_prompt(
+            load_manifest("rep", self.projects)["project"],
+            {"name": "抖音竖屏", "aspect_ratio": "9:16"},
+            SAMPLE_BREAKDOWN_JSON,
+            res["replica"],
+        )
+        self.assertIn("绝不机械照搬 30 个碎切流水账", prompt)
+        self.assertIn("老修表匠父女", prompt)
+        self.assertNotIn("frames/S01.jpg", prompt)
+
+    def test_ai_authored_replica_flow_with_codex_produces_candidate_and_accepts(self):
+        thread = str(uuid.uuid4())
+        pool = ThreadPoolExecutor(max_workers=2)
+        self.addCleanup(pool.shutdown, wait=True)
+
+        with (
+            patch.dict(os.environ, {"CODEX_THREAD_ID": thread}),
+            patch.object(rep_mod, "_bound_thread", return_value=thread),
+            patch.object(rep_mod, "_codex_cli", return_value=Path("/trusted/codex")),
+            patch.object(rep_mod, "read_chat_model", return_value="gpt-5"),
+            patch.object(rep_mod, "generate_text", return_value=VALID_FULL_SCRIPT) as gen,
+            patch.object(rep_mod, "WORKERS", new=pool),
+        ):
+            res = replica_action(
+                {
+                    "project": "rep",
+                    "action": "generate",
+                    "reference": self.ref_video,
+                    "profile": "faithful",
+                    "note": "忠实还原原片那种克制的家庭张力，零碎反应切合并成流畅连拍",
+                },
+                self.projects,
+            )
+            self.assertEqual("running", res["status"])
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                cur = get_workshop("rep", self.projects)
+                if cur["active_job"]["status"] != "running":
+                    break
+                time.sleep(0.02)
+
+        self.assertEqual("ready", cur["active_job"]["status"])
+        self.assertTrue(cur["candidate_validation"]["ok"])
+        prompt_used = gen.call_args.args[2]
+        self.assertIn("零碎反应切合并成流畅连拍", prompt_used)
+        self.assertNotIn("frames/S01.jpg", prompt_used)
+
+        accepted = workshop_action(
+            {"project": "rep", "action": "accept_candidate", "job_id": cur["active_job"]["job_id"]},
+            self.projects,
+        )
+        self.assertEqual("accepted", accepted["active_job"]["status"])
+        self.assertIn("油烟帘后", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
 
     def test_pure_text_guardrail_never_attaches_reference_frames_to_production_prepare(self):
-        create_replica("rep", self.ref_video, profile="reskin", overrides={"actor_swap": "机械师"}, accept=True, projects_root=self.projects)
+        create_replica("rep", self.ref_video, profile="reskin", note="换赛博风", overrides={"actor_swap": "机械师"}, projects_root=self.projects)
+        (self.root / "01_script_pack.md").write_text(VALID_FULL_SCRIPT, encoding="utf-8")
         lock_script("rep", self.projects)
 
-        # Approve a clean project base and hero so _source collects project assets for shots stage.
         sync_units(
             "rep",
             [
@@ -113,12 +153,13 @@ class ReferenceReplicaTests(unittest.TestCase):
         data = load_manifest("rep", self.projects)
         for uid in ("ENT-MECH-FACE", "HERO-LOOKDEV"):
             data["units"][uid]["lint_status"] = "PASS"
+
         ctx = replica_prompt_context(self.root)
         self.assertTrue(ctx["pure_text_only"])
-        for shot in ctx["shot_map"]:
+        self.assertTrue(ctx["organic_grouping"])
+        for shot in ctx["reference_shots"]:
             self.assertNotIn("frame_file", shot)
 
-        # Verify _source images contain ONLY approved project assets, NEVER any reference/breakdown frame!
         source, images = _source(self.root, data, "shots", "01")
         self.assertIn("reference_replica", source)
         self.assertEqual(2, len(images))
@@ -127,22 +168,22 @@ class ReferenceReplicaTests(unittest.TestCase):
             self.assertIn("assets/generated", img.as_posix())
 
         shots_prompt = _author_prompt("shots", "01", source, "seedream-5.5")
-        self.assertIn("原片复刻硬约束", shots_prompt)
+        self.assertIn("原片复刻基准", shots_prompt)
+        self.assertIn("不机械照搬原片误检或 1 秒碎切", shots_prompt)
         self.assertIn("严禁把原片帧写入 refs 或 aux_inputs", shots_prompt)
-        self.assertIn("ACT01-S01", shots_prompt)
 
         video_prompt = _author_prompt("video", "01", source, "seedance-2.5")
-        self.assertIn("原片复刻硬约束", video_prompt)
+        self.assertIn("有机归并为 4s–15s 流畅段或连拍段", video_prompt)
         self.assertIn("严禁引用或依赖任何原片视频帧", video_prompt)
 
     def test_cli_http_handoff_disable_bundle_and_cleanup(self):
-        # CLI init-replica & replica-status
         buf = io.StringIO()
         with patch("engine.manifest.PROJECTS_ROOT", self.projects), redirect_stdout(buf):
-            code = studio.main(["init-replica", "rep", self.ref_video, "--profile", "faithful"])
+            code = studio.main(["init-replica", "rep", self.ref_video, "--profile", "faithful", "--note", "把结尾写得更安静"])
         self.assertEqual(0, code)
         out = json.loads(buf.getvalue())
         self.assertTrue(out["replica"]["enabled"])
+        self.assertEqual("把结尾写得更安静", out["replica"]["note"])
 
         buf2 = io.StringIO()
         with patch("engine.manifest.PROJECTS_ROOT", self.projects), redirect_stdout(buf2):
@@ -150,14 +191,13 @@ class ReferenceReplicaTests(unittest.TestCase):
         self.assertEqual(0, code2)
         self.assertEqual(2, len(json.loads(buf2.getvalue())["shot_map"]))
 
-        # Without Codex, polish returns agent_handoff prompt cleanly.
+        # Without Codex, generate returns clean agent_handoff prompt and never dumps robotic template text.
         with patch("engine.reference_replica._bound_thread", return_value=None), patch("engine.reference_replica._codex_cli", return_value=None):
-            polished = replica_action({"project": "rep", "action": "polish"}, self.projects)
-        self.assertEqual("handoff", polished["status"])
-        self.assertTrue(polished["needs_agent_handoff"])
-        self.assertIn("replica-status", polished["handoff_prompt"])
+            handed = replica_action({"project": "rep", "action": "generate", "reference": self.ref_video, "note": "加强人物潜台词"}, self.projects)
+        self.assertEqual("handoff", handed["status"])
+        self.assertTrue(handed["needs_agent_handoff"])
+        self.assertIn("加强人物潜台词", handed["handoff_prompt"])
 
-        # HTTP GET/POST /api/reference-replica + /api/state + bundle export + delete cleanup
         server = make_server("rep", "127.0.0.1", 0, projects_root=self.projects)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -170,15 +210,10 @@ class ReferenceReplicaTests(unittest.TestCase):
             st = json.loads(resp.read().decode("utf-8"))
         self.assertTrue(st["reference_replica"]["enabled"])
 
-        with urllib.request.urlopen(f"{base}/api/reference-replica?project=rep") as resp:
-            rep_get = json.loads(resp.read().decode("utf-8"))
-        self.assertEqual("faithful", rep_get["profile"])
-
         bundle = export_bundle("rep", projects_root=self.projects)
         with zipfile.ZipFile(bundle, "r") as zf:
             self.assertIn("reference_replica.json", zf.namelist())
 
-        # Disable replica via POST
         req = urllib.request.Request(
             f"{base}/api/reference-replica",
             data=json.dumps({"project": "rep", "action": "disable"}).encode("utf-8"),
@@ -190,7 +225,6 @@ class ReferenceReplicaTests(unittest.TestCase):
         self.assertFalse(disabled["replica"]["enabled"])
         self.assertIsNone(replica_prompt_context(self.root))
 
-        # Deleting reference video removes reference_replica.json cleanly
         del_req = urllib.request.Request(
             f"{base}/api/delete-asset",
             data=json.dumps({"project": "rep", "file": self.ref_video}).encode("utf-8"),
