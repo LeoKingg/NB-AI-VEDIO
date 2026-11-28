@@ -111,6 +111,27 @@ class ServerTests(unittest.TestCase):
             self.request("/files/%2e%2e/%2e%2e/etc/passwd")
         self.assertEqual(403, caught.exception.code)
 
+    def test_upload_reference_video(self):
+        html = self.request("/").read().decode("utf-8")
+        self.assertIn("refVideoDropzone", html)
+        self.assertIn("uploadReferenceVideo", html)
+
+        # Reject non-video extensions.
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.request("/api/upload-reference?filename=bad.txt", b"not-a-video", {}, "POST")
+        self.assertEqual(400, caught.exception.code)
+
+        # Upload a reference video (Chinese filename) and verify it appears in state.
+        ref_name = urllib.parse.quote("对标_参考片.mp4")
+        uploaded = json.load(self.request(f"/api/upload-reference?filename={ref_name}", b"fake-mp4-bytes", {}, "POST"))
+        self.assertEqual("reference/对标_参考片.mp4", uploaded["file"])
+        self.assertEqual("对标_参考片.mp4", uploaded["name"])
+        self.assertTrue((self.projects / "demo" / "reference" / "对标_参考片.mp4").is_file())
+
+        state = json.load(self.request("/api/state"))
+        names = [v["name"] for v in state["reference_videos"]]
+        self.assertIn("对标_参考片.mp4", names)
+
     def test_ui_and_offline_export_have_animatic_and_safe_zone(self):
         html = self.request("/").read().decode("utf-8")
         for token in (

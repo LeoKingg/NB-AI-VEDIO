@@ -33,12 +33,14 @@ from .manifest import (
     set_review,
     set_video_review,
 )
+from .ref_intake import intake_reference
 from .registry import REGISTRY_ROOT, load_models, load_platforms
 from .ui_template import render_workbench
 from .video_linter import lint_video_file, parse_video_document, resolve_binding_target
 
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
+MAX_REF_VIDEO_BYTES = 256 * 1024 * 1024
 SLOT_ORDER = {"start": 0, "mid": 1, "end": 2}
 
 
@@ -431,15 +433,16 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
         def _error(self, status: int, message: str, head_only: bool = False) -> None:
             self._json({"error": message}, status, head_only=head_only)
 
-        def _body(self, allow_empty: bool = False) -> bytes:
+        def _body(self, allow_empty: bool = False, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError as exc:
                 raise ManifestError("Invalid Content-Length") from exc
             if allow_empty and length == 0:
                 return b""
-            if length <= 0 or length > MAX_UPLOAD_BYTES:
-                raise ManifestError("Body size must be between 1 byte and 32 MiB")
+            if length <= 0 or length > max_bytes:
+                limit_mib = max(1, max_bytes // (1024 * 1024))
+                raise ManifestError(f"Body size must be between 1 byte and {limit_mib} MiB")
             return self.rfile.read(length)
 
         def _serve_project_file(self, slug: str, relative: str, head_only: bool = False) -> None:
@@ -678,6 +681,38 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     body = self._body()
                     relative = attach_markup_bytes(target_slug, unit_id, body, filename, projects_root)
                     self._json({"file": relative}, HTTPStatus.CREATED)
+                    return
+
+                if parsed.path == "/api/upload-reference":
+                    target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
+                    raw_name = _extract_filename(query, self.headers, "reference.mp4")
+                    safe_name = Path(raw_name.replace("\\", "/")).name.strip()
+                    if not safe_name or safe_name in {".", ".."}:
+                        safe_name = "reference.mp4"
+                    suffix = Path(safe_name).suffix.lower()
+                    if suffix not in VIDEO_EXTS:
+                        raise ManifestError("仅支持上传 mp4 / mov / webm / mkv 格式对标视频")
+                    body = self._body(max_bytes=MAX_REF_VIDEO_BYTES)
+                    root = project_dir(target_slug, projects_root)
+                    ref_dir = root / "reference"
+                    ref_dir.mkdir(parents=True, exist_ok=True)
+                    target_path = ref_dir / safe_name
+                    target_path.write_bytes(body)
+                    try:
+                        intake_res = intake_reference(target_slug, target_path, projects_root=projects_root)
+                    except ManifestError as exc:
+                        intake_res = {"status": "error", "message": str(exc)}
+                    self._json(
+                        {
+                            "file": target_path.relative_to(root).as_posix(),
+                            "name": safe_name,
+                            "size_bytes": len(body),
+                            "intake": intake_res,
+                        },
+                        HTTPStatus.CREATED,
+                    )
                     return
 
                 if parsed.path == "/api/review":

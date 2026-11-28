@@ -1536,17 +1536,24 @@ function renderScriptRoom() {{
     : `<div class="card">
         ${{sp.has_body
           ? `<div class="md-doc">${{renderMarkdown(sp.content)}}</div>`
-          : `<div class="muted" style="padding:24px 0;text-align:center">当前尚未起草剧本正文。在对话框聊完故事创意或发一条参考视频，定稿剧本包就会直接排版展示在这里。</div>`}}
+          : `<div class="muted" style="padding:24px 0;text-align:center">当前尚未起草剧本正文。在对话框聊完故事创意，或在右侧上传对标参考视频，定稿剧本包就会直接排版展示在这里。</div>`}}
       </div>`;
 
   const sideCards = [];
-  if (refVids.length) {{
-    sideCards.push(`<div class="card">
-      <h3><span>🎞️ 对标参考原片</span><span class="pill info">${{refVids.length}} 条</span></h3>
-      ${{refVids.map(v => `<div>
+  if (refVids.length || !isOffline()) {{
+    const refList = refVids.map(v => `<div>
         ${{hasPlayableVideo(v.file) ? `<video controls playsinline preload="metadata" style="width:100%;max-height:240px;background:#000;border-radius:7px" src="${{fileUrl(v.file)}}"></video>` : `<div class="muted" style="padding:8px 10px;background:#0c1018;border:1px solid var(--line);border-radius:7px">原片已建档（查看下方拉片接触表对照逐镜画面）</div>`}}
         <div class="muted" style="margin-top:4px">${{esc(v.name)}} ${{v.size_bytes ? '· ' + formatBytes(v.size_bytes) : ''}}</div>
-      </div>`).join('')}}
+      </div>`).join('');
+    const refUpload = isOffline() ? '' : `<div class="dropzone" id="refVideoDropzone" style="margin-top:${{refVids.length ? '10px' : '0'}}" onclick="document.getElementById('refVideoInput').click()" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropReferenceVideo(event,this)">
+        <div>${{refVids.length ? '➕ 追加 / 替换对标参考视频' : '🎬 拖拽或点击上传对标参考视频'}}</div>
+        <div class="muted" style="margin-top:4px">支持 MP4 / MOV / WebM / MKV，上传后自动拆解拉片接触表</div>
+        <input type="file" id="refVideoInput" accept=".mp4,.mov,.webm,.mkv,video/*" style="display:none" onclick="event.stopPropagation()" onchange="uploadReferenceVideo(this.files?.[0]);this.value=''">
+      </div>`;
+    sideCards.push(`<div class="card">
+      <h3><span>🎞️ 对标参考原片</span><span class="pill ${{refVids.length ? 'info' : ''}}">${{refVids.length ? refVids.length + ' 条' : '入口 A · 可选'}}</span></h3>
+      ${{refList}}
+      ${{refUpload}}
     </div>`);
   }}
   if (sheets.length || mb.length) {{
@@ -1878,6 +1885,26 @@ async function uploadMarkup(id, file) {{
   const r = await fetch('/api/upload-markup?' + params.toString(), {{ method: 'POST', body: file }});
   if (!r.ok) return toast('涂鸦上传失败：' + (await r.text()));
   toast(`${{id}} 已挂载 30s 涂鸦图`);
+  await load();
+}}
+
+function dropReferenceVideo(e, el) {{
+  e.preventDefault();
+  el.classList.remove('dragover');
+  const file = e.dataTransfer?.files?.[0];
+  if (file) uploadReferenceVideo(file);
+}}
+
+async function uploadReferenceVideo(file) {{
+  if (!file || isOffline()) return;
+  toast('正在上传并拆解对标视频，请稍候…');
+  const params = new URLSearchParams({{ filename: file.name }});
+  if (currentSlug) params.set('project', currentSlug);
+  const r = await fetch('/api/upload-reference?' + params.toString(), {{ method: 'POST', body: file }});
+  if (!r.ok) return toast('对标视频上传失败：' + (await r.text()));
+  const data = await r.json();
+  const frames = data.intake?.frames ? `，已自动拆出 ${{data.intake.frames}} 帧拉片接触表` : '';
+  toast(`对标视频已上传：${{data.name}}${{frames}}`);
   await load();
 }}
 
