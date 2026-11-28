@@ -165,7 +165,7 @@ def lint_manifest(
                 Finding(
                     "P0",
                     "ENG-MODEL-STAGE",
-                    f"Model {model_id} ({card.get('category')}/{card.get('status')}) cannot execute {unit_kind} unit in M1",
+                    f"Model {model_id} ({card.get('category')}/{card.get('status')}) cannot execute {unit_kind} unit",
                     unit_id,
                 )
             )

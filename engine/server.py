@@ -23,9 +23,11 @@ from .manifest import (
     project_dir,
     save_manifest,
     set_review,
+    set_video_review,
 )
 from .registry import REGISTRY_ROOT, load_models, load_platforms
 from .ui_template import render_workbench
+from .video_linter import lint_video_file, parse_video_document
 
 
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
@@ -154,35 +156,98 @@ def _scan_reference_assets(root: Path) -> tuple[list[dict[str, str]], list[dict[
     return moodboard, contact_sheets, ref_videos
 
 
-def _scan_output_videos(root: Path) -> dict[str, list[dict[str, Any]]]:
+def _scan_video_scripts(root: Path) -> list[str]:
+    shots_dir = root / "shots"
+    if not shots_dir.is_dir():
+        return []
+    return [
+        path.relative_to(root).as_posix()
+        for path in sorted(shots_dir.glob("*.md"))
+        if path.is_file() and not path.name.startswith(".")
+    ]
+
+
+def _load_video_script_meta(root: Path) -> dict[tuple[str, str], dict[str, Any]]:
+    meta: dict[tuple[str, str], dict[str, Any]] = {}
+    shots_dir = root / "shots"
+    if not shots_dir.is_dir():
+        return meta
+    for path in sorted(shots_dir.glob("*.md")):
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        try:
+            parsed = parse_video_document(path.read_text(encoding="utf-8"))
+        except OSError:
+            continue
+        ep = path.stem
+        table = parsed.get("table") or {}
+        ordered_ids = [seg["id"] for seg in (parsed.get("segments") or [])]
+        for seg_id in table:
+            if seg_id not in ordered_ids:
+                ordered_ids.append(seg_id)
+        for idx, seg_id in enumerate(ordered_ids):
+            row = dict(table.get(seg_id) or {})
+            row["script_order"] = idx
+            meta[(ep, seg_id)] = row
+            meta.setdefault(("", seg_id), row)
+    return meta
+
+
+def _clip_sort_key(entry: dict[str, Any], script_order: int | None) -> tuple[str, int, int, str]:
+    group = str(entry.get("group", ""))
+    name = str(entry.get("name", ""))
+    upper = name.upper()
+    if script_order is not None:
+        return (group, 1, script_order, name)
+    if upper.startswith("T00") or upper.startswith("00_"):
+        return (group, 0, 0, name)
+    if upper.startswith("T99") or "END" in upper or "OUTRO" in upper:
+        return (group, 3, 0, name)
+    return (group, 2, 0, name)
+
+
+def _scan_output_videos(root: Path, video_reviews: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
     finals: list[dict[str, Any]] = []
-    clips: list[dict[str, Any]] = []
+    clips_with_keys: list[tuple[tuple[str, int, int, str], dict[str, Any]]] = []
     qa_sheets: list[dict[str, str]] = []
+    reviews = video_reviews or {}
+    script_meta = _load_video_script_meta(root)
     out_dir = root / "out"
     if not out_dir.is_dir():
-        return {"finals": finals, "clips": clips, "qa_sheets": qa_sheets}
+        return {"finals": finals, "clips": [], "qa_sheets": qa_sheets}
     for path in sorted(out_dir.rglob("*")):
         if not path.is_file() or path.name.startswith("."):
             continue
         rel = path.relative_to(out_dir)
-        if "old" in rel.parts:
+        if "old" in rel.parts or any(part.startswith("_") for part in rel.parts):
             continue
         rel_root = path.relative_to(root).as_posix()
         suffix = path.suffix.lower()
         if suffix in VIDEO_EXTS:
+            group = rel.parts[0] if len(rel.parts) > 1 else ""
+            clip_id = f"{group}/{path.stem}" if group else path.stem
+            row = script_meta.get((group, path.stem)) or script_meta.get(("", path.stem)) or {}
+            rev = reviews.get(clip_id) or reviews.get(path.stem) or {"clip_id": clip_id, "status": "pending", "note": ""}
             entry = {
+                "clip_id": clip_id,
+                "group": group,
                 "name": path.stem,
                 "filename": path.name,
                 "file": rel_root,
                 "size_bytes": path.stat().st_size,
+                "duration_sec": row.get("duration_sec"),
+                "camera_move": row.get("camera_move", ""),
+                "dialogue": row.get("dialogue", ""),
+                "review": rev,
             }
             if len(rel.parts) == 1:
                 finals.append(entry)
             else:
-                clips.append(entry)
+                clips_with_keys.append((_clip_sort_key(entry, row.get("script_order")), entry))
         elif suffix in IMAGE_EXTS:
             qa_sheets.append({"name": path.name, "file": rel_root})
-    return {"finals": finals, "clips": clips, "qa_sheets": qa_sheets}
+    clips_with_keys.sort(key=lambda pair: pair[0])
+    return {"finals": finals, "clips": [entry for _, entry in clips_with_keys], "qa_sheets": qa_sheets}
 
 
 def build_state(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> dict[str, Any]:
@@ -215,7 +280,8 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "moodboard": moodboard,
             "contact_sheets": contact_sheets,
             "reference_videos": ref_videos,
-            "videos": _scan_output_videos(root),
+            "videos": _scan_output_videos(root, manifest.get("video_reviews")),
+            "video_scripts": _scan_video_scripts(root),
             "projects": catalog["projects"],
             "platforms": catalog["platforms"],
             "image_models": catalog["image_models"],
@@ -238,6 +304,7 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "contact_sheets": [],
         "reference_videos": [],
         "videos": {"finals": [], "clips": [], "qa_sheets": []},
+        "video_scripts": [],
         **catalog,
     }
 
@@ -282,16 +349,17 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
         def log_message(self, fmt: str, *args: Any) -> None:
             return
 
-        def _json(self, data: Any, status: int = 200) -> None:
+        def _json(self, data: Any, status: int = 200, head_only: bool = False) -> None:
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
-            self.wfile.write(body)
+            if not head_only:
+                self.wfile.write(body)
 
-        def _error(self, status: int, message: str) -> None:
-            self._json({"error": message}, status)
+        def _error(self, status: int, message: str, head_only: bool = False) -> None:
+            self._json({"error": message}, status, head_only=head_only)
 
         def _body(self, allow_empty: bool = False) -> bytes:
             try:
@@ -304,14 +372,14 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 raise ManifestError("Body size must be between 1 byte and 32 MiB")
             return self.rfile.read(length)
 
-        def _serve_project_file(self, slug: str, relative: str) -> None:
+        def _serve_project_file(self, slug: str, relative: str, head_only: bool = False) -> None:
             base = project_dir(slug, projects_root).resolve()
             target = (base / relative).resolve()
             if target != base and base not in target.parents:
-                self._error(HTTPStatus.FORBIDDEN, "Path escapes project sandbox")
+                self._error(HTTPStatus.FORBIDDEN, "Path escapes project sandbox", head_only=head_only)
                 return
             if not target.is_file():
-                self._error(HTTPStatus.NOT_FOUND, "File not found")
+                self._error(HTTPStatus.NOT_FOUND, "File not found", head_only=head_only)
                 return
             size = target.stat().st_size
             ctype = mimetypes.guess_type(target.name)[0] or "application/octet-stream"
@@ -342,6 +410,8 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
                 self.send_header("Content-Length", str(length))
                 self.end_headers()
+                if head_only:
+                    return
                 with target.open("rb") as fh:
                     fh.seek(start)
                     remaining = length
@@ -358,6 +428,8 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
             self.send_header("Accept-Ranges", "bytes")
             self.send_header("Content-Length", str(size))
             self.end_headers()
+            if head_only:
+                return
             with target.open("rb") as fh:
                 while True:
                     chunk = fh.read(65536)
@@ -365,7 +437,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         break
                     self.wfile.write(chunk)
 
-        def do_GET(self) -> None:
+        def _handle_read(self, head_only: bool = False) -> None:
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
             if parsed.path == "/":
@@ -374,44 +446,51 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(body)
+                if not head_only:
+                    self.wfile.write(body)
                 return
             if parsed.path == "/api/projects":
                 catalog = _catalog_meta(projects_root, registry_root)
                 active = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
-                self._json({**catalog, "active_slug": active})
+                self._json({**catalog, "active_slug": active}, head_only=head_only)
                 return
             if parsed.path == "/api/state":
                 try:
                     target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
                     if not target_slug:
-                        self._json(build_empty_state(projects_root, registry_root))
+                        self._json(build_empty_state(projects_root, registry_root), head_only=head_only)
                         return
-                    self._json(build_state(target_slug, projects_root, registry_root))
+                    self._json(build_state(target_slug, projects_root, registry_root), head_only=head_only)
                 except ManifestError as exc:
-                    self._error(HTTPStatus.BAD_REQUEST, str(exc))
+                    self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
                 return
             if parsed.path.startswith("/p/"):
                 rest = parsed.path[len("/p/"):]
                 if "/files/" in rest:
                     raw_slug, raw_rel = rest.split("/files/", 1)
                     try:
-                        self._serve_project_file(unquote(raw_slug), unquote(raw_rel))
+                        self._serve_project_file(unquote(raw_slug), unquote(raw_rel), head_only=head_only)
                     except ManifestError as exc:
-                        self._error(HTTPStatus.FORBIDDEN, str(exc))
+                        self._error(HTTPStatus.FORBIDDEN, str(exc), head_only=head_only)
                     return
             if parsed.path.startswith("/files/"):
                 target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
                 if not target_slug:
-                    self._error(HTTPStatus.NOT_FOUND, "No active project")
+                    self._error(HTTPStatus.NOT_FOUND, "No active project", head_only=head_only)
                     return
                 relative = unquote(parsed.path[len("/files/"):])
                 try:
-                    self._serve_project_file(target_slug, relative)
+                    self._serve_project_file(target_slug, relative, head_only=head_only)
                 except ManifestError as exc:
-                    self._error(HTTPStatus.FORBIDDEN, str(exc))
+                    self._error(HTTPStatus.FORBIDDEN, str(exc), head_only=head_only)
                 return
-            self._error(HTTPStatus.NOT_FOUND, "Not found")
+            self._error(HTTPStatus.NOT_FOUND, "Not found", head_only=head_only)
+
+        def do_GET(self) -> None:
+            self._handle_read(head_only=False)
+
+        def do_HEAD(self) -> None:
+            self._handle_read(head_only=True)
 
         def do_POST(self) -> None:
             parsed = urlparse(self.path)
@@ -522,6 +601,23 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     self._json({"unit": data["units"][unit_id], "phase4_ready": ready, "phase4_blockers": blockers})
                     return
 
+                if parsed.path == "/api/video-review":
+                    content = self._body()
+                    payload = json.loads(content.decode("utf-8"))
+                    target_slug = _resolve_slug(payload.get("project") or query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
+                    clip_id = str(payload.get("clip_id", "")).strip()
+                    data = set_video_review(
+                        target_slug,
+                        clip_id,
+                        str(payload.get("status", "")),
+                        note=str(payload.get("note", "")),
+                        projects_root=projects_root,
+                    )
+                    self._json({"review": data["video_reviews"][clip_id], "video_reviews": data["video_reviews"]})
+                    return
+
                 if parsed.path == "/api/lint":
                     raw = self._body(allow_empty=True)
                     payload = json.loads(raw.decode("utf-8")) if raw else {}
@@ -542,6 +638,38 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         for uid, unit in data.get("units", {}).items():
                             unit["lint_status"] = "FAIL" if uid in p0_by_unit else "PASS"
                         data["last_lint"] = {"mode": mode, **result}
+                        save_manifest(target_slug, data, projects_root)
+                    self._json(result)
+                    return
+
+                if parsed.path == "/api/lint-video":
+                    raw = self._body(allow_empty=True)
+                    payload = json.loads(raw.decode("utf-8")) if raw else {}
+                    target_slug = _resolve_slug(payload.get("project") or query.get("project", [None])[0], default_slug, projects_root)
+                    if not target_slug:
+                        raise ManifestError("请先新建或选择一个剧目")
+                    root = project_dir(target_slug, projects_root).resolve()
+                    req_file = str(payload.get("file") or "").strip()
+                    if req_file:
+                        target_file = (root / req_file).resolve()
+                        if target_file != root and root not in target_file.parents:
+                            raise ManifestError("Video script path escapes project sandbox")
+                    else:
+                        scripts = _scan_video_scripts(root)
+                        if not scripts:
+                            raise ManifestError("本项目尚未生成 shots/*.md 视频分镜提示词文件")
+                        target_file = (root / scripts[0]).resolve()
+                    model_id = str(payload.get("model") or "").strip() or None
+                    with MANIFEST_LOCK:
+                        data = load_manifest(target_slug, projects_root)
+                        result = lint_video_file(
+                            target_file,
+                            model_id=model_id,
+                            project_root=root,
+                            manifest=data,
+                            registry_root=registry_root,
+                        )
+                        data["last_video_lint"] = result
                         save_manifest(target_slug, data, projects_root)
                     self._json(result)
                     return

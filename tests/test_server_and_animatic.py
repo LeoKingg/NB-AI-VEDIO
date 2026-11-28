@@ -215,7 +215,18 @@ class ServerTests(unittest.TestCase):
         (proj / "out" / "E01.seams.png").write_bytes(b"SEAMS-PNG")
 
         html = self.request("/").read().decode("utf-8")
-        for token in ("tabScript", "tabVideos", "lockProjectScript", "renderMarkdown", "videosFinalBox"):
+        for token in (
+            "tabScript",
+            "tabVideos",
+            "lockProjectScript",
+            "renderMarkdown",
+            "videosFinalBox",
+            "videosToolbar",
+            "submitVideoReview",
+            "runVideoLint",
+            "copyVideoSummary",
+            "buildVideoAgentSummary",
+        ):
             self.assertIn(token, html)
 
         # Save script via /api/script and lock via /api/lock-script.
@@ -241,14 +252,60 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(locked["locked"])
         self.assertTrue(locked["project"]["script_locked"])
 
+        # Add a minimal shots/E01.md + first frame to verify /api/lint-video and /api/video-review end-to-end.
+        (proj / "shots").mkdir(parents=True, exist_ok=True)
+        (proj / "shots_img").mkdir(parents=True, exist_ok=True)
+        (proj / "shots_img" / "E01.S01.png").write_bytes(b"png")
+        (proj / "shots" / "E01.md").write_text(
+            "# 《圆缺测试》E01（Seedance 2.0 Fast VIP）\n\n"
+            "| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |\n|---|---|---|---|---|---|---|\n"
+            "| S01 | 4s | 空镜 | 固定 | 无人 | 老巷 | 无 |\n\n"
+            "<!-- 生成参考\nS01: first-frame=file:shots_img/E01.S01.png\n-->\n\n"
+            "## S01\n\n基础视觉风格：写实胶片风格。\n"
+            "分镜1：4秒：固定机位空巷。画面中无人出场，全程静默无任何台词。\n"
+            "声音只有环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。\n",
+            encoding="utf-8",
+        )
+
+        vlint = json.load(
+            self.request(
+                "/api/lint-video",
+                json.dumps({"project": "yuanque_test"}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+                "POST",
+            )
+        )
+        self.assertEqual("PASS", vlint["status"])
+
+        vrev = json.load(
+            self.request(
+                "/api/video-review",
+                json.dumps({"project": "yuanque_test", "clip_id": "E01/S01", "status": "revise", "note": "00:02.1 微调裁切"}).encode("utf-8"),
+                {"Content-Type": "application/json"},
+                "POST",
+            )
+        )
+        self.assertEqual("revise", vrev["review"]["status"])
+
         st = json.load(self.request("/api/state?project=yuanque_test"))
         self.assertIn("红砖老巷", st["script_pack"]["content"])
         self.assertEqual(["reference/ref_demo.mp4"], [v["file"] for v in st["reference_videos"]])
         self.assertEqual(["out/E01.mp4"], [v["file"] for v in st["videos"]["finals"]])
         self.assertEqual(["out/E01/S01.mp4"], [v["file"] for v in st["videos"]["clips"]])
+        self.assertEqual("revise", st["videos"]["clips"][0]["review"]["status"])
+        self.assertEqual("00:02.1 微调裁切", st["videos"]["clips"][0]["review"]["note"])
+        self.assertEqual("PASS", st["manifest"]["last_video_lint"]["status"])
+        self.assertEqual(["shots/E01.md"], st["video_scripts"])
         self.assertEqual(["out/E01.seams.png"], [q["file"] for q in st["videos"]["qa_sheets"]])
 
-        # Verify HTTP 206 Partial Content Range streaming for smooth HTML5 <video> seeking.
+        # Verify HTTP HEAD support and HTTP 206 Partial Content Range streaming.
+        head_req = urllib.request.Request(f"{self.base}/p/yuanque_test/files/reference/ref_demo.mp4", method="HEAD")
+        with urllib.request.urlopen(head_req, timeout=3) as hresp:
+            self.assertEqual(200, hresp.status)
+            self.assertEqual("bytes", hresp.headers.get("Accept-Ranges"))
+            self.assertEqual("16", hresp.headers.get("Content-Length"))
+            self.assertEqual(b"", hresp.read())
+
         req = urllib.request.Request(
             f"{self.base}/p/yuanque_test/files/reference/ref_demo.mp4",
             headers={"Range": "bytes=2-7"},

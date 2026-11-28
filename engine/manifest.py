@@ -17,8 +17,10 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 PROJECTS_ROOT = REPO_ROOT / "projects"
 SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 UNIT_ID_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?!\.)){0,62}[A-Za-z0-9_-]?$")
+VIDEO_CLIP_ID_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_/-]|\.(?!\.)){0,94}[A-Za-z0-9_-]?$")
 ENTITY_GROUPS = {"actors", "spaces", "props"}
 VALID_REVIEW_STATUSES = {"approved", "revise", "fallback"}
+VALID_VIDEO_REVIEW_STATUSES = {"pending", "approved", "revise", "reshoot"}
 VALID_FALLBACK_ROUTES = {"scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"}
 MANIFEST_LOCK = RLock()
 
@@ -97,6 +99,8 @@ def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any
         data["entities"].setdefault(group, {})
     data.setdefault("acts", {})
     data.setdefault("units", {})
+    data.setdefault("video_reviews", {})
+    data.setdefault("last_video_lint", None)
     return data
 
 
@@ -187,6 +191,8 @@ def init_project(
         "acts": {},
         "units": {},
         "last_lint": None,
+        "video_reviews": {},
+        "last_video_lint": None,
     }
     save_manifest(slug, data, projects_root)
     script = directory / "01_script_pack.md"
@@ -514,3 +520,29 @@ def set_review(
             _mark_dependents_dirty(data["units"], {unit_id})
         save_manifest(slug, data, projects_root)
         return data
+
+
+def set_video_review(
+    slug: str,
+    clip_id: str,
+    status: str,
+    note: str = "",
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    cleaned_id = str(clip_id or "").strip().strip("/")
+    if not cleaned_id or not VIDEO_CLIP_ID_RE.fullmatch(cleaned_id) or ".." in cleaned_id:
+        raise ManifestError(f"Invalid video clip id: {clip_id!r}")
+    if status not in VALID_VIDEO_REVIEW_STATUSES:
+        raise ManifestError(f"Invalid video review status: {status}")
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        reviews = data.setdefault("video_reviews", {})
+        reviews[cleaned_id] = {
+            "clip_id": cleaned_id,
+            "status": status,
+            "note": str(note or "").strip(),
+            "updated_at": utcnow(),
+        }
+        save_manifest(slug, data, projects_root)
+        return data
+

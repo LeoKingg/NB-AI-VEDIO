@@ -40,4 +40,4 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
 - **高烈度动作/强悬疑场**：按需调取 `registry/cinematography/special-scenarios/action-and-directing-patterns.md` 做短镜防穿模拆解与降维替代。
 
 ## 标准执行闭环
-1. 识图锚定首帧现状 → 2. 判定单镜锁首帧/长段装箱路线并分层选模 → 3. 按 4 条铁律编译视频提示词并跑台词计时核验 → 4. 交专家 3 独立只读盲审（对照 `skills/gatekeeper-finisher/references/video-audit-rubric.md`）→ 5. 跑 `credit estimate` 报实价余额、经创作者明确同意后试拍/开拍 → 6. 逐秒抽帧与亲耳听审交付，免费本地拼接成片与烧录字幕。
+1. 识图锚定首帧现状 → 2. 判定单镜锁首帧/长段装箱路线并分层选模 → 3. 按 4 条铁律编译 `shots/E01.md` 并运行 `python3 studio.py lint-video <slug> --file shots/E01.md --json` 做确定性门禁与台词计时核验 → 4. 交专家 3 独立只读盲审（对照 `skills/gatekeeper-finisher/references/video-audit-rubric.md`）→ 5. 跑 `jimeng-novel credit estimate` 报实价余额、经创作者明确同意后试拍/开拍 → 6. 逐秒抽帧与亲耳听审交付，免费本地拼接纯净实景声成片与烧录字幕（配乐留至剪映手工加），并在暗房 Tab 4 记录审片裁决。

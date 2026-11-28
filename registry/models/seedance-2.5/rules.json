@@ -1,7 +1,60 @@
 {
-  "id": "seedance-2.5", "name": "Seedance 2.5", "category": "video", "role": "primary", "status": "stub_m3",
-  "last_verified": "2026-11-27", "stale_after_days": 45,
-  "capabilities": {"languages": ["zh", "en"], "require_cn_translation_when_en": true, "max_refs": 10},
-  "hard_forbidden_patterns": [], "soft_warning_patterns": []
+  "id": "seedance-2.5",
+  "name": "Seedance 2.5 (主力电影视频)",
+  "category": "video",
+  "role": "primary",
+  "status": "active",
+  "last_verified": "2026-11-27",
+  "stale_after_days": 45,
+  "capabilities": {
+    "languages": ["zh", "en"],
+    "require_cn_translation_when_en": true,
+    "variants": ["Seedance_2.5", "Seedance_2.5_flash", "Seedance_2.5_draft"],
+    "duration_min": 4,
+    "duration_max": 30,
+    "duration_step": 1,
+    "resolutions": ["480p", "720p", "1080p", "4k"],
+    "default_resolution": "720p",
+    "max_prompt_chars": 5000,
+    "first_frame_excludes_ref": true,
+    "max_refs": 30,
+    "max_refs_by_type": {
+      "image": 30,
+      "video": 10,
+      "audio": 10
+    },
+    "supports_edit": true
+  },
+  "advisory": {
+    "long_dialogue_warn_chars": 0
+  },
+  "hard_forbidden_patterns": [
+    {
+      "rule_id": "VID-TODO",
+      "pattern": "\\b(?:TODO|TBD|FIXME)\\b|\\[待填[^\\]]*\\]|<<[^>]+>>",
+      "message": "视频提示词含未填充的草稿占位符"
+    },
+    {
+      "rule_id": "VID-ASK-BGM",
+      "pattern": "(?<!不要)(?<!不)(?:配有|配上|配|伴随|加入|加上|响起|叠加|播放|插入)[^，。；\\n]{0,10}(?:背景音乐|BGM|配乐|钢琴曲|大提琴曲|插曲)",
+      "message": "禁止在视频生成提示词中要求配乐/BGM，配乐留至后期剪映统一铺轨"
+    },
+    {
+      "rule_id": "VID-ASK-BURN-SUB",
+      "pattern": "(?:画面|底部|屏幕)[^，。；\\n]{0,10}(?:显示|浮现|打出|烧录)[^，。；\\n]{0,8}(?:字幕|台词字)",
+      "message": "禁止让视频模型自行在画面里烧录文字/字幕，字幕须在后期统一烧录"
+    },
+    {
+      "rule_id": "VID-FADE-BLACK",
+      "pattern": "(?:段尾|结尾|最后|画面)[^，。；\\n]{0,8}(?:淡出至黑|淡入黑|渐黑|黑场收尾|切黑屏)",
+      "message": "禁止在单段视频提示词中要求段尾黑场/淡出，黑场转场留至后期剪辑处理"
+    }
+  ],
+  "soft_warning_patterns": [
+    {
+      "rule_id": "VID-NEG-RECALL",
+      "pattern": "(?:不触碰|不要触碰|不要响|绝不响|绝不出现|不要出现|千万别)",
+      "message": "视频提示词含易触发反向召回的否定词，建议改写为具体正面动作或直接删去对象词"
+    }
+  ]
 }
-

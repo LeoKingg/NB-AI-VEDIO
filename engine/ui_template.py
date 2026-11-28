@@ -296,6 +296,8 @@ dialog::backdrop {{ background: rgba(0, 0, 0, 0.82); }}
     </section>
 
     <section id="videos">
+      <div id="videosToolbar" class="toolbar"></div>
+      <div id="videosLintBox"></div>
       <div id="videosFinalBox"></div>
       <div id="videosClipsBox"></div>
       <div id="videosQaBox"></div>
@@ -956,47 +958,131 @@ function renderScriptRoom() {{
   </div>`;
 }}
 
+function videoStatusMeta(status) {{
+  const map = {{
+    approved: ['✅ 已通过', 'ok'],
+    revise: ['✂ 需微调', 'warn'],
+    reshoot: ['🔄 需重拍', 'err'],
+    pending: ['⏳ 待审片', ''],
+  }};
+  return map[status] || map.pending;
+}}
+
 function renderVideos() {{
   const v = state.videos || {{ finals: [], clips: [], qa_sheets: [] }};
   const finals = v.finals || [];
   const clips = v.clips || [];
   const qa = v.qa_sheets || [];
+  const scripts = state.video_scripts || [];
+  const vlint = state.manifest?.last_video_lint || null;
   const tabBtn = document.querySelector('#tabVideos');
   if (tabBtn) {{
     const countLabel = finals.length || clips.length ? ` (${{finals.length}}成片/${{clips.length}}镜)` : '';
     tabBtn.textContent = `4. 视频成片放映厅${{countLabel}}`;
   }}
 
+  const allItems = [...finals, ...clips];
+  const approvedCnt = allItems.filter(x => x.review?.status === 'approved').length;
+  const reviseCnt = allItems.filter(x => x.review?.status === 'revise').length;
+  const reshootCnt = allItems.filter(x => x.review?.status === 'reshoot').length;
+
+  const lintPill = vlint
+    ? `<span class="pill ${{vlint.status === 'PASS' ? 'ok' : 'err'}}">视频提示词门禁：${{esc(vlint.status)}} (P0=${{vlint.p0}} / P1=${{vlint.p1}})</span>`
+    : (scripts.length ? '<span class="pill">视频提示词门禁：未运行</span>' : '');
+
+  document.querySelector('#videosToolbar').innerHTML = [
+    `<span class="pill ok">通过 ${{approvedCnt}}</span>`,
+    reviseCnt ? `<span class="pill warn">微调 ${{reviseCnt}}</span>` : '',
+    reshootCnt ? `<span class="pill err">重拍 ${{reshootCnt}}</span>` : '',
+    lintPill,
+    !isOffline() && scripts.length ? `<button id="runVideoLintBtn" onclick="runVideoLint()">🔍 检查视频提示词门禁 (${{esc(scripts[0])}})</button>` : '',
+    allItems.length ? `<button id="copyVideoSummary" class="btn-accent" onclick="copyVideoSummary()">📋 复制视频审片/返工单给 Agent</button>` : '',
+  ].filter(Boolean).join('');
+
+  if (vlint && (vlint.findings || []).length) {{
+    document.querySelector('#videosLintBox').innerHTML = `
+      <div class="card" style="margin-bottom:14px">
+        <h3><span>🔍 视频提示词门禁报告 · ${{esc(vlint.file || '')}} (${{esc(vlint.model || '')}})</span><span class="pill ${{vlint.status === 'PASS' ? 'ok' : 'err'}}">${{esc(vlint.status)}}</span></h3>
+        <div class="muted" style="max-height:180px;overflow:auto">
+          ${{(vlint.findings || []).map(f => `<div><span class="pill ${{f.level === 'P0' ? 'err' : 'warn'}}">${{esc(f.level)}}</span> <strong>${{esc(f.unit_id || 'GLOBAL')}}</strong> [${{esc(f.rule_id)}}] ${{esc(f.message)}}</div>`).join('')}}
+        </div>
+      </div>`;
+  }} else {{
+    document.querySelector('#videosLintBox').innerHTML = '';
+  }}
+
   if (finals.length) {{
-    document.querySelector('#videosFinalBox').innerHTML = finals.map(f => `
-      <div class="video-theater">
+    document.querySelector('#videosFinalBox').innerHTML = finals.map((f, idx) => {{
+      const st = f.review?.status || 'pending';
+      const [stLabel, stCls] = videoStatusMeta(st);
+      const cid = f.clip_id || f.name;
+      return `
+      <div class="video-theater" data-video-card="1" data-clip-id="${{esc(cid)}}">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
           <h3 style="margin:0;color:#ffe5a3">🎬 完整成片放映 · ${{esc(f.filename)}}</h3>
           <div class="pills">
-            <span class="pill ok">完整合成版</span>
+            <span class="pill ${{stCls}}">${{stLabel}}</span>
             ${{f.size_bytes ? `<span class="pill">${{formatBytes(f.size_bytes)}}</span>` : ''}}
             <a href="${{fileUrl(f.file)}}" download="${{esc(f.filename)}}" style="color:var(--accent);font-size:12.5px;text-decoration:none;padding:2px 8px;border:1px solid var(--line);border-radius:99px">⬇ 下载 MP4</a>
           </div>
         </div>
         <video controls playsinline preload="metadata" src="${{fileUrl(f.file)}}"></video>
-      </div>
-    `).join('');
+        ${{!isOffline() ? `
+        <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
+          <textarea class="vnote-input" placeholder="记录成片验收意见（如：00:25 字幕偏晚 0.2s、01:05 车铃切点很棒）…">${{esc(f.review?.note || '')}}</textarea>
+          <div style="display:flex;flex-wrap:wrap;gap:8px">
+            <button class="btn-ok" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'approved')">✅ 确认成片定稿</button>
+            <button class="btn-warn" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'revise')">✂ 需后期微调</button>
+            <button class="btn-err" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'reshoot')">🔄 需返工重剪</button>
+          </div>
+        </div>` : ''}}
+      </div>`;
+    }}).join('');
   }} else {{
     document.querySelector('#videosFinalBox').innerHTML = clips.length
       ? '<div class="card" style="margin-bottom:14px"><div class="muted">已生成下方单镜视频，合成整片后完整放映厅会自动出现在这里。</div></div>'
-      : '<div class="card" style="margin-bottom:14px"><h3>🎬 视频成片放映厅</h3><div class="muted">本项目尚未生成阶段 4 动态视频。完成静态关键帧挑片解锁阶段 4 并开机出片后，完整成片、单镜视频与接缝质检图都会自动汇聚在这里在线放映。</div></div>';
+      : '<div class="card" style="margin-bottom:14px"><h3>🎬 视频成片放映厅</h3><div class="muted">本项目尚未生成阶段 4 动态视频。完成静态关键帧挑片解锁阶段 4 并开机出片后，完整成片、单镜视频与接缝质检图都会自动汇聚在这里在线放映与逐镜打分。</div></div>';
   }}
 
-  document.querySelector('#videosClipsBox').innerHTML = clips.length
-    ? `<h3 style="margin:0 0 10px;color:var(--accent)">🎞️ 独立单镜成片（${{clips.length}} 镜）</h3>
-       <div class="video-grid">${{clips.map(c => `
-         <article class="card video-card">
-           <h3><span>${{esc(c.name)}}</span><span class="pill">${{formatBytes(c.size_bytes)}}</span></h3>
-           <video controls playsinline preload="metadata" src="${{fileUrl(c.file)}}"></video>
-           <div class="muted">${{esc(c.file)}}</div>
-         </article>
-       `).join('')}}</div>`
-    : '';
+  if (clips.length) {{
+    const groups = new Map();
+    clips.forEach(c => {{
+      const g = c.group || '单镜片段';
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(c);
+    }});
+    document.querySelector('#videosClipsBox').innerHTML = Array.from(groups.entries()).map(([gName, items]) => `
+      <h3 style="margin:0 0 10px;color:var(--accent)">🎞️ ${{esc(gName)}} · 独立单镜审片（${{items.length}} 镜）</h3>
+      <div class="video-grid">${{items.map(c => {{
+        const st = c.review?.status || 'pending';
+        const [stLabel, stCls] = videoStatusMeta(st);
+        const cid = c.clip_id || c.name;
+        return `
+        <article class="card video-card" data-video-card="1" data-clip-id="${{esc(cid)}}">
+          <h3>
+            <span>${{esc(c.name)}}</span>
+            <span class="pills">
+              <span class="pill ${{stCls}}">${{stLabel}}</span>
+              ${{c.duration_sec ? `<span class="pill">${{esc(c.duration_sec)}}s</span>` : ''}}
+              <span class="pill">${{formatBytes(c.size_bytes)}}</span>
+            </span>
+          </h3>
+          <video controls playsinline preload="metadata" src="${{fileUrl(c.file)}}"></video>
+          ${{c.dialogue && c.dialogue !== '无' ? `<div style="font-size:12.5px;color:#ffe5a3">💬 ${{esc(c.dialogue)}}</div>` : ''}}
+          <div class="muted">${{esc(c.file)}}${{c.camera_move ? ' · 运镜：' + esc(c.camera_move) : ''}}</div>
+          ${{!isOffline() ? `
+          <textarea class="vnote-input" style="min-height:46px" placeholder="写下本镜具体秒位问题（如：00:02.1 咬字略轻 / 手部轻微穿模）…">${{esc(c.review?.note || '')}}</textarea>
+          <div style="display:flex;flex-wrap:wrap;gap:6px">
+            <button class="btn-ok" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'approved')">✅ 通过</button>
+            <button class="btn-warn" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'revise')">✂ 裁剪/调音</button>
+            <button class="btn-err" data-clip-id="${{esc(cid)}}" onclick="submitVideoReview(this, 'reshoot')">🔄 需重拍</button>
+          </div>` : (c.review?.note ? `<div class="muted">📝 ${{esc(c.review.note)}}</div>` : '')}}
+        </article>`;
+      }}).join('')}}</div>
+    `).join('');
+  }} else {{
+    document.querySelector('#videosClipsBox').innerHTML = '';
+  }}
 
   document.querySelector('#videosQaBox').innerHTML = qa.length
     ? `<div class="card">
@@ -1165,6 +1251,62 @@ async function runLint(mode) {{
   const data = await r.json();
   toast(`门禁完成 (${{mode}})：${{data.status}} · P0=${{data.p0}} P1=${{data.p1}}`);
   await load();
+}}
+
+async function submitVideoReview(btn, status) {{
+  if (isOffline()) return toast('离线快照为只读');
+  const clipId = btn?.dataset?.clipId || '';
+  const card = btn?.closest('[data-video-card]');
+  const note = card?.querySelector('.vnote-input')?.value || '';
+  const r = await fetch('/api/video-review', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ project: currentSlug, clip_id: clipId, status, note }}),
+  }});
+  if (!r.ok) return toast('保存视频审片失败：' + (await r.text()));
+  toast(`${{clipId}} 已标记为 ${{videoStatusMeta(status)[0]}}`);
+  await load();
+}}
+
+async function runVideoLint() {{
+  if (isOffline()) return toast('离线快照无法运行视频门禁');
+  const r = await fetch('/api/lint-video', {{
+    method: 'POST',
+    headers: {{ 'Content-Type': 'application/json' }},
+    body: JSON.stringify({{ project: currentSlug }}),
+  }});
+  if (!r.ok) return toast('视频门禁运行失败：' + (await r.text()));
+  const data = await r.json();
+  toast(`视频门禁完成 (${{data.model}})：${{data.status}} · P0=${{data.p0}} P1=${{data.p1}}`);
+  await load();
+}}
+
+function buildVideoAgentSummary() {{
+  if (!state?.manifest) return '当前尚未选择剧目。';
+  const m = state.manifest;
+  const v = state.videos || {{ finals: [], clips: [] }};
+  const all = [...(v.finals || []), ...(v.clips || [])];
+  const approved = all.filter(x => x.review?.status === 'approved');
+  const revise = all.filter(x => x.review?.status === 'revise');
+  const reshoot = all.filter(x => x.review?.status === 'reshoot');
+  const lines = [`## 视频审片与返工单 · ${{m.project.title}} (${{m.project.slug}})`];
+  lines.push(`- 已通过 (${{approved.length}})：${{approved.map(x => x.clip_id || x.name).join(', ') || '无'}}`);
+  if (revise.length) {{
+    lines.push('### 需后期裁剪/调音微调 (revise)');
+    revise.forEach(x => lines.push(`- **${{x.clip_id || x.name}}**：${{x.review?.note || '（未填具体秒位意见）'}}`));
+  }}
+  if (reshoot.length) {{
+    lines.push('### 需单镜重拍 (reshoot)');
+    reshoot.forEach(x => lines.push(`- **${{x.clip_id || x.name}}**：${{x.review?.note || '（未填重拍原因）'}}`));
+  }}
+  if (!revise.length && !reshoot.length) {{
+    lines.push('- 当前无待返工片段，成片与单镜均已确认或待审。');
+  }}
+  return lines.join('\\n');
+}}
+
+function copyVideoSummary() {{
+  copyText(buildVideoAgentSummary(), '已复制视频审片/返工单，可直接粘贴给 Agent');
 }}
 
 function openZoom(url, caption) {{

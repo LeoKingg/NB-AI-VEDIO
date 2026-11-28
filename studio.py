@@ -20,13 +20,16 @@ from engine.manifest import (
     project_dir,
     save_manifest,
     set_review,
+    set_video_review,
     sync_units,
     upsert_entity,
 )
 from engine.parser import ParseError, parse_document
+from engine.post import render_subs_check_sheet, render_title_card
 from engine.ref_intake import intake_reference
 from engine.registry import RegistryError, freshness_issues
 from engine.server import export_html, make_server
+from engine.video_linter import lint_video_file
 
 
 def emit(data, as_json: bool = False) -> None:
@@ -195,6 +198,72 @@ def command_freshness(args) -> None:
     emit({"status": "PASS" if not issues else "WARN", "issues": issues})
 
 
+def command_lint_video(args) -> None:
+    data = load_manifest(args.slug)
+    root = project_dir(args.slug)
+    raw_path = Path(args.file)
+    target = raw_path if raw_path.is_absolute() or raw_path.exists() else (root / raw_path)
+    result = lint_video_file(target, model_id=args.model, project_root=root, manifest=data)
+    data["last_video_lint"] = result
+    save_manifest(args.slug, data)
+    emit(result, args.json)
+    if result["status"] != "PASS":
+        raise SystemExit(1)
+
+
+def command_video_review(args) -> None:
+    data = set_video_review(args.slug, args.clip_id, args.status, note=args.note)
+    emit({"status": "updated", "review": data["video_reviews"][args.clip_id.strip().strip("/")]})
+
+
+def command_post_title(args) -> None:
+    root = project_dir(args.slug)
+    out_path = Path(args.out)
+    if not out_path.is_absolute():
+        out_path = root / out_path
+    check_path = None
+    if args.check_image:
+        cp = Path(args.check_image)
+        check_path = cp if cp.is_absolute() else (root / cp)
+    w_str, _, h_str = str(args.size).lower().partition("x")
+    width, height = int(w_str), int(h_str)
+    result = render_title_card(
+        out_path,
+        args.title,
+        lines=args.line or [],
+        duration=args.duration,
+        width=width,
+        height=height,
+        fps=args.fps,
+        font=args.font,
+        check_image_path=check_path,
+    )
+    emit(result)
+
+
+def command_post_subs_check(args) -> None:
+    root = project_dir(args.slug)
+    vid = Path(args.video)
+    if not vid.is_absolute() and not vid.exists():
+        vid = root / vid
+    out_path = Path(args.out)
+    if not out_path.is_absolute():
+        out_path = root / out_path
+    srt_path = None
+    if args.srt:
+        sp = Path(args.srt)
+        srt_path = sp if sp.is_absolute() or sp.exists() else (root / sp)
+    ts_list = [float(x) for x in (args.timestamps or "").split(",") if x.strip()] or None
+    result = render_subs_check_sheet(
+        vid,
+        out_path,
+        srt_path=srt_path,
+        timestamps=ts_list,
+        cols=args.cols,
+    )
+    emit(result)
+
+
 def command_intake_ref(args) -> None:
     emit(intake_reference(args.slug, Path(args.video_path), args.threshold, args.interval))
 
@@ -242,6 +311,13 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_lint)
 
+    item = sub.add_parser("lint-video", help="run deterministic Stage-4 video prompt gates on shots/E01.md")
+    item.add_argument("slug")
+    item.add_argument("--file", default="shots/E01.md")
+    item.add_argument("--model", help="override video model id (e.g. seedance-2.5 or seedance-2.0)")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_lint_video)
+
     item = sub.add_parser("ingest", help="scan the project inbox")
     item.add_argument("slug")
     item.set_defaults(func=command_ingest)
@@ -260,6 +336,13 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--note", default="")
     item.add_argument("--fallback-route", choices=["scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"])
     item.set_defaults(func=command_review)
+
+    item = sub.add_parser("video-review", help="record an approved/revise/reshoot decision for a video clip or final")
+    item.add_argument("slug")
+    item.add_argument("clip_id")
+    item.add_argument("--status", required=True, choices=["pending", "approved", "revise", "reshoot"])
+    item.add_argument("--note", default="")
+    item.set_defaults(func=command_video_review)
 
     item = sub.add_parser("serve", help="start the local darkroom workbench (multi-project hub or specific slug)")
     item.add_argument("slug", nargs="?", default=None)
@@ -285,6 +368,30 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--threshold", type=float, default=0.35)
     item.add_argument("--interval", type=float, default=2.0)
     item.set_defaults(func=command_intake_ref)
+
+    post_cmd = sub.add_parser("post", help="zero-credit local cinema post-production tools")
+    post_sub = post_cmd.add_subparsers(dest="post_command", required=True)
+
+    pt = post_sub.add_parser("title-card", help="render a centered Simplified Chinese cinema black title card MP4")
+    pt.add_argument("slug")
+    pt.add_argument("--title", required=True)
+    pt.add_argument("--line", action="append", help="subtitle/tagline line (repeatable)")
+    pt.add_argument("--duration", type=float, default=4.4)
+    pt.add_argument("--size", default="1280x720")
+    pt.add_argument("--fps", type=int, default=24)
+    pt.add_argument("--font", default="Noto Serif CJK SC")
+    pt.add_argument("--out", required=True)
+    pt.add_argument("--check-image", help="optional midpoint PNG path for visual QA")
+    pt.set_defaults(func=command_post_title)
+
+    ps = post_sub.add_parser("subs-check", help="generate a midpoint subtitle QA contact sheet PNG")
+    ps.add_argument("slug")
+    ps.add_argument("--video", required=True)
+    ps.add_argument("--srt", help="SRT subtitle file path")
+    ps.add_argument("--timestamps", help="comma-separated extra timestamps in seconds")
+    ps.add_argument("--cols", type=int, default=3)
+    ps.add_argument("--out", required=True)
+    ps.set_defaults(func=command_post_subs_check)
     return parser
 
 
@@ -293,7 +400,7 @@ def main(argv: list[str] | None = None) -> int:
         args = build_parser().parse_args(argv)
         args.func(args)
         return 0
-    except (ManifestError, ParseError, RegistryError, OSError, ValueError) as exc:
+    except (ManifestError, ParseError, RegistryError, RuntimeError, OSError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
