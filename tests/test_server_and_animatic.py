@@ -14,8 +14,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-from engine.manifest import init_project, lock_script, sync_units
+from engine.manifest import init_project, lock_script, sync_units, upsert_entity
 from engine.server import export_artifact, export_bundle, export_html, make_server
+from engine.ui_template import render_workbench
 
 
 class ServerTests(unittest.TestCase):
@@ -54,6 +55,154 @@ class ServerTests(unittest.TestCase):
             urllib.request.Request(self.base + path, data=data, headers=headers or {}, method=method),
             timeout=3,
         )
+
+    def post_json(self, route, **payload):
+        with self.request(route, json.dumps(payload).encode(), {"Content-Type": "application/json"}, "POST") as response:
+            return json.load(response)
+
+    def upload(self, kind, filename, body=b"media", **query):
+        params = urllib.parse.urlencode({"project": "demo", "filename": filename, **query})
+        with self.request(f"/api/{kind}?{params}", body, method="POST") as response:
+            return json.load(response)
+
+    def test_gallery_progress_and_cover_priority(self):
+        def card():
+            return json.load(self.request("/api/projects"))["projects"][0]
+
+        initial = card()
+        self.assertEqual(3, initial["shot_count"])  # S1 has three keyframes.
+        self.assertEqual(0, initial["approved_shots"])
+        self.assertFalse(initial["phase4_ready"])
+        self.assertTrue(initial["updated_at"])
+        self.assertIsNone(initial["cover_file"])
+        contact = self.projects / "demo" / "reference" / "contact"
+        contact.mkdir(exist_ok=True)
+        (contact / "contact_sheet_01.jpg").write_bytes(b"contact")
+        self.assertEqual("reference/contact/contact_sheet_01.jpg", card()["cover_file"])
+        mood = self.upload("upload-moodboard", "look.png")["file"]
+        self.assertEqual(mood, card()["cover_file"])
+        shot = self.upload("upload", "frame.png", unit_id="S2-START")["record"]["file"]
+        self.assertEqual(shot, card()["cover_file"])
+        self.post_json("/api/review", unit_id="S2-START", status="approved", version="v1")
+        hero = self.upload("upload", "hero.png", unit_id="HERO-LOOKDEV")["record"]["file"]
+        self.assertEqual(shot, card()["cover_file"])
+        self.post_json("/api/review", unit_id="HERO-LOOKDEV", status="approved", version="v1")
+        self.upload("upload", "new.png", unit_id="S3-START")
+        self.assertEqual(hero, card()["cover_file"])
+        self.assertEqual(1, card()["approved_shots"])
+        (self.projects / "demo" / hero).unlink()
+        self.assertEqual(shot, card()["cover_file"])
+
+    def test_revision_tracks_catalog_and_production_files(self):
+        def rev(query=""):
+            return json.load(self.request("/api/revision" + query))["revision"]
+
+        previous = rev("?project=demo")
+        self.assertEqual(previous, json.load(self.request("/api/state?project=demo"))["revision"])
+        self.assertEqual(rev(), json.load(self.request("/api/projects"))["revision"])
+        for rel in ["01_script_pack.md", "reference/ref.mp4", "assets/audio/a.wav", "shots/E01.md", "out/end.mp4"]:
+            with self.subTest(file=rel):
+                (self.projects / "demo" / rel).write_bytes(b"Agent changed production files")
+                current = rev("?project=demo")
+                self.assertNotEqual(previous, current)
+                self.assertEqual(current, rev("?project=demo"))
+                previous = current
+        self.post_json("/api/projects", slug="other", title="初版")
+        self.assertNotEqual(previous, rev("?project=demo"))
+        gallery = rev()
+        self.assertEqual("改名之后", self.post_json("/api/projects/rename", project="other", title="改名之后")["project"]["title"])
+        self.assertNotEqual(gallery, rev())
+        self.assertEqual("other", json.load(self.request("/api/state?project=other"))["manifest"]["project"]["slug"])
+        gallery = rev()
+        self.assertTrue(self.post_json("/api/projects/delete", project="other")["deleted"])
+        self.assertNotEqual(gallery, rev())
+        self.assertFalse(json.load(self.request("/api/revision?project=other"))["project_exists"])
+        self.assertEqual(["demo"], [p["slug"] for p in json.load(self.request("/api/projects"))["projects"]])
+        self.assertFalse((self.projects / "other").exists())
+
+    def test_canvas_layout_roundtrip_and_manifest_isolation(self):
+        manifest = self.projects / "demo" / "manifest.json"
+        before = manifest.read_bytes()
+        layout = {"S1-START": {"x": -24.25, "y": 18}, "@video:out/E01/S01.mp4": {"x": 200, "y": 332}}
+        self.assertEqual({}, self.post_json("/api/canvas-layout", project="demo")["canvas_layout"])
+        self.assertEqual(layout, self.post_json("/api/canvas-layout", project="demo", layout=layout)["canvas_layout"])
+        self.assertEqual(layout, json.loads((manifest.parent / ".canvas_layout.json").read_text(encoding="utf-8")))
+        for bad in [{"node": {"x": "12", "y": 0}}, {"node": {"x": 1}}, {"node": {"x": True, "y": 1}}, []]:
+            with self.subTest(layout=bad), self.assertRaises(urllib.error.HTTPError):
+                self.post_json("/api/canvas-layout", project="demo", layout=bad)
+        self.assertEqual(layout, json.load(self.request("/api/state?project=demo"))["canvas_layout"])
+        self.assertEqual({}, self.post_json("/api/canvas-layout", project="demo", layout={})["canvas_layout"])
+        self.assertEqual(before, manifest.read_bytes())
+
+    def test_media_uploads_cleanup_bindings_and_offline_audio(self):
+        upsert_entity("demo", "actors", "lead", {"name": "主角"}, self.projects)
+        root = self.projects / "demo"
+        original = self.upload("upload-audio", "对白.wav", b"dry-voice", actor_id="lead")["file"]
+        extra = self.upload("upload-audio", "对白.wav", b"second-voice")["file"]
+        self.assertNotEqual(original, extra)
+        self.assertEqual(b"dry-voice", (root / original).read_bytes())
+        self.assertEqual(b"second-voice", (root / extra).read_bytes())
+        for extension in ("mp3", "m4a", "aac", "flac", "ogg"):
+            with self.subTest(extension=extension):
+                sound = self.upload("upload-audio", "测试." + extension)["file"]
+                self.assertTrue((root / sound).is_file())
+        mood = self.upload("upload-moodboard", "定调.webp")["file"]
+        reference = self.upload("upload-reference", "ref.mp4")["file"]
+        final = self.upload("upload-video", "整片.mp4")["file"]
+        clip = self.upload("upload-video", "S01.mp4", group="E01")["file"]
+        another = self.upload("upload-video", "S01.mov", group="E01")["file"]
+        self.assertNotEqual(Path(clip).stem, Path(another).stem)
+        self.assertEqual("out/E01/S01.mp4", clip)
+        self.assertEqual("out/整片.mp4", final)
+        self.post_json("/api/video-review", project="demo", clip_id="E01/S01", status="revise", note="重新混音")
+        state = json.load(self.request("/api/state"))
+        self.assertEqual(original, state["manifest"]["entities"]["actors"]["lead"]["voice_profile"]["ref_audio_path"])
+        self.assertIn(original, [r["file"] for r in state["audio_assets"]])
+        self.assertEqual([mood], [r["file"] for r in state["moodboard"]])
+        self.assertEqual(3, state["projects"][0]["video_count"])
+        self.assertEqual(1, state["projects"][0]["ref_video_count"])
+        with zipfile.ZipFile(export_bundle("demo", self.projects)) as bundle:
+            self.assertEqual(b"dry-voice", bundle.read(original))
+        artifact = Path(self.temp.name) / "darkroom.html"
+        export_artifact("demo", out_path=artifact, projects_root=self.projects)
+        self.assertIn("ZHJ5LXZvaWNl", artifact.read_text(encoding="utf-8"))
+        for file in (original, mood, reference, clip):
+            self.assertTrue(self.post_json("/api/delete-asset", project="demo", file=file)["deleted"])
+            self.assertFalse((root / file).exists())
+        state = json.load(self.request("/api/state"))
+        self.assertFalse(state["manifest"]["entities"]["actors"]["lead"]["voice_profile"]["ref_audio_path"])
+        self.assertNotIn("E01/S01", state["manifest"]["video_reviews"])
+        self.assertTrue((root / extra).is_file())
+        self.assertEqual(2, state["projects"][0]["video_count"])
+        self.assertEqual(0, state["projects"][0]["ref_video_count"])
+
+    def test_media_and_project_validation_preserves_existing_files(self):
+        root = self.projects / "demo"
+        original = (root / "manifest.json").read_bytes()
+        for route, params in [
+            ("projects/rename", {"project": "demo", "title": "  "}),
+            ("projects/delete", {"project": "../demo"}),
+            ("canvas-layout", {"project": "../demo", "layout": {}}),
+            ("delete-asset", {"project": "demo", "file": "01_script_pack.md"}),
+            ("delete-asset", {"project": "demo", "file": "assets/generated/test.png"}),
+            ("delete-asset", {"project": "demo", "file": "reference/../manifest.json"}),
+            ("delete-asset", {"project": "demo", "file": "assets/audio"}),
+        ]:
+            with self.subTest(route=route, params=params), self.assertRaises(urllib.error.HTTPError):
+                self.post_json("/api/" + route, **params)
+        for endpoint, filename, query in [
+            ("upload-moodboard", "note.txt", {}),
+            ("upload-moodboard", "../frame.png", {}),
+            ("upload-audio", "voice.wav", {"actor_id": "unknown"}),
+            ("upload-video", "film.mp4", {"group": "../out"}),
+        ]:
+            with self.subTest(endpoint=endpoint, filename=filename), self.assertRaises(urllib.error.HTTPError):
+                self.upload(endpoint, filename, **query)
+        with self.assertRaises(urllib.error.HTTPError):
+            self.request("/api/upload-video?filename=large.mp4", b"", {"Content-Length": str(256 * 1024**2 + 1)}, "POST")
+        self.assertListEqual([], list((root / "out").iterdir()))
+        self.assertListEqual([], list((root / "assets/audio").iterdir()))
+        self.assertEqual(original, (root / "manifest.json").read_bytes())
 
     def test_state_upload_chinese_filename_markup_review_lint_and_path_security(self):
         state = json.load(self.request("/api/state"))
@@ -132,6 +281,81 @@ class ServerTests(unittest.TestCase):
         names = [v["name"] for v in state["reference_videos"]]
         self.assertIn("对标_参考片.mp4", names)
 
+    def test_contact_intake_keeps_manual_files_and_discards_stale_jobs(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from unittest.mock import patch
+
+        root = self.projects / "demo"
+        contact = root / "reference/contact"
+        contact.mkdir()
+        (contact / "contact_sheet.jpg").write_bytes(b"hand-made")
+        (contact / "notes.md").write_text("manual notes", encoding="utf-8")
+        entered, release = threading.Event(), threading.Event()
+
+        def decode(slug, source, *, projects_root):
+            content = source.read_bytes()
+            if content == b"slow":
+                entered.set()
+                if not release.wait(4):
+                    raise AssertionError("unrelated requests blocked during extraction")
+            if content == b"bad":
+                raise ValueError("decode failed")
+            directory = projects_root / slug / "reference/contact"
+            directory.mkdir(parents=True)
+            rel = "reference/contact/contact_sheet.jpg"
+            (directory / "contact_sheet.jpg").write_bytes(content)
+            (directory / "frames_meta.json").write_text(json.dumps({
+                "source_video": source.name, "frames": [], "contact_sheets": [rel]
+            }), encoding="utf-8")
+            return {"status": "ok", "contact_sheets": [rel], "contact_sheet": rel}
+
+        with patch("engine.server.intake_reference", side_effect=decode), ThreadPoolExecutor(1) as pool:
+            slow = pool.submit(self.upload, "upload-reference", "old.mp4", b"slow")
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(json.load(self.request("/api/revision?project=demo"))["project_exists"])
+                newer = self.upload("upload-reference", "latest.mp4", b"current")["intake"]
+                self.assertEqual("ok", newer["status"])
+            finally:
+                release.set()
+            self.assertEqual("error", slow.result()["intake"]["status"])
+            self.assertEqual("error", self.upload("upload-reference", "bad.mp4", b"bad")["intake"]["status"])
+            self.assertNotEqual("reference/contact/contact_sheet.jpg", newer["contact_sheet"])
+            self.assertEqual(b"current", (root / newer["contact_sheet"]).read_bytes())
+            self.assertEqual(b"hand-made", (contact / "contact_sheet.jpg").read_bytes())
+            self.assertEqual("manual notes", (contact / "notes.md").read_text(encoding="utf-8"))
+            self.post_json("/api/delete-asset", project="demo", file="reference/latest.mp4")
+            self.post_json("/api/delete-asset", project="demo", file=newer["contact_sheet"])
+            ledger = json.loads((contact / "frames_meta.json").read_text(encoding="utf-8"))
+            self.assertIsNone(ledger["source_video"])
+            self.assertEqual([], ledger["contact_sheets"])
+            entered.clear()
+            release.clear()
+            stale = pool.submit(self.upload, "upload-reference", "stale.mp4", b"slow")
+            try:
+                self.assertTrue(entered.wait(2))
+                self.post_json("/api/projects/delete", project="demo")
+                self.post_json("/api/projects", slug="demo", title="重建")
+            finally:
+                release.set()
+            self.assertEqual("error", stale.result()["intake"]["status"])
+            self.assertFalse(contact.exists())
+
+    def test_nested_voice_and_real_version_paths_round_trip(self):
+        root = self.projects / "demo"
+        rel = "assets/audio/lead/take.wav"
+        (root / rel).parent.mkdir()
+        (root / rel).write_bytes(b"legacy-voice")
+        upsert_entity("demo", "actors", "lead", {"name": "主角", "ref_audio_path": rel}, self.projects)
+        version = self.upload("upload", "one.png", b"static", unit_id="S1-START")["record"]["file"]
+        state = json.load(self.request("/api/state"))
+        self.assertIn(rel, [voice["file"] for voice in state["audio_assets"]])
+        self.assertIn(version, state["available_version_files"])
+        with zipfile.ZipFile(export_bundle("demo", self.projects)) as archive:
+            self.assertEqual(b"legacy-voice", archive.read(rel))
+        (root / version).unlink()
+        self.assertNotIn(version, json.load(self.request("/api/state"))["available_version_files"])
+
     def test_ui_and_offline_export_have_animatic_and_safe_zone(self):
         html = self.request("/").read().decode("utf-8")
         for token in (
@@ -154,11 +378,25 @@ class ServerTests(unittest.TestCase):
         self.assertIn('"right": 16', offline)
         self.assertIn('"bottom": 28', offline)
 
+    def test_offline_embedded_values_remain_data_in_a_single_script(self):
+        marker = "</sCrIpT><p>剧本原文</p>"
+        state = {"script_pack": {"content": marker}}
+        html = render_workbench(state, marker, {marker: marker})
+        scripts = re.findall(r"<script>(.*?)</script>", html, re.IGNORECASE | re.DOTALL)
+        self.assertEqual(1, len(scripts))
+        self.assertNotIn(marker, html)
+        for name, expected in (("EMBEDDED_STATE", state), ("OFFLINE_ASSET_PREFIX", marker),
+                               ("EMBEDDED_ASSETS", {marker: marker})):
+            line = next(line for line in scripts[0].splitlines() if line.startswith(f"const {name}="))
+            self.assertEqual(expected, json.loads(line.removeprefix(f"const {name}=").removesuffix(";")))
+
     @unittest.skipUnless(shutil.which("node"), "node is optional")
     def test_rendered_javascript_syntax_is_valid(self):
         live_html = self.request("/").read().decode("utf-8")
         offline_html = export_html("demo", self.projects).read_text(encoding="utf-8")
         for label, html in (("live", live_html), ("offline", offline_html)):
+            self.assertEqual(1, html.count("<script>"), label)
+            self.assertEqual(1, html.count("</script>"), label)
             match = re.search(r"<script>(.*)</script>", html, re.DOTALL)
             self.assertIsNotNone(match, f"Missing script block in {label}")
             js_file = Path(self.temp.name) / f"{label}.js"

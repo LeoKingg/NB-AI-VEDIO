@@ -1,0 +1,291 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>电影暗房 · 项目大厅</title>
+  <style>/*__STYLES__*/</style>
+</head>
+<body>
+<div id="gallery">
+  <header class="gallery-bar">
+    <div class="brand"><span class="brand-mark" data-icon="mark"></span>电影暗房</div>
+    <span class="service-state"><i></i>本地工作室</span>
+  </header>
+  <main class="gallery-main">
+    <h1>项目大厅</h1>
+    <div class="launch-grid">
+      <button type="button" class="launch-card" data-launch="original">
+        <span class="launch-art slate-art" aria-hidden="true"><span class="clapper"><i></i><b></b><em></em></span></span>
+        <span class="launch-copy"><span class="launch-symbol" data-icon="plus"></span><strong>新建原创剧目</strong><small>从一个故事开始</small></span>
+        <span class="launch-arrow" data-icon="arrowUpRight"></span>
+      </button>
+      <button type="button" class="launch-card" data-launch="reference">
+        <span class="launch-art film-art" aria-hidden="true"><span class="reel"><i></i><b></b><em></em></span></span>
+        <span class="launch-copy"><span class="launch-symbol" data-icon="upload"></span><strong>上传对标视频改编</strong><small>导入参考片，提取镜头与接触表</small></span>
+        <span class="launch-arrow" data-icon="arrowUpRight"></span>
+      </button>
+    </div>
+    <div class="gallery-tools">
+      <h2>我的剧目 <span id="projectCount"></span></h2>
+      <label class="search-field"><span data-icon="search"></span><input id="projectSearch" type="search" placeholder="搜索剧目" aria-label="搜索剧目"></label>
+      <select id="aspectFilter" aria-label="筛选画幅"><option value="">全部画幅</option></select>
+    </div>
+    <div id="projectGrid" class="project-grid" aria-live="polite"></div>
+  </main>
+</div>
+<div id="workspaceShell" hidden>
+  <nav class="rail" aria-label="工作台导航">
+    <button id="homeBtn" class="rail-home" title="项目大厅" aria-label="项目大厅"><span data-icon="mark"></span></button>
+    <div class="rail-separator"></div>
+    <button id="tabScript" data-view="script" title="剧本与对标" aria-label="剧本与对标"><span data-icon="script"></span></button>
+    <button data-view="assets" title="视觉资产库" aria-label="视觉资产库"><span data-icon="layers"></span></button>
+    <button data-view="create" title="创作工作区" aria-label="创作工作区"><span data-icon="nodes"></span></button>
+    <button id="tabVideos" data-view="videos" title="成片放映厅" aria-label="成片放映厅"><span data-icon="film"></span></button>
+    <button data-view="ledger" class="rail-bottom" title="门禁与总账" aria-label="门禁与总账"><span data-icon="shield"></span></button>
+  </nav>
+  <header class="studio-bar">
+    <button id="breadcrumbHome" class="quiet" title="返回项目大厅">项目大厅</button>
+    <span class="crumb-slash">/</span><strong id="currentTitle"></strong>
+    <span class="bar-space"></span><span id="projectFormat"></span>
+    <button id="exportBundleBtn" title="下载离线审片包"><span data-icon="download"></span><span>离线审片包</span></button>
+  </header>
+  <main id="workContent">
+    <section id="create" hidden>
+      <div class="creation-tools"><h1>创作工作区</h1>
+        <div class="segmented" role="group" aria-label="创作视图">
+          <button data-mode="canvas"><span data-icon="nodes"></span>节点画布</button>
+          <button data-mode="director"><span data-icon="film"></span>分镜导演台</button>
+        </div>
+      </div>
+      <div id="pipelineCanvas"></div>
+      <section id="story" class="work-panel director-pane" hidden>
+  <div class="director-bar">
+    <div class="toolbar"><label for="actSelect">分幕</label><select id="actSelect"></select><span id="storyStats" class="muted"></span></div>
+    <div class="toolbar"><button id="safeToggle" class="safe-toggle-btn" aria-pressed="false">安全区</button><button id="playAnimatic" class="btn-accent">Animatic · 0积分预演</button></div>
+  </div>
+  <div id="directorStage" class="director-stage"></div>
+  <div id="stageControls" class="director-bar"></div>
+  <div id="storyboard" class="film-strip" aria-label="当前分幕胶片轨道"></div>
+  <div id="breathingBox"></div>
+  <div id="arcBox" class="arc-box"></div>
+</section>
+    </section>
+    <section id="script" class="work-panel" hidden>
+  <div class="room-title"><h2>剧本与对标</h2><div id="scriptToolbar" class="toolbar"></div></div>
+  <div id="scriptContainer"></div>
+</section>
+<section id="assets" class="work-panel" hidden>
+  <div class="room-title"><h2>视觉资产库</h2><span id="assetCount" class="muted"></span></div>
+  <div class="asset-section">
+    <div class="asset-heading"><h3>情绪板与接触表</h3><label class="file-button online-only">上传情绪板<input id="moodUpload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif"></label></div>
+    <div id="moodboardBox" class="asset-gallery"></div>
+  </div>
+  <div class="asset-section">
+    <div class="asset-heading"><h3>角色参考干声</h3><div class="toolbar online-only"><label>绑定角色 <select id="audioActor"></select></label><label class="file-button">上传干声<input id="audioUpload" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg"></label></div></div>
+    <div id="audioLibrary" class="audio-library"></div>
+  </div>
+  <div class="asset-section">
+    <div class="asset-heading"><h3>实体底座与定调帧</h3></div>
+    <div id="baseLibrary" class="asset-gallery"></div>
+  </div>
+</section>
+
+<section id="videos" class="work-panel" hidden>
+  <div class="room-title"><h2>成片放映厅</h2>
+    <div class="toolbar online-only"><label>归档到 <select id="videoGroup"></select></label><label id="groupNameLabel" hidden>分组名称 <input type="text" id="groupName" placeholder="例如 E01" maxlength="64"></label><label class="file-button">上传视频<input id="videoUpload" type="file" accept=".mp4,.mov,.webm,.mkv"></label></div>
+  </div>
+  <div id="videosToolbar" class="toolbar"></div>
+  <div id="videosLintBox"></div><div id="videosFinalBox"></div><div id="videosClipsBox"></div><div id="videosQaBox"></div>
+</section>
+<section id="ledger" class="work-panel" hidden>
+  <div class="room-title"><h2>门禁与总账</h2><div class="toolbar"><button id="runLintPlan">规划期体检</button><button id="runLintReady">运行机械门禁</button><button id="copyAgentSummary">复制挑片摘要</button></div></div>
+  <div class="ledger-overview"><div id="gateBox" class="card"></div><div id="lintBox" class="card"></div></div>
+  <div id="entitiesBox" class="asset-section"></div>
+  <div class="toolbar asset-section">
+    <label>选镜范围 <select id="ledgerScope"></select></label>
+    <label>挑片状态 <select id="ledgerStatus"><option value="all">全部状态</option><option value="pending">待挑片</option><option value="todo">待出图 / 返工</option><option value="rework">微调 / 换法</option><option value="approved">已定稿</option><option value="dirty">上游改版</option></select></label>
+    <button id="ledgerFastReview" onclick="openFastReview()">逐镜快审</button>
+  </div>
+  <div id="ledgerGrid" class="ledger-grid"></div>
+</section>
+<aside id="unitInspector" aria-labelledby="inspectorTitle" hidden>
+  <div class="inspector-head"><h2 id="inspectorTitle">属性检查器</h2><button id="closeInspector" aria-label="关闭检查器" title="关闭检查器"></button></div>
+  <div id="inspectorBody" class="inspector-body"></div>
+</aside>
+
+<dialog id="deleteMediaDialog" class="media-dialog">
+  <h3>删除这个文件？</h3>
+  <p id="deleteMediaName"></p><p class="muted">文件及其在本剧目中的关联会一并移除。</p>
+  <div class="toolbar"><button autofocus onclick="document.querySelector('#deleteMediaDialog').close()">取消</button><button class="btn-bad" id="deleteMediaConfirm">删除文件</button></div>
+</dialog>
+
+<dialog id="player">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px;flex-wrap:wrap">
+    <strong id="playerTitle">Animatic 预演</strong>
+    <span id="playerHud" class="muted"></span>
+  </div>
+  <div class="player-stage">
+    <img id="playerImage" alt="shot preview">
+    <div class="safe-overlay"><div id="playerSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
+    <div id="playerDialogue" class="player-sub"></div>
+  </div>
+  <div class="progress-track"><div id="playerProgress" class="progress-fill"></div></div>
+  <div class="player-controls">
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+      <button id="prev">上一镜</button>
+      <button id="pause">暂停</button>
+      <button id="next">下一镜 </button>
+      <button id="playerSafeBtn" class="safe-toggle-btn">安全区</button>
+    </div>
+    <div style="display:flex;gap:8px;align-items:center">
+      <label class="muted">倍速</label>
+      <select id="speedSelect">
+        <option value="0.75">0.75x</option>
+        <option value="1" selected>1.0x</option>
+        <option value="1.25">1.25x</option>
+      </select>
+      <button id="closePlayer">关闭 (Esc)</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="compareModal">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+    <strong id="compareTitle">多版本滑块对比</strong>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <label class="muted">左侧 <select id="cmpLeftSel"></select></label>
+      <label class="muted">右侧 <select id="cmpRightSel"></select></label>
+      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">安全区</button>
+      <button type="button" onclick="document.querySelector('#compareModal').close()">关闭 (Esc)</button>
+    </div>
+  </div>
+  <div class="compare-stage" id="compareStage">
+    <img id="cmpImgRight" alt="right version">
+    <img id="cmpImgLeft" alt="left version">
+    <div class="safe-overlay"><div id="cmpSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
+    <span class="compare-badge left" id="cmpBadgeLeft"></span>
+    <span class="compare-badge right" id="cmpBadgeRight"></span>
+    <div class="compare-divider" id="cmpDivider"></div>
+    <div class="compare-handle" id="cmpHandle">↔</div>
+  </div>
+  <div class="compare-range-row">
+    <span class="muted" id="cmpLeftCap">左侧</span>
+    <input type="range" id="cmpRange" min="0" max="100" value="50" aria-label="版本对比滑块">
+    <span class="muted" id="cmpRightCap">右侧</span>
+  </div>
+  <div id="cmpActions" style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center">
+    <span class="muted">在画面上左右拖动或拉动下方滑杆，实时像素级比对构图、表情与光影</span>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button type="button" id="cmpApproveLeft" class="btn-ok">锁定左侧版本</button>
+      <button type="button" id="cmpApproveRight" class="btn-ok">锁定右侧版本</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="fastReviewModal">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+    <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong id="frTitle">逐镜快审</strong>
+      <span id="frStatusPill" class="pill"></span>
+    </div>
+    <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+      <button type="button" id="frCompareBtn" style="display:none">滑块对比 (C)</button>
+      <button type="button" id="frScribbleBtn">涂鸦</button>
+      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">安全区 (S)</button>
+      <button type="button" onclick="document.querySelector('#fastReviewModal').close()">关闭 (Esc)</button>
+    </div>
+  </div>
+  <div class="fast-stage">
+    <img id="frImage" alt="fast review preview" style="display:none">
+    <div id="frEmpty" class="muted" style="display:none">本镜尚未入账候选图</div>
+    <div class="safe-overlay"><div id="frSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
+  </div>
+  <div class="fast-ver-strip" id="frVerStrip"></div>
+  <div id="frOfflineNote" class="muted" style="display:none;margin:6px 0"></div>
+  <div id="frLiveControls" class="review-form" style="margin-top:4px">
+    <textarea id="frNote" placeholder="输入单轮微调或换法意见（快捷键 R 聚焦本框）…"></textarea>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between;align-items:center">
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+        <button type="button" id="frPrev">上一镜</button>
+        <button type="button" id="frNext">下一镜 </button>
+        <span class="kbd-hint"><kbd>←</kbd><kbd>→</kbd> 切镜 · <kbd>A</kbd> 通过 · <kbd>R</kbd> 批注 · <kbd>C</kbd> 对比 · <kbd>S</kbd> 安全区</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+        <button type="button" id="frApproveBtn" class="btn-ok">锁定当前版 (A)</button>
+        <button type="button" id="frReviseBtn" class="btn-warn">退回微调</button>
+        <select id="frFallback">
+          <option value="scribble">30s 涂鸦定框</option>
+          <option value="nano-banana-2.1">Nano Banana 2.1</option>
+          <option value="chatgpt-image">ChatGPT Image</option>
+          <option value="bridge-to-seedream">跨模桥接回 Seedream</option>
+        </select>
+        <button type="button" id="frFallbackBtn" class="btn-bad">换法</button>
+      </div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="lightbox" style="width:min(960px,94vw)">
+  <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">
+    <strong id="lightboxCaption"></strong>
+    <div style="display:flex;gap:6px">
+      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">安全区</button>
+      <button onclick="document.querySelector('#lightbox').close()">关闭</button>
+    </div>
+  </div>
+  <div class="frame-box" style="max-height:78vh">
+    <img id="lightboxImg" style="max-height:76vh;width:100%;object-fit:contain" alt="zoom">
+    <div class="safe-overlay"><div id="lightboxSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
+  </div>
+</dialog>
+
+<dialog id="scribbleModal" style="width:min(880px,94vw)">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
+    <strong id="scribbleTitle">30秒红蓝涂鸦定框</strong>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <button type="button" id="scColorRed" class="active" style="border-color:#ff453a;color:#ff8a80">红笔（主体框）</button>
+      <button type="button" id="scColorBlue" style="border-color:#3b82f6;color:#93c5fd">蓝笔（视线/动线）</button>
+      <select id="scTool">
+        <option value="rect">矩形框</option>
+        <option value="arrow">方向箭头</option>
+        <option value="pen">自由画笔</option>
+      </select>
+      <button type="button" id="scUndo">撤销</button>
+      <button type="button" id="scClear">清空重写</button>
+      <button type="button" id="scSave" class="btn-ok">保存并挂为涂鸦</button>
+      <button type="button" onclick="document.querySelector('#scribbleModal').close()">取消</button>
+    </div>
+  </div>
+  <div class="scribble-wrap">
+    <canvas id="scribbleCanvas" width="720" height="405"></canvas>
+  </div>
+  <div class="muted" style="margin-top:8px">提示：在画布上拖动画出红框圈定人物站位、蓝箭头标出视线或走位方向；保存后会自动挂入该镜参考涂鸦槽。</div>
+</dialog>
+  </main>
+  <aside class="agent-dock" id="agentDock" aria-label="智能 Agent 协同指令条">
+    <div class="agent-dock-bar">
+      <button id="agentExpand" aria-expanded="false" aria-controls="agentText"><span data-icon="spark"></span><span id="agentLabel">协同指令</span><span data-icon="chevronUp"></span></button>
+      <button id="copyInstruction" title="复制指令" aria-label="复制指令"><span data-icon="copy"></span></button>
+    </div>
+    <p id="agentText" hidden></p>
+  </aside>
+</div>
+<dialog id="projectDialog" class="project-dialog">
+  <form id="projectForm">
+    <div class="dialog-title"><h2 id="projectDialogTitle"></h2><button type="button" class="icon-button" data-close="projectDialog" aria-label="关闭"><span data-icon="close"></span></button></div>
+    <label id="titleLabel">剧目名称<input id="npTitle" autocomplete="off" required placeholder="输入片名"></label>
+    <div id="creationFields">
+      <label>创作方式<select id="npMode"><option value="original">原创剧目</option><option value="reference">对标视频改编</option></select></label>
+      <label id="videoLabel" hidden>对标视频<input id="npVideo" type="file" accept=".mp4,.mov,.mkv,.webm"></label>
+      <div class="field-pair"><label>目标画幅<select id="npPlatform"></select></label><label>静帧模型<select id="npModel"></select></label></div>
+    </div>
+    <p id="deleteNotice" hidden></p><p id="projectError" class="form-error" role="alert" hidden></p>
+    <div class="dialog-actions"><button type="button" data-close="projectDialog">取消</button><button id="projectSubmit" class="primary">创建剧目</button></div>
+  </form>
+</dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+<script>/*__SCRIPT__*/</script>
+</body>
+</html>

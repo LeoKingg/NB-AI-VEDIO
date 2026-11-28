@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import shutil
 import subprocess
@@ -83,6 +84,18 @@ def render_title_card(
         tmp = Path(tmpdir)
         title_file = tmp / "title.txt"
         title_file.write_text(title.strip(), encoding="utf-8")
+        font_option = f"font='{font}'"
+        if os.name == "nt" and font == "Noto Serif CJK SC":
+            # Standalone Windows FFmpeg often has no fontconfig database. Pass a
+            # real Chinese typeface without putting a drive letter in the filter.
+            fonts = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+            for name in ("NotoSerifCJKsc-Regular.otf", "NotoSerifSC-VF.ttf", "simsun.ttc", "msyh.ttc"):
+                source = fonts / name
+                if source.is_file():
+                    local = tmp / ("face" + source.suffix)
+                    shutil.copyfile(source, local)
+                    font_option = f"fontfile={local.name}"
+                    break
 
         line_w = max(100, min(220, int(width * 0.11)))
         line_x = (width - line_w) // 2
@@ -96,7 +109,7 @@ def render_title_card(
         filters: list[str] = [
             f"drawbox=x={line_x}:y={rule_y}:w={line_w}:h=1:color=0xE8E0D2@0.42:t=fill",
             (
-                f"drawtext=font='{font}':textfile='{title_file.as_posix()}':"
+                f"drawtext={font_option}:textfile={title_file.name}:expansion=none:"
                 f"fontcolor=0xF5EFE6:fontsize={title_size}:x=(w-text_w)/2:y={title_y}"
             ),
         ]
@@ -106,7 +119,7 @@ def render_title_card(
             color = "0xE8E2D8" if idx == 0 else "0xD8D0C4"
             y = first_line_y + idx * line_gap
             filters.append(
-                f"drawtext=font='{font}':textfile='{lf.as_posix()}':"
+                f"drawtext={font_option}:textfile={lf.name}:expansion=none:"
                 f"fontcolor={color}:fontsize={sub_size}:x=(w-text_w)/2:y={y}"
             )
         fi = min(fade_in, duration * 0.4)
@@ -143,9 +156,9 @@ def render_title_card(
             "48000",
             "-ac",
             "2",
-            str(output_path),
+            str(output_path.resolve()),
         ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        proc = subprocess.run(cmd, cwd=tmp, capture_output=True, encoding="utf-8", errors="replace", check=False)
         if proc.returncode != 0:
             raise RuntimeError(f"ffmpeg title-card failed: {proc.stderr[-600:]}")
 
@@ -168,7 +181,7 @@ def render_title_card(
                     str(check_image_path),
                 ],
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 check=False,
             )
             if proc2.returncode != 0:
@@ -240,7 +253,7 @@ def render_subs_check_sheet(
                     str(tile),
                 ],
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 check=False,
             )
             if proc.returncode != 0 or not tile.is_file():
@@ -263,7 +276,7 @@ def render_subs_check_sheet(
             proc = subprocess.run(
                 [ffmpeg, "-y", *inputs, "-filter_complex", fc, "-map", "[out]", "-frames:v", "1", "-update", "1", str(output_path)],
                 capture_output=True,
-                text=True,
+                encoding="utf-8", errors="replace",
                 check=False,
             )
             if proc.returncode != 0:

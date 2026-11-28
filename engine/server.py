@@ -1,8 +1,12 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
+import math
 import mimetypes
+import os
+import re
 import shutil
 import socket
 import subprocess
@@ -19,6 +23,9 @@ from .linter import lint_manifest, summary as lint_summary
 from .manifest import (
     MANIFEST_LOCK,
     ManifestError,
+    atomic_write_json,
+    bind_actor_audio,
+    delete_project,
     extract_fixed_style_sentence,
     generate_project_slug,
     init_project,
@@ -29,10 +36,14 @@ from .manifest import (
     phase4_by_act,
     phase4_status,
     project_dir,
+    project_directories,
+    rename_project,
+    sandbox_path,
     save_manifest,
     set_review,
     set_video_review,
 )
+from .media import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, Inventory, project_inventory, valid_component, visible_output
 from .ref_intake import intake_reference
 from .registry import REGISTRY_ROOT, load_models, load_platforms
 from .ui_template import render_workbench
@@ -99,7 +110,7 @@ def _public_models(registry_root: Path | None) -> dict[str, dict[str, Any]]:
     return sanitized
 
 
-def _catalog_meta(projects_root: Path | None, registry_root: Path | None) -> dict[str, Any]:
+def _catalog_meta(projects_root: Path | None, registry_root: Path | None, *, inventories: dict[str, Inventory] | None = None) -> dict[str, Any]:
     platforms = load_platforms(registry_root or REGISTRY_ROOT)
     models = _public_models(registry_root)
     image_models = [
@@ -111,19 +122,61 @@ def _catalog_meta(projects_root: Path | None, registry_root: Path | None) -> dic
         {"id": pid, "name": card.get("name", pid), "aspect_ratio": card.get("aspect_ratio", "")}
         for pid, card in platforms.items()
     ]
+    if inventories is None:
+        inventories = _inventories(None, projects_root)
     return {
-        "projects": list_projects(projects_root),
+        "revision": _fingerprint(inventories),
+        "projects": list_projects(projects_root, inventories=inventories),
         "platforms": platform_list,
         "image_models": image_models,
     }
 
 
-IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}
-VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
+def _inventories(slug: str | None, projects_root: Path | None) -> dict[str, Inventory]:
+    inventories = {}
+    for root in project_directories(projects_root):
+        if slug is None or root.name == slug:
+            files = project_inventory(root)
+        else:
+            try:
+                info = (root / "manifest.json").stat()
+            except FileNotFoundError:
+                continue
+            files = {"manifest.json": (info.st_mtime_ns, info.st_size)}
+        inventories[root.name] = files
+    return inventories
+
+
+def _fingerprint(inventories: dict[str, Inventory], slug: str | None = None) -> str:
+    """Hash names, mtimes and sizes. In a workbench only its own media are relevant."""
+    digest = hashlib.blake2b(digest_size=16)
+    for project, files in sorted(inventories.items()):
+        for rel, (mtime, size) in sorted(files.items()):
+            if slug is None or project == slug or rel == "manifest.json":
+                digest.update(f"{project}/{rel}\0{mtime}:{size}\0".encode("utf-8"))
+    return digest.hexdigest()
+
+
+def _canvas_layout(value: Any) -> dict[str, dict[str, float]]:
+    if not isinstance(value, dict):
+        raise ManifestError("画布坐标格式无效")
+    for key, point in value.items():
+        if (not key or not isinstance(point, dict) or set(point) != {"x", "y"}
+                or not all(type(n) in (int, float) and -1e12 <= n <= 1e12 and math.isfinite(n)
+                           for n in point.values())):
+            raise ManifestError("画布节点需要有效的横纵坐标")
+    return value
+
+
+def _read_canvas_layout(root: Path) -> dict[str, dict[str, float]]:
+    file = sandbox_path(root, ".canvas_layout.json")
+    if not file.exists():
+        return {}
+    return _canvas_layout(json.loads(file.read_text(encoding="utf-8")))
 
 
 def _read_script_pack(root: Path) -> dict[str, Any]:
-    path = root / "01_script_pack.md"
+    path = sandbox_path(root, "01_script_pack.md")
     if not path.is_file():
         return {"exists": False, "file": "01_script_pack.md", "content": "", "has_body": False}
     content = path.read_text(encoding="utf-8")
@@ -136,34 +189,15 @@ def _read_script_pack(root: Path) -> dict[str, Any]:
     }
 
 
-def _scan_reference_assets(root: Path) -> tuple[list[dict[str, str]], list[dict[str, str]], list[dict[str, Any]]]:
-    moodboard: list[dict[str, str]] = []
-    mb_dir = root / "reference" / "moodboard"
-    if mb_dir.is_dir():
-        for path in sorted(mb_dir.iterdir()):
-            if path.is_file() and not path.name.startswith(".") and path.suffix.lower() in IMAGE_EXTS:
-                moodboard.append({"name": path.name, "file": path.relative_to(root).as_posix()})
-
-    contact_sheets: list[dict[str, str]] = []
-    contact_dir = root / "reference" / "contact"
-    if contact_dir.is_dir():
-        for path in sorted(contact_dir.glob("contact_sheet*.jpg")):
-            if path.is_file():
-                contact_sheets.append({"name": path.name, "file": path.relative_to(root).as_posix()})
-
-    ref_videos: list[dict[str, Any]] = []
-    ref_dir = root / "reference"
-    if ref_dir.is_dir():
-        for path in sorted(ref_dir.iterdir()):
-            if path.is_file() and not path.name.startswith(".") and path.suffix.lower() in VIDEO_EXTS:
-                ref_videos.append(
-                    {
-                        "name": path.name,
-                        "file": path.relative_to(root).as_posix(),
-                        "size_bytes": path.stat().st_size,
-                    }
-                )
-    return moodboard, contact_sheets, ref_videos
+def _media_rows(files: Inventory, folder: str, extensions: set[str], prefix: str = "", *, recursive: bool = False) -> list[dict[str, Any]]:
+    rows = []
+    for rel, (_, size) in sorted(files.items()):
+        if not rel.startswith(folder + "/"):
+            continue
+        path = Path(rel)
+        if (recursive or path.parent.as_posix() == folder) and path.name.startswith(prefix) and path.suffix.lower() in extensions:
+            rows.append({"name": path.name, "file": rel, "size_bytes": size})
+    return rows
 
 
 def _scan_video_scripts(root: Path) -> list[str]:
@@ -232,8 +266,9 @@ def _load_video_script_meta(root: Path, manifest: dict[str, Any] | None = None) 
         if not path.is_file() or path.name.startswith("."):
             continue
         try:
+            path = sandbox_path(root, path.relative_to(root).as_posix())
             parsed = parse_video_document(path.read_text(encoding="utf-8"))
-        except OSError:
+        except (OSError, ManifestError):
             continue
         ep = path.stem
         table = parsed.get("table") or {}
@@ -269,6 +304,7 @@ def _clip_sort_key(entry: dict[str, Any], script_order: int | None) -> tuple[str
 
 def _scan_output_videos(
     root: Path,
+    inventory: Inventory,
     video_reviews: dict[str, Any] | None = None,
     manifest: dict[str, Any] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
@@ -280,13 +316,13 @@ def _scan_output_videos(
     out_dir = root / "out"
     if not out_dir.is_dir():
         return {"finals": finals, "clips": [], "qa_sheets": qa_sheets}
-    for path in sorted(out_dir.rglob("*")):
-        if not path.is_file() or path.name.startswith("."):
+    for rel_root, (_, size) in sorted(inventory.items()):
+        if not rel_root.startswith("out/"):
             continue
+        path = root / rel_root
         rel = path.relative_to(out_dir)
-        if "old" in rel.parts or any(part.startswith("_") for part in rel.parts):
+        if not visible_output(rel):
             continue
-        rel_root = path.relative_to(root).as_posix()
         suffix = path.suffix.lower()
         if suffix in VIDEO_EXTS:
             group = rel.parts[0] if len(rel.parts) > 1 else ""
@@ -300,7 +336,7 @@ def _scan_output_videos(
                 "name": path.stem,
                 "filename": path.name,
                 "file": rel_root,
-                "size_bytes": path.stat().st_size,
+                "size_bytes": size,
                 "duration_sec": row.get("duration_sec"),
                 "camera_move": row.get("camera_move", ""),
                 "dialogue": row.get("dialogue", ""),
@@ -321,6 +357,8 @@ def _scan_output_videos(
 
 def build_state(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> dict[str, Any]:
     with MANIFEST_LOCK:
+        inventories = _inventories(None, projects_root)
+        files = inventories.get(slug, {})
         manifest = load_manifest(slug, projects_root)
         root = project_dir(slug, projects_root)
         ready, blockers = phase4_status(manifest, project_root=root)
@@ -335,8 +373,7 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             ),
         )
         platforms = load_platforms(registry_root or REGISTRY_ROOT)
-        catalog = _catalog_meta(projects_root, registry_root)
-        moodboard, contact_sheets, ref_videos = _scan_reference_assets(root)
+        catalog = _catalog_meta(projects_root, registry_root, inventories=inventories)
         return {
             "empty": False,
             "manifest": manifest,
@@ -348,10 +385,17 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "storyboard": storyboard,
             "breathing_warnings": _compute_breathing_warnings(storyboard),
             "script_pack": _read_script_pack(root),
-            "moodboard": moodboard,
-            "contact_sheets": contact_sheets,
-            "reference_videos": ref_videos,
-            "videos": _scan_output_videos(root, manifest.get("video_reviews"), manifest=manifest),
+            "moodboard": _media_rows(files, "reference/moodboard", IMAGE_EXTS),
+            "contact_sheets": _media_rows(files, "reference/contact", IMAGE_EXTS, "contact_sheet"),
+            "reference_videos": _media_rows(files, "reference", VIDEO_EXTS),
+            "audio_assets": _media_rows(files, "assets/audio", AUDIO_EXTS, recursive=True),
+            "available_version_files": sorted({
+                record["file"] for unit in manifest["units"].values() for record in unit.get("versions", [])
+                if record.get("file") in files
+            }),
+            "revision": _fingerprint(inventories, slug),
+            "canvas_layout": _read_canvas_layout(root),
+            "videos": _scan_output_videos(root, files, manifest.get("video_reviews"), manifest=manifest),
             "video_scripts": _scan_video_scripts(root),
             "projects": catalog["projects"],
             "platforms": catalog["platforms"],
@@ -375,6 +419,9 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "moodboard": [],
         "contact_sheets": [],
         "reference_videos": [],
+        "audio_assets": [],
+        "available_version_files": [],
+        "canvas_layout": {},
         "videos": {"finals": [], "clips": [], "qa_sheets": []},
         "video_scripts": [],
         **catalog,
@@ -384,7 +431,7 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
 def _extract_filename(query: dict[str, list[str]], headers: Any, default: str) -> str:
     from_query = query.get("filename", [None])[0]
     if from_query:
-        return unquote(from_query)
+        return from_query
     raw_header = headers.get("X-Filename")
     if raw_header:
         return unquote(raw_header)
@@ -398,6 +445,148 @@ def _resolve_slug(requested: str | None, default_slug: str | None, projects_root
         return default_slug
     existing = list_projects(projects_root)
     return existing[0]["slug"] if existing else None
+
+
+UPLOAD_TYPES = {
+    "upload-moodboard": ("reference/moodboard", IMAGE_EXTS, "moodboard.png", MAX_UPLOAD_BYTES),
+    "upload-audio": ("assets/audio", AUDIO_EXTS, "voice.wav", MAX_UPLOAD_BYTES),
+    "upload-video": ("out", VIDEO_EXTS, "video.mp4", MAX_REF_VIDEO_BYTES),
+    "upload-reference": ("reference", VIDEO_EXTS, "reference.mp4", MAX_REF_VIDEO_BYTES),
+}
+
+
+CONTACT_META = "reference/contact/frames_meta.json"
+CONTACT_IMAGE = re.compile(r"reference/contact/(?:frames/frame_\d+|contact_sheet)(?:_\d+)*\.jpg")
+
+
+def _contact_files(meta: dict) -> list[str]:
+    files = [*(frame["file"] for frame in meta["frames"]), *meta["contact_sheets"]]
+    if any(not isinstance(rel, str) or not CONTACT_IMAGE.fullmatch(rel) for rel in files):
+        raise ManifestError("接触表包含无效路径")
+    return list(dict.fromkeys(files))
+
+
+def _publish_contact_sheets(root: Path, staged: Path, result: dict) -> None:
+    """Replace only previously registered outputs, leaving hand-added images and notes alone."""
+    ledger = sandbox_path(root, CONTACT_META)
+    new_ledger = staged / CONTACT_META
+    meta = json.loads(new_ledger.read_text(encoding="utf-8"))
+    old = set(_contact_files(json.loads(ledger.read_text(encoding="utf-8")))) if ledger.exists() else set()
+    files: dict[str, str] = {}
+    reserved = set()
+    for rel in _contact_files(meta):
+        target = rel
+        index = 2
+        while target in reserved or (target not in old and sandbox_path(root, target).exists()):
+            original = Path(rel)
+            target = original.with_name(f"{original.stem}_{index}{original.suffix}").as_posix()
+            index += 1
+        files[rel] = target
+        reserved.add(target)
+    for frame in meta["frames"]:
+        frame["file"] = files[frame["file"]]
+    meta["contact_sheets"] = [files[rel] for rel in meta["contact_sheets"]]
+    atomic_write_json(new_ledger, meta)
+    files[CONTACT_META] = CONTACT_META
+    if ledger.exists():
+        old.add(CONTACT_META)
+    backup = staged.parent / ".previous"
+    backup.mkdir()
+    moved = {}
+    installed = []
+    try:
+        for rel in sorted(old):
+            src = sandbox_path(root, rel)
+            if src.exists():
+                dest = backup / str(len(moved))
+                src.rename(dest)
+                moved[src] = dest
+        for rel, destination in files.items():
+            dest = sandbox_path(root, destination)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            (staged / rel).rename(dest)
+            installed.append(dest)
+    except (OSError, ValueError):
+        for path in reversed(installed):
+            path.unlink()
+        for path, saved in moved.items():
+            saved.rename(path)
+        raise
+    result.update(contact_sheets=meta["contact_sheets"], contact_sheet=meta["contact_sheets"][0])
+
+
+def _delete_asset(slug: str, relative: str, projects_root: Path | None) -> None:
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        root = project_dir(slug, projects_root)
+        if not isinstance(relative, str) or not relative.startswith(("reference/", "assets/audio/", "out/")):
+            raise ManifestError("仅支持清理对标素材、角色干声与输出文件")
+        parts = relative.split("/")
+        if not all(valid_component(part) for part in parts):
+            raise ManifestError("素材路径无效")
+        target = sandbox_path(root, relative)
+        if not target.is_file():
+            raise ManifestError("找不到要删除的素材文件")
+        changed = False
+        for actor in data["entities"]["actors"].values():
+            voice = actor.get("voice_profile") or {}
+            if os.path.normcase(voice.get("ref_audio_path") or "") == os.path.normcase(relative):
+                voice["ref_audio_path"] = None
+                changed = True
+        for unit in data["units"].values():
+            aux = unit.get("aux_inputs") or []
+            kept = [item for item in aux if os.path.normcase(item) != os.path.normcase(relative)]
+            if len(kept) != len(aux):
+                unit["aux_inputs"] = kept
+                changed = True
+        if parts[0] == "out" and target.suffix.lower() in VIDEO_EXTS:
+            clip_id = f"{parts[1]}/{target.stem}" if len(parts) > 2 else target.stem
+            reviews = data.get("video_reviews", {})
+            if reviews.pop(clip_id, None) is not None:
+                changed = True
+            # Older projects keyed reviews by stem alone.
+            if target.stem in reviews and not any(
+                p != target and p.stem == target.stem and p.suffix.lower() in VIDEO_EXTS
+                for p in (root / "out").rglob("*") if p.is_file()
+            ):
+                del reviews[target.stem]
+                changed = True
+        ledger = None
+        updated_meta = None
+        if (len(parts) == 2 and parts[0] == "reference" and target.suffix.lower() in VIDEO_EXTS) or CONTACT_IMAGE.fullmatch(relative):
+            ledger = sandbox_path(root, CONTACT_META)
+            if ledger.is_file():
+                try:
+                    original = json.loads(ledger.read_text(encoding="utf-8"))
+                    _contact_files(original)
+                except (ValueError, KeyError, TypeError):
+                    original = None
+                if original is not None:
+                    updated_meta = dict(original)
+                    if relative == "reference/" + str(original.get("source_video")):
+                        updated_meta["source_video"] = None
+                    if relative in original.get("contact_sheets", []):
+                        updated_meta["contact_sheets"] = [f for f in original["contact_sheets"] if f != relative]
+                    frames = [f for f in original.get("frames", []) if f.get("file") != relative]
+                    if len(frames) != len(original.get("frames", [])):
+                        updated_meta.update(frames=frames, frame_count=len(frames))
+                    if updated_meta == original:
+                        updated_meta = None
+        with tempfile.TemporaryDirectory(dir=target.parent, prefix=".delete-") as staging:
+            hidden = Path(staging) / target.name
+            target.rename(hidden)
+            previous_meta = Path(staging) / ".previous-meta"
+            try:
+                if updated_meta is not None:
+                    ledger.rename(previous_meta)
+                    atomic_write_json(ledger, updated_meta)
+                if changed:
+                    save_manifest(slug, data, projects_root)
+            except OSError:
+                if previous_meta.exists():
+                    previous_meta.replace(ledger)
+                hidden.rename(target)
+                raise
 
 
 def find_available_port(host: str, start_port: int, span: int = 25) -> int:
@@ -415,8 +604,10 @@ def find_available_port(host: str, start_port: int, span: int = 25) -> int:
 
 
 def _handler(default_slug: str | None, projects_root: Path | None, registry_root: Path | None):
+    reference_jobs: dict[str, object] = {}
+
     class Handler(BaseHTTPRequestHandler):
-        server_version = "NB-AI-VEDIO/1.0"
+        server_version = "NB-AI-VEDIO/2.0"
 
         def log_message(self, fmt: str, *args: Any) -> None:
             return
@@ -425,6 +616,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
             body = json.dumps(data, ensure_ascii=False).encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
             if not head_only:
@@ -433,17 +625,117 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
         def _error(self, status: int, message: str, head_only: bool = False) -> None:
             self._json({"error": message}, status, head_only=head_only)
 
-        def _body(self, allow_empty: bool = False, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
+        def _body_length(self, allow_empty: bool = False, max_bytes: int = MAX_UPLOAD_BYTES) -> int:
             try:
                 length = int(self.headers.get("Content-Length", "0"))
             except ValueError as exc:
                 raise ManifestError("Invalid Content-Length") from exc
             if allow_empty and length == 0:
-                return b""
+                return 0
             if length <= 0 or length > max_bytes:
                 limit_mib = max(1, max_bytes // (1024 * 1024))
                 raise ManifestError(f"Body size must be between 1 byte and {limit_mib} MiB")
-            return self.rfile.read(length)
+            return length
+
+        def _body(self, allow_empty: bool = False, max_bytes: int = MAX_UPLOAD_BYTES) -> bytes:
+            length = self._body_length(allow_empty, max_bytes)
+            data = self.rfile.read(length)
+            if len(data) != length:
+                raise ManifestError("上传中断，请重新选择文件")
+            return data
+
+        def _upload_media(self, kind: str, query: dict[str, list[str]]) -> None:
+            slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+            if not slug:
+                raise ManifestError("请先新建或选择一个剧目")
+            directory, extensions, default_name, limit = UPLOAD_TYPES[kind]
+            name = _extract_filename(query, self.headers, default_name)
+            if not valid_component(name) or Path(name).suffix.lower() not in extensions:
+                raise ManifestError("文件名或格式无效，支持 " + " / ".join(sorted(extensions)))
+            group = query.get("group", [""])[0] if kind == "upload-video" else ""
+            if group:
+                if not valid_component(group) or not visible_output(Path(group)):
+                    raise ManifestError("视频分组名称无效")
+                directory += "/" + group
+            if kind == "upload-video" and not visible_output(Path(name)):
+                raise ManifestError("视频文件名不可使用归档前缀")
+            length = self._body_length(max_bytes=limit)
+            root = project_dir(slug, projects_root)
+            with MANIFEST_LOCK:
+                manifest = load_manifest(slug, projects_root)
+                created = manifest["project"].get("created_at")
+                actor_id = query.get("actor_id", [""])[0] if kind == "upload-audio" else ""
+                if actor_id and actor_id not in manifest["entities"]["actors"]:
+                    raise ManifestError("未找到要绑定干声的角色")
+
+            # Stage on the same filesystem as the project, without holding the lock while
+            # the browser transfers a large video or exposing a partial file to the gallery.
+            with tempfile.TemporaryDirectory(prefix=".upload-", dir=root.parent) as staging:
+                staged = Path(staging) / "upload"
+                with staged.open("wb") as dest:
+                    remaining = length
+                    while remaining:
+                        chunk = self.rfile.read(min(1024 * 1024, remaining))
+                        if not chunk:
+                            raise ManifestError("上传中断，请重新选择文件")
+                        dest.write(chunk)
+                        remaining -= len(chunk)
+                if kind == "upload-reference":
+                    # The isolated decoder input also lets Windows rename/delete the project
+                    # while FFmpeg has the media open.
+                    source_dir = Path(staging) / ".source"
+                    source_dir.mkdir()
+                    shutil.copyfile(staged, source_dir / name)
+                    decoder_input = source_dir / name
+                with MANIFEST_LOCK:
+                    current = load_manifest(slug, projects_root)["project"]
+                    if current.get("created_at") != created:
+                        raise ManifestError("上传期间剧目已更换，请重新进入剧目")
+                    folder = sandbox_path(root, directory)
+                    folder.mkdir(parents=True, exist_ok=True)
+                    taken = {p.name.casefold() for p in folder.iterdir()}
+                    taken_clips = {Path(n).stem for n in taken if Path(n).suffix in VIDEO_EXTS}
+                    base = Path(name)
+                    index = 2
+                    while name.casefold() in taken or (kind == "upload-video" and Path(name).stem.casefold() in taken_clips):
+                        name = f"{base.stem}_{index}{base.suffix}"
+                        index += 1
+                    relative = f"{directory}/{name}"
+                    target = sandbox_path(root, relative)
+                    staged.replace(target)
+                    result = {"file": relative, "name": name, "size_bytes": length}
+                    if actor_id:
+                        try:
+                            bind_actor_audio(slug, actor_id, relative, projects_root)
+                        except (ManifestError, OSError):
+                            target.unlink()
+                            raise
+                    if kind == "upload-reference":
+                        job = reference_jobs[slug] = object()
+                        identity = target.stat()
+                if kind == "upload-reference":
+                    # FFmpeg works outside the lock. Use the completed upload's identity
+                    # and generation when publishing so a late job cannot undo a newer one.
+                    try:
+                        if decoder_input.name != name:
+                            decoder_input = decoder_input.rename(source_dir / name)
+                        intake = intake_reference(slug, decoder_input, projects_root=Path(staging))
+                        if intake.get("status") == "ok":
+                            with MANIFEST_LOCK:
+                                active = load_manifest(slug, projects_root)["project"]
+                                if (reference_jobs.get(slug) is job and active.get("created_at") == created
+                                        and os.path.samestat(identity, sandbox_path(root, relative).stat())):
+                                    _publish_contact_sheets(root, Path(staging) / slug, intake)
+                                else:
+                                    intake = {"status": "error", "message": "对标素材已更新，本次拉片结果已跳过。"}
+                    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+                        intake = {"status": "error", "message": "未能生成接触表，原有拉片记录已保留。"}
+                    finally:
+                        with MANIFEST_LOCK:
+                            if reference_jobs.get(slug) is job:
+                                del reference_jobs[slug]
+                    result["intake"] = intake
+            self._json(result, HTTPStatus.CREATED)
 
         def _serve_project_file(self, slug: str, relative: str, head_only: bool = False) -> None:
             base = project_dir(slug, projects_root).resolve()
@@ -523,9 +815,23 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     self.wfile.write(body)
                 return
             if parsed.path == "/api/projects":
-                catalog = _catalog_meta(projects_root, registry_root)
-                active = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
+                with MANIFEST_LOCK:
+                    catalog = _catalog_meta(projects_root, registry_root)
+                active = query.get("project", [None])[0] or default_slug
+                if not active and catalog["projects"]:
+                    active = catalog["projects"][0]["slug"]
                 self._json({**catalog, "active_slug": active}, head_only=head_only)
+                return
+            if parsed.path == "/api/revision":
+                try:
+                    slug = query.get("project", [None])[0]
+                    with MANIFEST_LOCK:
+                        exists = (sandbox_path(project_dir(slug, projects_root), "manifest.json").is_file()
+                                  if slug else None)
+                        result = {"revision": _fingerprint(_inventories(slug, projects_root), slug), "project_exists": exists}
+                    self._json(result, head_only=head_only)
+                except (ValueError, OSError) as exc:
+                    self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
                 return
             if parsed.path == "/api/state":
                 try:
@@ -534,7 +840,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         self._json(build_empty_state(projects_root, registry_root), head_only=head_only)
                         return
                     self._json(build_state(target_slug, projects_root, registry_root), head_only=head_only)
-                except ManifestError as exc:
+                except (ValueError, OSError) as exc:
                     self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
                 return
             if parsed.path == "/api/export-bundle":
@@ -592,15 +898,19 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
             try:
+                origin = self.headers.get("Origin")
+                if origin and urlparse(origin).netloc != self.headers.get("Host"):
+                    self._error(HTTPStatus.FORBIDDEN, "请从本机暗房页面提交修改")
+                    return
                 if parsed.path == "/api/projects":
                     payload = json.loads(self._body().decode("utf-8"))
                     title = str(payload.get("title") or "").strip()
                     if not title:
                         raise ManifestError("请填写短片片名")
-                    slug = str(payload.get("slug") or "").strip() or generate_project_slug(title, projects_root)
                     platform = str(payload.get("platform") or "douyin-9x16")
                     image_model = str(payload.get("image_model") or "seedream-5.5")
                     with MANIFEST_LOCK:
+                        slug = str(payload.get("slug") or "").strip() or generate_project_slug(title, projects_root)
                         data = init_project(
                             slug,
                             title,
@@ -610,6 +920,42 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                             registry_root=registry_root,
                         )
                     self._json({"slug": slug, "project": data["project"]}, HTTPStatus.CREATED)
+                    return
+
+                if parsed.path in {"/api/projects/rename", "/api/projects/delete", "/api/delete-asset", "/api/canvas-layout"}:
+                    payload = json.loads(self._body().decode("utf-8"))
+                    if not isinstance(payload, dict):
+                        raise ManifestError("请求内容无效")
+                    slug = payload.get("project") or payload.get("slug") or query.get("project", [None])[0]
+                    if not slug and parsed.path in {"/api/delete-asset", "/api/canvas-layout"}:
+                        slug = default_slug
+                    if not slug:
+                        raise ManifestError("请选择要操作的剧目")
+                    if parsed.path == "/api/projects/rename":
+                        data = rename_project(slug, payload.get("title"), projects_root)
+                        result = {"slug": slug, "project": data["project"]}
+                    elif parsed.path == "/api/projects/delete":
+                        delete_project(slug, projects_root)
+                        result = {"deleted": True, "slug": slug}
+                    elif parsed.path == "/api/delete-asset":
+                        relative = payload.get("file")
+                        _delete_asset(slug, relative, projects_root)
+                        result = {"deleted": True, "file": relative}
+                    else:
+                        with MANIFEST_LOCK:
+                            load_manifest(slug, projects_root)
+                            root = project_dir(slug, projects_root)
+                            if "layout" in payload:
+                                layout = _canvas_layout(payload["layout"])
+                                atomic_write_json(sandbox_path(root, ".canvas_layout.json"), layout)
+                            else:
+                                layout = _read_canvas_layout(root)
+                            result = {"canvas_layout": layout}
+                    self._json(result)
+                    return
+
+                if parsed.path.removeprefix("/api/") in UPLOAD_TYPES and parsed.path.startswith("/api/"):
+                    self._upload_media(parsed.path.removeprefix("/api/"), query)
                     return
 
                 if parsed.path == "/api/script":
@@ -681,38 +1027,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     body = self._body()
                     relative = attach_markup_bytes(target_slug, unit_id, body, filename, projects_root)
                     self._json({"file": relative}, HTTPStatus.CREATED)
-                    return
-
-                if parsed.path == "/api/upload-reference":
-                    target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
-                    if not target_slug:
-                        raise ManifestError("请先新建或选择一个剧目")
-                    raw_name = _extract_filename(query, self.headers, "reference.mp4")
-                    safe_name = Path(raw_name.replace("\\", "/")).name.strip()
-                    if not safe_name or safe_name in {".", ".."}:
-                        safe_name = "reference.mp4"
-                    suffix = Path(safe_name).suffix.lower()
-                    if suffix not in VIDEO_EXTS:
-                        raise ManifestError("仅支持上传 mp4 / mov / webm / mkv 格式对标视频")
-                    body = self._body(max_bytes=MAX_REF_VIDEO_BYTES)
-                    root = project_dir(target_slug, projects_root)
-                    ref_dir = root / "reference"
-                    ref_dir.mkdir(parents=True, exist_ok=True)
-                    target_path = ref_dir / safe_name
-                    target_path.write_bytes(body)
-                    try:
-                        intake_res = intake_reference(target_slug, target_path, projects_root=projects_root)
-                    except ManifestError as exc:
-                        intake_res = {"status": "error", "message": str(exc)}
-                    self._json(
-                        {
-                            "file": target_path.relative_to(root).as_posix(),
-                            "name": safe_name,
-                            "size_bytes": len(body),
-                            "intake": intake_res,
-                        },
-                        HTTPStatus.CREATED,
-                    )
                     return
 
                 if parsed.path == "/api/review":
@@ -863,7 +1177,7 @@ def _collect_bundle_files(root: Path, state: dict[str, Any]) -> list[str]:
         for aux in unit.get("aux_inputs") or []:
             if aux:
                 rels.add(str(aux))
-    for group_key in ("moodboard", "contact_sheets", "reference_videos"):
+    for group_key in ("moodboard", "contact_sheets", "reference_videos", "audio_assets"):
         for item in state.get(group_key) or []:
             if item.get("file"):
                 rels.add(str(item["file"]))
@@ -898,7 +1212,7 @@ def export_bundle(slug: str, projects_root: Path | None = None, registry_root: P
     target = exports_dir / f"{slug}_review_bundle.zip"
     tmp = exports_dir / f".{slug}_review_bundle.zip.tmp"
 
-    media_exts = IMAGE_EXTS | VIDEO_EXTS | {".zip", ".gz", ".mp3", ".aac", ".m4a"}
+    media_exts = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS | {".zip", ".gz"}
     with zipfile.ZipFile(tmp, "w") as zf:
         zf.writestr("index.html", html.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
         zf.writestr(
@@ -1031,6 +1345,7 @@ def export_artifact(
 
     embedded_assets: dict[str, str] = {}
     embedded_videos = 0
+    embedded_audio = 0
     with tempfile.TemporaryDirectory(prefix="nb_artifact_") as tmp:
         tmp_dir = Path(tmp)
         for rel, max_w in sorted(image_rels.items()):
@@ -1038,6 +1353,13 @@ def export_artifact(
             if cand == resolved_root or resolved_root not in cand.parents or not cand.is_file():
                 continue
             embedded_assets[rel] = _encode_image_data_uri(cand, max_width=max_w, ffmpeg_bin=ffmpeg_bin, tmp_dir=tmp_dir)
+        for item in state.get("audio_assets", []):
+            rel = item["file"]
+            cand = sandbox_path(directory, rel)
+            mime = mimetypes.guess_type(cand.name)[0] or "application/octet-stream"
+            encoded = base64.b64encode(cand.read_bytes()).decode("ascii")
+            embedded_assets[rel] = f"data:{mime};base64,{encoded}"
+            embedded_audio += 1
         if include_final_video:
             for fin in (videos.get("finals") or [])[:1]:
                 rel = str(fin.get("file") or "")
@@ -1061,7 +1383,8 @@ def export_artifact(
         "status": "exported",
         "file": str(target),
         "size_bytes": target.stat().st_size,
-        "embedded_images": len(embedded_assets) - embedded_videos,
+        "embedded_images": len(embedded_assets) - embedded_videos - embedded_audio,
+        "embedded_audio": embedded_audio,
         "embedded_videos": embedded_videos,
     }
 

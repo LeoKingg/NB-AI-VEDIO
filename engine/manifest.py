@@ -11,13 +11,13 @@ from threading import RLock
 from typing import Any, Iterable
 
 from .registry import REGISTRY_ROOT, load_models, load_platforms
+from .media import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, Inventory, is_plain, project_inventory, valid_component, visible_output
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PROJECTS_ROOT = REPO_ROOT / "projects"
 SLUG_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")
 UNIT_ID_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_-]|\.(?!\.)){0,62}[A-Za-z0-9_-]?$")
-VIDEO_CLIP_ID_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_/-]|\.(?!\.)){0,94}[A-Za-z0-9_-]?$")
 ENTITY_GROUPS = {"actors", "spaces", "props"}
 VALID_REVIEW_STATUSES = {"approved", "revise", "fallback"}
 VALID_VIDEO_REVIEW_STATUSES = {"pending", "approved", "revise", "reshoot"}
@@ -41,9 +41,25 @@ def validate_unit_id(unit_id: str) -> str:
 
 
 def project_dir(slug: str, projects_root: Path | None = None) -> Path:
-    if not SLUG_RE.fullmatch(slug):
+    if not isinstance(slug, str) or not SLUG_RE.fullmatch(slug) or not valid_component(slug):
         raise ManifestError("Project slug must contain only letters, numbers, '_' or '-'")
-    return (projects_root or PROJECTS_ROOT) / slug
+    root = (projects_root or PROJECTS_ROOT).resolve()
+    return sandbox_path(root, slug)
+
+
+def sandbox_path(root: Path, relative: str) -> Path:
+    """Require a literal project-relative path, without symlink/junction aliases."""
+    parts = relative.split("/")
+    if not parts or any(part in ("", ".", "..") or "\\" in part or ":" in part for part in parts):
+        raise ManifestError("路径必须位于当前剧目内")
+    target = root.resolve()
+    for part in parts:
+        target = target / part
+        if not is_plain(target):
+            raise ManifestError("路径包含链接，无法读写")
+    if target.resolve() != target:
+        raise ManifestError("路径超出剧目目录")
+    return target
 
 
 def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
@@ -81,7 +97,7 @@ def atomic_write_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def manifest_path(slug: str, projects_root: Path | None = None) -> Path:
-    return project_dir(slug, projects_root) / "manifest.json"
+    return sandbox_path(project_dir(slug, projects_root), "manifest.json")
 
 
 def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any]:
@@ -162,37 +178,116 @@ def generate_project_slug(title: str = "", projects_root: Path | None = None) ->
     return candidate
 
 
-def list_projects(projects_root: Path | None = None) -> list[dict[str, Any]]:
+def project_directories(projects_root: Path | None = None) -> Iterable[Path]:
     root = projects_root or PROJECTS_ROOT
-    if not root.exists():
-        return []
-    items: list[dict[str, Any]] = []
-    for child in sorted(root.iterdir()):
-        if not child.is_dir() or not SLUG_RE.fullmatch(child.name):
+    for child in sorted(root.iterdir()) if root.is_dir() else ():
+        if not SLUG_RE.fullmatch(child.name) or not valid_component(child.name) or not is_plain(child):
             continue
         mpath = child / "manifest.json"
-        if not mpath.is_file():
-            continue
+        if is_plain(mpath) and mpath.is_file():
+            yield child
+
+
+def _gallery_progress(root: Path, data: dict[str, Any], files: Inventory) -> dict[str, Any]:
+    # A shot may contain multiple keyframes. All its slots must be approved.
+    shots: dict[tuple[str, str], list[bool]] = {}
+    covers: list[tuple[int, int, str]] = []
+    for uid, unit in data.get("units", {}).items():
+        approved = unit.get("approved_version") if unit.get("review_status") == "approved" and not unit.get("dirty") else None
+        has_approved = False
+        for record in unit.get("versions") or []:
+            rel = str(record.get("file") or "").replace("\\", "/")
+            if rel not in files or Path(rel).suffix.lower() not in IMAGE_EXTS:
+                continue
+            approved_record = bool(approved and approved == record.get("version"))
+            has_approved |= approved_record
+            priority = 3 if approved_record and uid == "HERO-LOOKDEV" else 2 if approved_record else 1
+            covers.append((priority, files[rel][0], rel))
+        if unit.get("layer") == "shot" and unit.get("kind", "image") == "image":
+            key = (normalize_act_id(unit.get("act")) or "", str(unit.get("shot_id") or uid))
+            shots.setdefault(key, []).append(has_approved)
+    video_count = ref_count = 0
+    for rel, (stamp, _) in files.items():
+        path = Path(rel)
+        if path.suffix.lower() in VIDEO_EXTS:
+            if path.parts[0] == "out" and visible_output(Path(*path.parts[1:])):
+                video_count += 1
+            elif path.parent.as_posix() == "reference":
+                ref_count += 1
+        elif path.suffix.lower() in IMAGE_EXTS:
+            if rel.startswith("assets/generated/"):
+                covers.append((1, stamp, rel))
+            elif path.parent.as_posix() == "reference/moodboard":
+                covers.append((0, stamp, rel))
+            elif path.parent.as_posix() == "reference/contact" and path.name.startswith("contact_sheet"):
+                covers.append((-1, stamp, rel))
+    latest = max((stamp for stamp, _ in files.values()), default=0)
+    return {
+        "cover_file": max(covers)[2] if covers else None,
+        "shot_count": len(shots),
+        "approved_shots": sum(all(slots) for slots in shots.values()),
+        "video_count": video_count,
+        "ref_video_count": ref_count,
+        "phase4_ready": phase4_status(data, project_root=root)[0],
+        "updated_at": datetime.fromtimestamp(latest / 1e9, timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+
+
+def list_projects(projects_root: Path | None = None, *, inventories: dict[str, Inventory] | None = None) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    for child in project_directories(projects_root):
         try:
-            data = json.loads(mpath.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
-        if not isinstance(data, dict) or data.get("schema_version") != "1.0":
+            data = load_manifest(child.name, projects_root)
+        except (OSError, ManifestError):
             continue
         proj = data.get("project") or {}
         items.append(
             {
-                "slug": str(proj.get("slug") or child.name),
+                "slug": child.name,
                 "title": str(proj.get("title") or child.name),
                 "platform": str(proj.get("platform") or "douyin-9x16"),
                 "default_image_model": str(proj.get("default_image_model") or "seedream-5.5"),
                 "script_locked": bool(proj.get("script_locked")),
                 "unit_count": len(data.get("units") or {}),
                 "created_at": str(proj.get("created_at") or ""),
+                **_gallery_progress(child, data, project_inventory(child) if inventories is None else inventories.get(child.name, {})),
             }
         )
-    items.sort(key=lambda item: (item["created_at"], item["slug"]), reverse=True)
+    items.sort(key=lambda item: (item["updated_at"], item["slug"]), reverse=True)
     return items
+
+
+def rename_project(slug: str, title: str, projects_root: Path | None = None) -> dict[str, Any]:
+    if not isinstance(title, str) or not title.strip():
+        raise ManifestError("请填写剧目名称")
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        data["project"]["title"] = title.strip()
+        save_manifest(slug, data, projects_root)
+        return data
+
+
+def delete_project(slug: str, projects_root: Path | None = None) -> None:
+    with MANIFEST_LOCK:
+        load_manifest(slug, projects_root)
+        root = project_dir(slug, projects_root)
+        # Detach the whole project in one filesystem operation before removing its contents.
+        with tempfile.TemporaryDirectory(prefix=".deleted-", dir=root.parent) as staging:
+            root.rename(Path(staging) / slug)
+
+
+def bind_actor_audio(slug: str, actor_id: str, relative: str, projects_root: Path | None = None) -> dict[str, Any]:
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        actor = data["entities"]["actors"].get(validate_unit_id(actor_id))
+        if actor is None:
+            raise ManifestError("未找到要绑定干声的角色")
+        file = sandbox_path(project_dir(slug, projects_root), relative)
+        if not relative.startswith("assets/audio/") or file.suffix.lower() not in AUDIO_EXTS or not file.is_file():
+            raise ManifestError("未找到剧目干声文件")
+        actor.setdefault("voice_profile", {"tone_notes": ""})["ref_audio_path"] = relative
+        save_manifest(slug, data, projects_root)
+        return data
 
 
 def init_project(
@@ -721,7 +816,7 @@ def set_video_review(
     projects_root: Path | None = None,
 ) -> dict[str, Any]:
     cleaned_id = str(clip_id or "").strip().strip("/")
-    if not cleaned_id or not VIDEO_CLIP_ID_RE.fullmatch(cleaned_id) or ".." in cleaned_id:
+    if not cleaned_id or not all(valid_component(part) for part in cleaned_id.split("/")):
         raise ManifestError(f"Invalid video clip id: {clip_id!r}")
     if status not in VALID_VIDEO_REVIEW_STATUSES:
         raise ManifestError(f"Invalid video review status: {status}")
