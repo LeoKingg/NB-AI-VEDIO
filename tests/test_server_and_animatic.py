@@ -619,6 +619,188 @@ class ServerTests(unittest.TestCase):
         ):
             self.assertIn(token, html)
 
+    def test_entry_a_v21_darkroom_ui_and_http_workflow(self):
+        from copy import deepcopy
+        from tests.test_reference_breakdown_v2 import SAMPLE_BREAKDOWN_V21_JSON
+
+        html = self.request("/").read().decode("utf-8")
+        for token in (
+            "bd-table-section",
+            "bdEvidenceCard",
+            "bdFactConfirmForm",
+            "confirmBreakdownFactsUi",
+            "jumpToShotInBreakdown",
+            "bdMdDivergedBanner",
+            "replicaLinkageBox",
+            "applyReferenceDirection",
+            "saveReplicaConfig",
+            "updateDecisionField",
+            "confirmReplicaBtn",
+            "saveReplicaDraftBtn",
+            "wsStalenessBanner",
+            "wsBlueprintConfirmBar",
+            "confirmOutlineUi",
+            "confirmOutlineBtn",
+            "wsSemanticReviewBox",
+            "renderSemanticReviewPanel",
+            ".adapt-dir-grid",
+            ".ws-bp-gate",
+            ".ws-semantic-grid",
+        ):
+            self.assertIn(token, html)
+
+        created = self.post_json("/api/projects", slug="entry_a_http", title="入口A端到端测试")
+        self.assertEqual("entry_a_http", created["slug"])
+        q_up = urllib.parse.urlencode({"project": "entry_a_http", "filename": "ref_v21.mp4"})
+        with self.request(f"/api/upload-reference?{q_up}", b"fake-video-v21", method="POST") as resp:
+            uploaded = json.load(resp)
+        ref_file = uploaded["file"]
+
+        # 1) Save V2.1 breakdown with missing core evidence -> must degrade honestly.
+        bd_missing = deepcopy(SAMPLE_BREAKDOWN_V21_JSON)
+        bd_missing["core_diagnosis"]["evidence_coverage"]["audio_listened"] = "no"
+        bd_missing["core_diagnosis"]["evidence_coverage"]["missing_affects_core_plot"] = True
+        bd_missing["core_diagnosis"]["evidence_coverage"]["unconfirmed_items"] = ["00:18 关键台词待核对"]
+        saved_bd = self.post_json("/api/reference-breakdown-save", project="entry_a_http", file=ref_file, breakdown=bd_missing)
+        self.assertEqual("needs_evidence", saved_bd["breakdown"]["review_status"])
+        self.assertFalse(saved_bd["validation"]["evidence_complete"])
+
+        # 2) Direct Markdown edit triggers divergence warning without mutating JSON.
+        md_res = self.post_json(
+            "/api/reference-breakdown-save",
+            project="entry_a_http",
+            file=ref_file,
+            markdown="# 手工改写的 Markdown 笔记\n\n仅用于阅读，不反向同步 JSON。\n",
+        )
+        self.assertTrue(md_res["markdown_diverged"])
+        self.assertTrue(md_res["warning"])
+        q_bd = urllib.parse.urlencode({"project": "entry_a_http", "file": ref_file})
+        read_bd = json.load(self.request(f"/api/reference-breakdown?{q_bd}"))
+        self.assertTrue(read_bd["markdown_diverged"])
+        self.assertTrue(read_bd["warning"])
+
+        # 3) Explicit creator fact confirmation restores evidence_complete & re-syncs markdown.
+        confirmed_bd = self.post_json(
+            "/api/reference-breakdown-save",
+            project="entry_a_http",
+            file=ref_file,
+            action="confirm_facts",
+            supplement_note="已亲耳核对原片 00:18 关键台词为“先拍你们的吧”。",
+            mark_confirmed=True,
+        )
+        self.assertTrue(confirmed_bd["breakdown"]["core_diagnosis"]["evidence_coverage"]["creator_fact_confirmed"])
+        self.assertTrue(confirmed_bd["validation"]["evidence_complete"])
+        self.assertFalse(confirmed_bd["markdown_diverged"])
+
+        # 4) Apply direction preserves custom decision unless overwrite_custom=True.
+        first_dir_id = confirmed_bd["breakdown"]["adaptation_blueprint"]["directions"][0]["id"]
+        first_dec_id = confirmed_bd["breakdown"]["adaptation_blueprint"]["decision_menu"][0]["decision_id"]
+        applied = self.post_json(
+            "/api/reference-replica",
+            project="entry_a_http",
+            action="apply_direction",
+            reference=ref_file,
+            direction_id=first_dir_id,
+            decision_selections={
+                first_dec_id: {"action": "custom", "selected_option_id": "", "custom_value": "我的原创自定义设定", "note": ""}
+            },
+            overwrite_custom=False,
+        )
+        self.assertIn(first_dec_id, applied["preserved_custom_ids"])
+        self.assertEqual("我的原创自定义设定", applied["decision_selections"][first_dec_id]["custom_value"])
+
+        # 5) Save config (unconfirmed) then explicitly confirm -> routes to Step 2 blueprint.
+        cfg_saved = self.post_json(
+            "/api/reference-replica",
+            project="entry_a_http",
+            action="save_config",
+            reference=ref_file,
+            profile="reskin",
+            selected_direction_id=first_dir_id,
+            decision_selections=applied["decision_selections"],
+            note="保留克制离席节奏，全员换职场夜班设定",
+        )
+        self.assertEqual("configured", cfg_saved["status"])
+        self.assertFalse(cfg_saved["replica"]["creator_confirmed"])
+
+        cfg_confirmed = self.post_json(
+            "/api/reference-replica",
+            project="entry_a_http",
+            action="confirm",
+            reference=ref_file,
+            profile="reskin",
+            selected_direction_id=first_dir_id,
+            decision_selections=applied["decision_selections"],
+            note="保留克制离席节奏，全员换职场夜班设定",
+        )
+        self.assertEqual("confirmed", cfg_confirmed["status"])
+        self.assertEqual(2, cfg_confirmed["next_step"])
+        self.assertTrue(cfg_confirmed["replica"]["is_confirmed_current"])
+
+        # 6) Step 3 bypass before blueprint confirmation is blocked (HTTP 400).
+        with self.assertRaises(urllib.error.HTTPError) as blocked_step3:
+            self.post_json("/api/script-workshop", project="entry_a_http", action="set_step", step=3)
+        self.assertEqual(400, blocked_step3.exception.code)
+
+        # 7) Save & explicitly confirm Step 2 outline, then move to Step 3 and persist semantic review.
+        self.post_json(
+            "/api/script-workshop",
+            project="entry_a_http",
+            action="save_outline",
+            outline={
+                "logline": "夜班值守老工程师三次被挤出庆功合影，第四次独自关灯离开。",
+                "fixed_style_sentence": "写实都市冷青暗部配暖白台灯电影感。",
+                "asset_style_sentence": "纯灰底写实影视定妆质感。",
+                "actors": [{"id": "ACT-01", "name": "周工", "baseline_look": "深蓝工装", "voice_anchor": "低沉平稳"}],
+                "spaces": [{"id": "SPC-01", "name": "夜班机房", "topology_and_lights": "长桌与机柜冷光"}],
+                "props": [{"id": "PRP-01", "name": "旧工牌", "s0": "挂在胸前", "s1": "反扣在控制台"}],
+                "acts": [{"act_id": "01", "title": "第 01 幕", "hook_3s": "相机倒计时嘀声", "ending": "空工位微光", "beats": [{"beat_id": "B01", "phase": "起势", "summary": "庆功合影被挤出画框"}]}],
+            },
+        )
+        confirmed_ws = self.post_json("/api/script-workshop", project="entry_a_http", action="confirm_outline")
+        self.assertTrue(confirmed_ws["outline_confirmation"]["is_current"])
+        step3_ws = self.post_json("/api/script-workshop", project="entry_a_http", action="set_step", step=3)
+        self.assertEqual(3, step3_ws["step"])
+
+        valid_script = (
+            "# 《夜班合影》\n\n"
+            "## 1. 定调卡\n"
+            "- **全片固定风格句：** 写实都市冷青暗部配暖白台灯电影感。\n"
+            "- **纯灰底资产风格句：** 纯灰底写实影视定妆质感。\n\n"
+            "## 2. 人物、空间与道具\n"
+            "| 编号 | 名称 | 说明 |\n|---|---|---|\n"
+            "| ACT-01 | 周工 | 深蓝工装，低沉平稳声线 |\n"
+            "| SPC-01 | 夜班机房 | 独立单空间，冷青机柜与暖白台灯 |\n"
+            "| PRP-01 | 旧工牌 | S0 挂胸前，S1 反扣控制台 |\n\n"
+            "## 3. 分段拍摄剧本\n"
+            "### 第 01 幕：空位\n"
+            "黄金 3 秒钩子：倒计时嘀声响起，周工端着热茶被推到画面边缘。\n\n"
+            "## 4. 参考视频改编对照与确认记录\n"
+            f"已落实改编项 {first_dec_id}，保留期待落空节奏并彻底原创职场夜班设定。\n"
+        )
+        self.post_json("/api/script", project="entry_a_http", content=valid_script)
+        reviewed_ws = self.post_json(
+            "/api/script-workshop",
+            project="entry_a_http",
+            action="save_semantic_review",
+            review={
+                "overall_verdict": "pass",
+                "summary": "原创职场母题成立，情感弧光与道具回收自洽。",
+                "dimensions": [
+                    {"id": "story_completeness", "verdict": "pass", "analysis": "起承转合清晰，旧工牌回收自然。", "evidence_refs": ["第 01 幕", "PRP-01"]},
+                ],
+            },
+        )
+        self.assertEqual("pass", reviewed_ws["semantic_review"]["overall_verdict"])
+
+        # 8) Upstream breakdown edit marks downstream staleness without overwriting saved script.
+        bd_updated = deepcopy(confirmed_bd["breakdown"])
+        bd_updated["core_diagnosis"]["one_liner"] = "更新后的原片一句话片核用于触发下游过期提醒。"
+        self.post_json("/api/reference-breakdown-save", project="entry_a_http", file=ref_file, breakdown=bd_updated)
+        st = json.load(self.request("/api/state?project=entry_a_http"))
+        self.assertTrue(st["script_workshop"]["staleness"]["has_stale"])
+        self.assertIn("《夜班合影》", st["script_pack"]["content"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -12,7 +12,7 @@
    - **macOS**：直接双击仓库里的 [`打开电影暗房_Mac.command`](打开电影暗房_Mac.command)
    - **Windows**：直接双击仓库里的 [`打开电影暗房_Windows.bat`](打开电影暗房_Windows.bat)
    - 在项目大厅选择 **新建原创剧目** 或 **上传对标视频改编**。已有剧目可按片名搜索、按画幅筛选，点封面进入工作台。
-   - 在 **剧本与对标** 上传参考片后，点击 **复制拆解指令** 交给当前对话里的 AI 助手拆解并落盘（报告包含分段看点、逐镜节拍与原创改编方向，暗房自动同步刷新）；也可在三步剧本工坊中审阅蓝图、比对稿件差异并确认 **锁本**。
+   - 在 **剧本与对标** 上传参考片后，点击 **交给 AI 助手拆解** 落盘 V2.1 四张核心表拆解报告（爆款机制与节拍、逐镜视听、故事要素清单、二创改编决策菜单，支持证据诚实降级与人工事实确认）；在改编决策工作台可比较 2–3 套整体方向、逐项选配/自定义并显式确认——原味复刻直进 Step 3，原创二创必经 Step 2 故事蓝图审核确认后再生成完整剧本并展示机械+9 维语义体检，最终确认 **锁本**。
    - 在 **视觉资产库** 整理情绪板、角色干声与参考素材。**创作工作区** 默认展示节点画布，拖入静帧后点击节点即可复制提示词、对比版本、红蓝涂鸦与挑片；切换到 **分镜导演台** 可按幕播放 0 积分预演。
    - 打开 **成片放映厅** 播放视频、亲耳听审、记录返工批注。底部指令条可一键复制当前剧目的下一步任务给对话 AI，后台落盘会自动同步到打开的暗房。
 2. **用大白话在 AI 工具里开拍**
@@ -43,11 +43,14 @@
 ```bash
 python3 studio.py serve --open                                             # 启动本地多剧目暗房并自动打开浏览器
 python3 studio.py init my_short --title "夜雨出租车"                        # 初始化剧目（自动建 shots/ out/ assets/audio/）
-python3 studio.py save-breakdown my_short reference/ref.mp4 --json-file bd.json  # 落盘参考片 5 模块结构化拆解
-python3 studio.py workshop-status my_short                                 # 查看三步剧本工坊状态与交接提示词
+python3 studio.py save-breakdown my_short reference/ref.mp4 --json-file bd.json  # 落盘参考片 V2.1 五模块四表拆解
+python3 studio.py workshop-status my_short                                 # 查看三步剧本工坊状态、过期提示与交接
 python3 studio.py save-outline my_short --json-file outline.json           # 落盘 Step 2 故事蓝图
-python3 studio.py save-script-draft my_short --file draft.md --accept      # 校验并落盘 Step 3 剧本稿
-python3 studio.py init-replica my_short reference/ref.mp4 --profile faithful  # 保存纯文本原片复刻配置
+python3 studio.py confirm-outline my_short                                 # 显式确认 Step 2 蓝图（二创必经）
+python3 studio.py save-script-draft my_short --file draft.md --accept      # 校验并落盘 Step 3 剧本稿（含锁本前门禁）
+python3 studio.py save-script-review my_short --json-file review.json      # 落盘入口 A 9 维语义质量验收
+python3 studio.py init-replica my_short reference/ref.mp4 --profile reskin --confirm  # 保存并确认改编/复刻配置
+python3 studio.py save-linkage-review my_short --json-file linkage.json    # 落盘 9 项改编联动语义审核
 python3 studio.py lock-script my_short                                     # 锁本并自动提取全片固定风格句
 python3 studio.py sync my_short --file projects/my_short/02_act01_storyboard.md
 python3 studio.py lint my_short --mode plan --json                         # 静态规划期预检（不写 PASS）
