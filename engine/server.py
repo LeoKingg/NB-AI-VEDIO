@@ -43,8 +43,11 @@ from .manifest import (
 )
 from .media import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, Inventory, project_inventory, valid_component, visible_output
 from .reference_breakdown import (
+    MARKDOWN_EDIT_WARNING,
     build_agent_breakdown_handoff,
     cleanup_breakdown,
+    confirm_breakdown_facts,
+    is_markdown_diverged,
     list_reference_breakdowns,
     load_breakdown,
     load_evidence,
@@ -745,7 +748,10 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         manifest = load_manifest(slug, projects_root)
                         bd, md = load_breakdown(root, ref_file)
                         ev = load_evidence(root, ref_file)
+                        diverged = is_markdown_diverged(bd, md)
                         result = {
+                            "markdown_diverged": diverged,
+                            "warning": MARKDOWN_EDIT_WARNING if diverged else "",
                             "status": "done" if bd else "idle",
                             "breakdown": bd,
                             "report": md,
@@ -850,12 +856,15 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     payload = json.loads(self._body(max_bytes=512 * 1024))
                     if not isinstance(payload, dict) or not isinstance(payload.get("project"), str) or not isinstance(payload.get("file"), str):
                         raise ManifestError("保存拉片请求无效")
-                    if isinstance(payload.get("breakdown"), dict):
+                    if payload.get("action") == "confirm_facts":
+                        result = confirm_breakdown_facts(payload["project"], payload["file"], str(payload.get("supplement_note") or ""), projects_root=projects_root, resolve_plot_conflict=bool(payload.get("resolve_plot_conflict", False)), mark_confirmed=bool(payload.get("mark_confirmed", True)))
+                    elif isinstance(payload.get("breakdown"), dict):
                         result = save_breakdown(
                             payload["project"],
                             payload["file"],
                             payload["breakdown"],
                             projects_root=projects_root,
+                            review_status=payload.get("review_status") if isinstance(payload.get("review_status"), str) else None,
                         )
                     elif isinstance(payload.get("markdown"), str):
                         result = save_breakdown_markdown(

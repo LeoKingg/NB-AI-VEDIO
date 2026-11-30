@@ -16,6 +16,7 @@ from engine.reference_breakdown import (
     build_agent_breakdown_handoff,
     build_breakdown_llm_prompt,
     cleanup_breakdown,
+    confirm_breakdown_facts,
     is_legacy_breakdown,
     list_reference_breakdowns,
     load_breakdown,
@@ -291,6 +292,16 @@ SAMPLE_BREAKDOWN_V21_JSON = {
                 "timecodes": ["00:00-00:14"],
                 "is_inferred": False,
             },
+            {
+                "element_id": "EL05",
+                "category": "服装与造型",
+                "name": "母亲旧毛衣与碎花围裙 vs 家人节日新衣",
+                "key_traits": "灰旧居家服与鲜亮节日装的阶层/角色分工反差",
+                "story_function": "视觉化体现主角在家中的服务者地位",
+                "evidence_shots": ["S01"],
+                "timecodes": ["00:00-00:06"],
+                "is_inferred": False,
+            },
         ],
     },
     "adaptation_blueprint": {
@@ -401,6 +412,24 @@ SAMPLE_BREAKDOWN_V21_JSON = {
                 "depends_on": ["AD01", "AD02"],
                 "can_delete": False,
             },
+            {
+                "decision_id": "AD04",
+                "dimension": "视觉表达",
+                "sub_dimension": "服化与环境装饰细节",
+                "original_setting": "洗白碎花居家围裙与暖光家用圆桌装饰",
+                "linked_elements": ["EL05", "EL04"],
+                "linked_beats": ["B01"],
+                "options": [
+                    {"option_id": "OPT-1", "label": "深灰布面工服配冷暖反差面馆隔断", "detail": "突出烟火气与手艺人质感"},
+                    {"option_id": "OPT-2", "label": "藏青马甲配老木柜台与台灯暖光", "detail": "强化老巷匠人沉静氛围"},
+                ],
+                "ai_recommended_option": "OPT-1",
+                "ai_recommendation_reason": "外观细节可自由替换且与老面馆方案一致。",
+                "attribute_type": "free_adaptation",
+                "linkage_rules": [],
+                "depends_on": [],
+                "can_delete": True,
+            },
         ],
     },
 }
@@ -445,27 +474,48 @@ class ReferenceBreakdownV2Tests(unittest.TestCase):
         self.assertEqual("期待建立与落空", bd["beats"][0]["retention_mechanisms"][0])
         self.assertEqual("母亲嘴角刚扬起又僵住，眼睑微垂", bd["shots"][0]["expression_micro_acting"])
         self.assertEqual("实际听辨", bd["shots"][0]["sound_evidence_source"])
-        self.assertEqual(4, len(bd["visual_dna_and_subtraction"]["story_elements"]))
+        self.assertEqual(5, len(bd["visual_dna_and_subtraction"]["story_elements"]))
         self.assertEqual("旧碎花围裙", bd["visual_dna_and_subtraction"]["story_elements"][2]["name"])
         self.assertEqual(2, len(bd["adaptation_blueprint"]["directions"]))
         self.assertIn("综合首推", bd["adaptation_blueprint"]["directions"][0]["comparison"]["recommendation_summary"])
-        self.assertEqual(3, len(bd["adaptation_blueprint"]["decision_menu"]))
+        self.assertEqual(4, len(bd["adaptation_blueprint"]["decision_menu"]))
         self.assertEqual("core_narrative_function", bd["adaptation_blueprint"]["decision_menu"][2]["attribute_type"])
+        self.assertEqual("free_adaptation", bd["adaptation_blueprint"]["decision_menu"][3]["attribute_type"])
 
-        # Reload and re-save: zero field loss & deterministic report_version
+        # Reload and re-save: zero field loss & deterministic report_version (stable across non-substantive changes)
         loaded_json, loaded_md = load_breakdown(self.root, self.video)
         self.assertEqual(bd["report_version"], loaded_json["report_version"])
         self.assertEqual(md, loaded_md)
-        resaved = save_breakdown("demo", self.video, loaded_json, projects_root=self.projects, model="antigravity")
+        non_substantive = copy.deepcopy(loaded_json)
+        non_substantive["updated_at"] = "2099-01-01T00:00:00Z"
+        non_substantive["model"] = "other-model-label"
+        non_substantive["focus_note"] = "仅修改备注不影响正文"
+        resaved = save_breakdown(
+            "demo",
+            self.video,
+            non_substantive,
+            projects_root=self.projects,
+            model="other-model-label",
+            review_status="confirmed",
+        )
         self.assertEqual(bd["report_version"], resaved["breakdown"]["report_version"])
+        self.assertEqual("confirmed", resaved["breakdown"]["review_status"])
         self.assertEqual(bd["beats"], resaved["breakdown"]["beats"])
         self.assertEqual(bd["shots"], resaved["breakdown"]["shots"])
         self.assertEqual(bd["visual_dna_and_subtraction"]["story_elements"], resaved["breakdown"]["visual_dna_and_subtraction"]["story_elements"])
         self.assertEqual(bd["adaptation_blueprint"]["decision_menu"], resaved["breakdown"]["adaptation_blueprint"]["decision_menu"])
 
+        # Substantive edit (changing a beat) MUST advance report_version for downstream staleness detection
+        substantive = copy.deepcopy(loaded_json)
+        substantive["beats"][0]["plot_event"] = "母亲端出长寿面却被女儿推开。"
+        resaved_changed = save_breakdown("demo", self.video, substantive, projects_root=self.projects, model="antigravity")
+        self.assertNotEqual(bd["report_version"], resaved_changed["breakdown"]["report_version"])
+        # Restore original for summary check
+        save_breakdown("demo", self.video, loaded_json, projects_root=self.projects, model="antigravity")
+
         summaries = list_reference_breakdowns(self.root, [{"file": self.video, "name": "原片样本.mp4"}])
-        self.assertEqual(4, summaries[self.video]["element_count"])
-        self.assertEqual(3, summaries[self.video]["decision_count"])
+        self.assertEqual(5, summaries[self.video]["element_count"])
+        self.assertEqual(4, summaries[self.video]["decision_count"])
         self.assertFalse(summaries[self.video]["markdown_diverged"])
 
     def test_dual_persistence_and_markdown_edit_divergence_warning(self):
@@ -561,6 +611,50 @@ class ReferenceBreakdownV2Tests(unittest.TestCase):
         ev_codes = {i["code"] for i in norm_blocked["validation"]["evidence_issues"]}
         self.assertIn("CORE_EVIDENCE_MISSING", ev_codes)
         self.assertIn("UNRESOLVED_PLOT_CONFLICT", ev_codes)
+
+        # 3. AI-authored raw JSON MUST NOT bypass core evidence gate by self-setting creator_fact_confirmed=True
+        ai_forged = copy.deepcopy(non_core)
+        ai_forged["review_status"] = "confirmed"
+        ai_forged["core_diagnosis"]["evidence_coverage"]["missing_affects_core_plot"] = True
+        ai_forged["core_diagnosis"]["evidence_coverage"]["creator_fact_confirmed"] = True
+        ai_forged["core_diagnosis"]["evidence_coverage"]["creator_supplement_note"] = "AI自行填入"
+        saved_forged = save_breakdown("demo", self.video, ai_forged, projects_root=self.projects, model="ai-agent")
+        self.assertFalse(saved_forged["breakdown"]["core_diagnosis"]["evidence_coverage"]["creator_fact_confirmed"])
+        self.assertEqual("needs_evidence", saved_forged["breakdown"]["review_status"])
+
+        # 4. Explicit creator confirmation requires non-empty supplement note and re-audits cleanly without fabricating audio_listened
+        with self.assertRaises(ManifestError):
+            confirm_breakdown_facts("demo", self.video, "   ", projects_root=self.projects)
+        confirmed = confirm_breakdown_facts(
+            "demo",
+            self.video,
+            "创作者已亲耳核对原片：女儿在 00:04 说的是‘妈你挡光了’，母亲未回嘴直接放围裙离席。",
+            projects_root=self.projects,
+        )
+        cov_c = confirmed["breakdown"]["core_diagnosis"]["evidence_coverage"]
+        self.assertTrue(cov_c["creator_fact_confirmed"])
+        self.assertEqual("no", cov_c["audio_listened"])
+        self.assertEqual("confirmed", confirmed["breakdown"]["review_status"])
+        self.assertIn("CORE_EVIDENCE_CONFIRMED_BY_CREATOR", {i["code"] for i in confirmed["validation"]["evidence_issues"]})
+
+        # Non-substantive re-save preserves creator_fact_confirmed
+        reloaded_c, _ = load_breakdown(self.root, self.video)
+        reloaded_c["focus_note"] = "仅更新备注"
+        resaved_same = save_breakdown("demo", self.video, reloaded_c, projects_root=self.projects, review_status="confirmed")
+        self.assertTrue(resaved_same["breakdown"]["core_diagnosis"]["evidence_coverage"]["creator_fact_confirmed"])
+        self.assertEqual("confirmed", resaved_same["breakdown"]["review_status"])
+
+        # Substantive change to core facts invalidates creator_fact_confirmed and forces re-confirmation!
+        mutated = copy.deepcopy(reloaded_c)
+        mutated["beats"][0]["plot_event"] = "女儿直接把蛋糕推翻在地，两人大吵一架。"
+        resaved_mut = save_breakdown("demo", self.video, mutated, projects_root=self.projects, review_status="confirmed")
+        cov_m = resaved_mut["breakdown"]["core_diagnosis"]["evidence_coverage"]
+        self.assertFalse(cov_m["creator_fact_confirmed"])
+        self.assertTrue(cov_m["creator_fact_confirmation_invalidated"])
+        self.assertEqual("needs_evidence", resaved_mut["breakdown"]["review_status"])
+        mut_codes = {i["code"] for i in resaved_mut["validation"]["evidence_issues"]}
+        self.assertIn("CORE_EVIDENCE_CONFIRMATION_STALE", mut_codes)
+        self.assertIn("CORE_EVIDENCE_MISSING", mut_codes)
 
     def test_duplicate_ids_invalid_refs_and_invalid_time_intervals(self):
         broken = copy.deepcopy(SAMPLE_BREAKDOWN_V21_JSON)

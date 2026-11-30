@@ -394,6 +394,8 @@ def lock_script(
         if not has_script_body(body.splitlines()):
             raise ManifestError("01_script_pack.md has no script content")
         data = load_manifest(slug, projects_root)
+        from .script_workshop import check_entry_a_lock_gate
+        check_entry_a_lock_gate(directory, data, body)
         data["project"]["script_locked"] = True
         data["project"]["script_locked_at"] = utcnow()
         extracted = fixed_style_sentence.strip() if fixed_style_sentence is not None else extract_fixed_style_sentence(body)

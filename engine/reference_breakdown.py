@@ -264,6 +264,48 @@ def is_legacy_breakdown(data: dict[str, Any] | None) -> bool:
     return ver != SCHEMA_VERSION
 
 
+def _strip_volatile_coverage_meta(core_diagnosis: Any) -> Any:
+    if not isinstance(core_diagnosis, dict):
+        return core_diagnosis
+    cloned = dict(core_diagnosis)
+    cov = cloned.get("evidence_coverage")
+    if isinstance(cov, dict):
+        cloned["evidence_coverage"] = {
+            k: v
+            for k, v in cov.items()
+            if k not in {"creator_fact_confirmed_at", "creator_fact_confirmed_digest", "creator_fact_confirmation_invalidated"}
+        }
+    return cloned
+
+
+def _core_facts_digest(data: dict[str, Any]) -> str:
+    """Fingerprint of original video core facts used to verify creator_fact_confirmed validity."""
+    core = dict(data.get("core_diagnosis") or {})
+    cov = core.get("evidence_coverage")
+    if isinstance(cov, dict):
+        core["evidence_coverage"] = {
+            k: v
+            for k, v in cov.items()
+            if k not in {
+                "creator_fact_confirmed",
+                "creator_fact_confirmed_at",
+                "creator_fact_confirmed_digest",
+                "creator_fact_confirmation_invalidated",
+            }
+        }
+    dna = data.get("visual_dna_and_subtraction") if isinstance(data.get("visual_dna_and_subtraction"), dict) else {}
+    canonical = {
+        "source_file": data.get("source_file") or "",
+        "transcript_source": data.get("transcript_source") or "none",
+        "core_diagnosis": core,
+        "beats": data.get("beats") or [],
+        "shots": data.get("shots") or [],
+        "story_elements": dna.get("story_elements") or [],
+    }
+    encoded = json.dumps(canonical, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()[:12]
+
+
 def breakdown_report_version(data: dict[str, Any] | None) -> str:
     """Compute a deterministic content fingerprint for a breakdown's 5 core modules."""
     if not isinstance(data, dict):
@@ -272,7 +314,7 @@ def breakdown_report_version(data: dict[str, Any] | None) -> str:
         "schema_version": data.get("schema_version") or "2.0",
         "source_file": data.get("source_file") or "",
         "transcript_source": data.get("transcript_source") or "none",
-        "core_diagnosis": data.get("core_diagnosis") or {},
+        "core_diagnosis": _strip_volatile_coverage_meta(data.get("core_diagnosis") or {}),
         "beats": data.get("beats") or [],
         "shots": data.get("shots") or [],
         "visual_dna_and_subtraction": data.get("visual_dna_and_subtraction") or {},
@@ -325,6 +367,12 @@ def _normalize_evidence_coverage(
         ),
         "unconfirmed_items": _str_list(src.get("unconfirmed_items")),
         "missing_affects_core_plot": _bool(src.get("missing_affects_core_plot"), False),
+        # Never trust raw JSON to self-confirm facts; resolved explicitly in validate_and_normalize_breakdown.
+        "creator_fact_confirmed": False,
+        "creator_supplement_note": _str(src.get("creator_supplement_note")),
+        "creator_fact_confirmed_at": "",
+        "creator_fact_confirmed_digest": "",
+        "creator_fact_confirmation_invalidated": False,
         "has_unresolved_plot_conflict": _bool(src.get("has_unresolved_plot_conflict"), False),
         "unresolved_conflict_note": _str(src.get("unresolved_conflict_note")),
         "inference_disclaimer": _str(src.get("inference_disclaimer")) or DEFAULT_INFERENCE_DISCLAIMER,
@@ -485,7 +533,23 @@ def audit_breakdown(
     if legacy:
         add_ev("LEGACY_V20_FIELDS_MISSING", "schema", "当前为 V2.0 历史拆解报告，V2.1 新增字段已标记为「旧版报告未拆解」。", severity="info")
     if cov.get("missing_affects_core_plot"):
-        add_ev("CORE_EVIDENCE_MISSING", "core_diagnosis", "缺失的证据影响核心剧情、人物动机或反转理解，请补充素材或由创作者确认事实。", severity="error")
+        sup_note = _str(cov.get("creator_supplement_note"))
+        if cov.get("creator_fact_confirmed") and sup_note:
+            add_ev(
+                "CORE_EVIDENCE_CONFIRMED_BY_CREATOR",
+                "core_diagnosis",
+                f"原片原始证据存在核心缺失，已由创作者人工补充并确认核心事实，可在明确限制下继续创作。（补充说明：{sup_note}）",
+                severity="info",
+            )
+        else:
+            if cov.get("creator_fact_confirmation_invalidated"):
+                add_ev(
+                    "CORE_EVIDENCE_CONFIRMATION_STALE",
+                    "core_diagnosis",
+                    "核心剧情或证据事实已发生实质变更，先前的人工事实确认已失效，请创作者重新核对确认。",
+                    severity="error",
+                )
+            add_ev("CORE_EVIDENCE_MISSING", "core_diagnosis", "缺失的证据影响核心剧情、人物动机或反转理解，请补充素材或由创作者人工补充并显式确认事实。", severity="error")
     if cov.get("has_unresolved_plot_conflict"):
         note = _str(cov.get("unresolved_conflict_note"))
         add_ev(
@@ -562,6 +626,9 @@ def validate_and_normalize_breakdown(
     model: str = "",
     focus_note: str = "",
     review_status: str | None = None,
+    existing_breakdown: dict[str, Any] | None = None,
+    creator_confirmed_facts: bool = False,
+    creator_supplement_note: str | None = None,
 ) -> dict[str, Any]:
     """Validate and normalize the 5-module V2.1 breakdown structure without dropping new fields."""
     if not isinstance(raw, dict):
@@ -947,6 +1014,42 @@ def validate_and_normalize_breakdown(
         "adaptation_blueprint": adaptation_blueprint,
     }
 
+    # Resolve creator_fact_confirmed strictly from explicit creator action or unchanged prior confirmation.
+    # Never allow AI-authored raw JSON to self-confirm missing core evidence.
+    cov = result["core_diagnosis"]["evidence_coverage"]
+    if creator_supplement_note is not None:
+        cov["creator_supplement_note"] = _str(creator_supplement_note)
+    prev_cov = (
+        (existing_breakdown.get("core_diagnosis") or {}).get("evidence_coverage")
+        if isinstance(existing_breakdown, dict)
+        and isinstance(existing_breakdown.get("core_diagnosis"), dict)
+        and isinstance((existing_breakdown.get("core_diagnosis") or {}).get("evidence_coverage"), dict)
+        else {}
+    )
+    if not cov["creator_supplement_note"] and prev_cov.get("creator_supplement_note"):
+        cov["creator_supplement_note"] = _str(prev_cov.get("creator_supplement_note"))
+
+    current_facts_digest = _core_facts_digest(result)
+    if creator_confirmed_facts:
+        if cov["missing_affects_core_plot"] and not cov["creator_supplement_note"]:
+            raise ManifestError("核心证据缺失时，创作者人工确认必须填写具体补充事实说明。")
+        cov["creator_fact_confirmed"] = True
+        cov["creator_fact_confirmed_at"] = utcnow()
+        cov["creator_fact_confirmed_digest"] = current_facts_digest
+        cov["creator_fact_confirmation_invalidated"] = False
+    elif prev_cov.get("creator_fact_confirmed"):
+        prev_digest = _str(prev_cov.get("creator_fact_confirmed_digest"))
+        if prev_digest and prev_digest == current_facts_digest and cov["creator_supplement_note"]:
+            cov["creator_fact_confirmed"] = True
+            cov["creator_fact_confirmed_at"] = _str(prev_cov.get("creator_fact_confirmed_at"))
+            cov["creator_fact_confirmed_digest"] = prev_digest
+            cov["creator_fact_confirmation_invalidated"] = False
+        else:
+            cov["creator_fact_confirmed"] = False
+            cov["creator_fact_confirmed_at"] = ""
+            cov["creator_fact_confirmed_digest"] = ""
+            cov["creator_fact_confirmation_invalidated"] = True
+
     validation = audit_breakdown(result, evidence=evidence, raw_shot_ids=raw_shot_ids)
     # Enforce honest degradation: never allow confirmed/ready_for_review if blocking core evidence/conflict exists.
     result["review_status"] = validation["completeness_level"]
@@ -1023,7 +1126,12 @@ def render_breakdown_markdown(data: dict[str, Any]) -> str:
 
     if cov:
         unconfirmed_text = "、".join(cov.get("unconfirmed_items") or []) or "无"
-        core_impact = "是（须补充证据或人工确认）" if cov.get("missing_affects_core_plot") else "否"
+        if cov.get("missing_affects_core_plot") and cov.get("creator_fact_confirmed"):
+            core_impact = "是（已由创作者人工补充并确认核心事实）"
+        elif cov.get("missing_affects_core_plot"):
+            core_impact = "是（须补充证据或人工确认）"
+        else:
+            core_impact = "否"
         conflict_text = "是（存在未解决剧情冲突）" if cov.get("has_unresolved_plot_conflict") else "否"
         lines.extend([
             f"- **原片证据覆盖与拆解完整性（{status_label}）**："
@@ -1038,6 +1146,8 @@ def render_breakdown_markdown(data: dict[str, Any]) -> str:
             f"- **证据边界说明**：{_val_or_fallback(core.get('evidence_boundary'), legacy)}",
             f"- **分析推断边界声明**：{cov.get('inference_disclaimer') or DEFAULT_INFERENCE_DISCLAIMER}",
         ])
+        if cov.get("creator_supplement_note"):
+            lines.append(f"- **创作者人工补充事实**：{cov.get('creator_supplement_note')}")
     else:
         lines.append(f"- **原���证据覆盖与拆解完整性**：{LEGACY_UNANALYZED_MARK if legacy else UNCONFIRMED_MARK}（{_val_or_fallback(core.get('evidence_boundary'), legacy)}）")
 
@@ -1300,11 +1410,14 @@ def save_breakdown(
     model: str = "",
     focus_note: str = "",
     review_status: str | None = None,
+    creator_confirmed_facts: bool = False,
+    creator_supplement_note: str | None = None,
 ) -> dict[str, Any]:
     root = project_dir(slug, projects_root)
     load_manifest(slug, projects_root)
     paths = breakdown_paths(root, relative_video)
     evidence = load_evidence(root, relative_video)
+    existing_bd, _ = load_breakdown(root, relative_video)
     normalized = validate_and_normalize_breakdown(
         raw_data,
         source_file=relative_video,
@@ -1313,6 +1426,9 @@ def save_breakdown(
         model=model,
         focus_note=focus_note,
         review_status=review_status,
+        existing_breakdown=existing_bd,
+        creator_confirmed_facts=creator_confirmed_facts,
+        creator_supplement_note=creator_supplement_note,
     )
     markdown = render_breakdown_markdown(normalized)
     paths["json"].parent.mkdir(parents=True, exist_ok=True)
@@ -1330,6 +1446,42 @@ def save_breakdown(
             "evidence": paths["rel_evidence"] if paths["evidence"].is_file() else None,
         },
     }
+
+
+def confirm_breakdown_facts(
+    slug: str,
+    relative_video: str,
+    supplement_note: str,
+    *,
+    projects_root: Path | None = None,
+    resolve_plot_conflict: bool = False,
+    mark_confirmed: bool = True,
+) -> dict[str, Any]:
+    """Explicit creator action to record supplemented facts and re-audit breakdown completeness."""
+    note = _str(supplement_note)
+    if not note:
+        raise ManifestError("人工确认原片事实时必须填写具体补充事实说明。")
+    root = project_dir(slug, projects_root)
+    load_manifest(slug, projects_root)
+    existing, _ = load_breakdown(root, relative_video)
+    if existing is None:
+        raise ManifestError("尚未找到该原片的结构化拆解报告，无法执行人工事实确认。")
+    updated = json.loads(json.dumps(existing, ensure_ascii=False))
+    cov = updated.setdefault("core_diagnosis", {}).setdefault("evidence_coverage", {})
+    if resolve_plot_conflict:
+        cov["has_unresolved_plot_conflict"] = False
+        cov["unresolved_conflict_note"] = ""
+    return save_breakdown(
+        slug,
+        relative_video,
+        updated,
+        projects_root=projects_root,
+        model=str(updated.get("model") or ""),
+        focus_note=str(updated.get("focus_note") or ""),
+        review_status="confirmed" if mark_confirmed else "ready_for_review",
+        creator_confirmed_facts=True,
+        creator_supplement_note=note,
+    )
 
 
 def save_breakdown_markdown(

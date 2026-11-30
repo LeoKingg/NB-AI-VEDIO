@@ -28,9 +28,9 @@ from engine.manifest import (
 )
 from engine.parser import ParseError, parse_document
 from engine.reference_breakdown import save_breakdown
-from engine.reference_replica import create_replica, get_replica
+from engine.reference_replica import create_replica, get_replica, save_linkage_review
 from engine.registry import RegistryError, freshness_issues
-from engine.script_workshop import get_workshop, save_outline_direct, save_script_draft_direct
+from engine.script_workshop import confirm_outline_direct, get_workshop, save_outline_direct, save_script_draft_direct, save_semantic_review_direct
 from engine.server import make_server
 from engine.video_linter import lint_video_file
 
@@ -252,6 +252,17 @@ def command_save_outline(args) -> None:
     raw = json.loads(Path(args.json_file).read_text(encoding="utf-8-sig"))
     emit(save_outline_direct(args.slug, raw))
 
+def command_confirm_outline(args) -> None:
+    emit(confirm_outline_direct(args.slug))
+
+def command_save_script_review(args) -> None:
+    raw = json.loads(Path(args.json_file).read_text(encoding="utf-8-sig"))
+    emit(save_semantic_review_direct(args.slug, raw))
+
+def command_save_linkage_review(args) -> None:
+    raw = json.loads(Path(args.json_file).read_text(encoding="utf-8-sig"))
+    emit(save_linkage_review(args.slug, raw))
+
 
 def command_save_script_draft(args) -> None:
     content = Path(args.file).read_text(encoding="utf-8-sig")
@@ -282,6 +293,9 @@ def command_init_replica(args) -> None:
             profile=args.profile,
             note=args.note or "",
             overrides=overrides,
+            selected_direction_id=args.direction or "",
+            decision_selections=json.loads(Path(args.decisions_file).read_text(encoding="utf-8-sig")) if args.decisions_file else None,
+            confirm=bool(args.confirm),
         )
     )
 
@@ -401,6 +415,20 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--json-file", required=True, help="path to structured outline JSON")
     item.set_defaults(func=command_save_outline)
 
+    item = sub.add_parser("confirm-outline", help="record explicit creator confirmation of Step 2 story outline")
+    item.add_argument("slug")
+    item.set_defaults(func=command_confirm_outline)
+
+    item = sub.add_parser("save-script-review", help="save Entry A 9-dimension semantic script quality review JSON")
+    item.add_argument("slug")
+    item.add_argument("--json-file", required=True)
+    item.set_defaults(func=command_save_script_review)
+
+    item = sub.add_parser("save-linkage-review", help="save 9-dimension adaptation linkage semantic review JSON")
+    item.add_argument("slug")
+    item.add_argument("--json-file", required=True)
+    item.set_defaults(func=command_save_linkage_review)
+
     item = sub.add_parser("save-script-draft", help="validate and publish a Step 3 script draft (or append new act)")
     item.add_argument("slug")
     item.add_argument("--file", required=True, help="path to Markdown screenplay draft")
@@ -420,6 +448,9 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--space", default="", help="reskin space override")
     item.add_argument("--props", default="", help="reskin core prop override")
     item.add_argument("--dialogue-policy", default="keep", choices=["keep", "rewrite_same_beat", "silent"])
+    item.add_argument("--direction", default="")
+    item.add_argument("--decisions-file", default="")
+    item.add_argument("--confirm", action="store_true")
     item.set_defaults(func=command_init_replica)
 
     item = sub.add_parser("replica-status", help="inspect active pure-text 1:1 reference replica contract")
