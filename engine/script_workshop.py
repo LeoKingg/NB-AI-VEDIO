@@ -7,11 +7,12 @@ import json
 import os
 import re
 import tempfile
+import threading
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .codex_analysis import generate_text, read_chat_model
 from .manifest import (
     MANIFEST_LOCK,
     REPO_ROOT,
@@ -27,9 +28,10 @@ from .manifest import (
     save_manifest,
     utcnow,
 )
-from .reference_analysis import WORKERS, _bound_thread, _codex_cli, _model_slot, _try_lock
-from .reference_breakdown import list_reference_breakdowns, load_breakdown, parse_json_payload
-from .registry import load_platforms
+from .reference_breakdown import list_reference_breakdowns, load_breakdown
+
+
+_DRAFT_WRITE_LOCK = threading.RLock()
 
 
 WORKSHOP_DIR = "script_workshop"
@@ -485,12 +487,6 @@ def _save_state(root: Path, state: dict[str, Any]) -> None:
     atomic_write_json(sandbox_path(root, STATE_REL), state)
 
 
-def _lease(root: Path):
-    directory = sandbox_path(root.parent, ".script-workshop-locks")
-    directory.mkdir(exist_ok=True)
-    return _try_lock(sandbox_path(directory, root.name + ".lock"), create=True)
-
-
 def _record_version(
     root: Path,
     state: dict[str, Any],
@@ -585,30 +581,18 @@ def _reader_snapshot(state, script_text, locked, candidate):
     return {"formal": formal, "candidate": draft, "key": _digest(json.dumps(key, sort_keys=True))}
 
 
+@contextmanager
 def _draft_write_lock(root):
-    directory = sandbox_path(root.parent, ".script-workshop-locks")
-    directory.mkdir(exist_ok=True)
-    handle = _try_lock(directory / (root.name + ".draft.lock"), create=True)
-    if handle is None:
-        raise ManifestError("剧本正在保存，请稍后重试。")
-    return handle
+    with _DRAFT_WRITE_LOCK:
+        yield
 
 
 def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: dict[str, Any], script_text: str) -> dict[str, Any]:
     job = dict(state.get("active_job") or {})
     if job.get("status") == "running":
-        lease = _lease(root)
-        if lease is not None:
-            with lease:
-                latest = _read_state(root, manifest, script_text)
-                latest_job = latest.get("active_job") or {}
-                if latest_job.get("status") != "running":
-                    job = latest_job
-                    state = latest
-                else:
-                    job.update(status="failed", message="上次工坊生成任务已中断，可以重新生成。")
-                    state["active_job"] = job
-                    _save_state(root, state)
+        job = {"status": "idle", "message": "旧版后台生成任务已下线，请通过对话 AI 接力。"}
+        state["active_job"] = job
+        _save_state(root, state)
 
     locked = bool(manifest["project"].get("script_locked"))
     brief = state["brief"]
@@ -633,7 +617,6 @@ def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: di
         candidate_diff = diff_texts(script_text, candidate_content, "当前剧本", "新候选稿")
 
     reader_candidate, saved = _reader_sources(root, state, script_text)
-    has_codex = bool(_bound_thread(root.parent) and _codex_cli())
     ref_dir = root / "reference"
     ref_videos = [
         {"name": p.name, "file": f"reference/{p.name}"}
@@ -648,7 +631,7 @@ def _present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: di
         "script_locked": locked,
         "next_act_id": next_act_id(script_text, manifest),
         "existing_acts": [f"{n:02d}" for n in _parse_act_numbers(script_text, manifest)],
-        "execution_mode": "codex" if has_codex else "agent_handoff",
+        "execution_mode": "agent_handoff",
         "brief": brief,
         "outline": state.get("outline"),
         "versions": state.get("versions") or [],
@@ -682,237 +665,10 @@ def _read_guide(path: Path) -> str:
     return path.read_text(encoding="utf-8-sig") if path.is_file() else ""
 
 
-def _build_outline_prompt(
-    project: dict[str, Any],
-    platform: dict[str, Any],
-    brief: dict[str, Any],
-    breakdown: dict[str, Any] | None,
-    existing_outline: dict[str, Any] | None,
-    existing_script: str,
-    existing_entities: dict[str, Any],
-    feedback: str,
-) -> str:
-    playbook = _read_guide(PLAYBOOK_PATH)
-    bible = _read_guide(VISUAL_BIBLE_PATH)
-    payload = {
-        "片名": project.get("title", ""),
-        "目标平台": platform.get("name", project.get("platform", "")),
-        "画幅": platform.get("aspect_ratio", ""),
-        "创作简报": brief,
-        "对标拆解蓝图": {
-            "core_diagnosis": breakdown.get("core_diagnosis"),
-            "beats": breakdown.get("beats"),
-            "visual_dna_and_subtraction": breakdown.get("visual_dna_and_subtraction"),
-            "adaptation_blueprint": breakdown.get("adaptation_blueprint"),
-        } if breakdown else None,
-        "已有实体登记": existing_entities,
-        "已有故事蓝图": existing_outline,
-        "已锁定前幕剧本": existing_script if brief.get("mode") == "append_act" else "",
-        "创作者本轮调整意见": feedback,
-    }
-    schema_hint = (
-        "{\n"
-        '  "logline": "一句话故事核",\n'
-        '  "fixed_style_sentence": "全片固定风格句（逐字复用，不含环境矛盾词）",\n'
-        '  "asset_style_sentence": "纯灰底资产风格句（不含环境光/夜景词）",\n'
-        '  "mood_and_anti_ai": "物理光源与反AI糖水味质感约束",\n'
-        '  "actors": [{"id": "ACT-01", "name": "角色名", "baseline_look": "洁净中性常服与气质", "voice_anchor": "音色/语速/停顿", "ref_audio_path": ""}],\n'
-        '  "spaces": [{"id": "SPC-01", "name": "独立单空间名", "topology_and_lights": "折角/门窗/实用光源/180度主轴"}],\n'
-        '  "props": [{"id": "PRP-01", "name": "核心道具名", "s0": "起始态", "s1": "变化态"}],\n'
-        '  "acts": [{\n'
-        '    "act_id": "01", "title": "幕名", "hook_3s": "黄金3秒视觉+听觉双钩",\n'
-        '    "beats": [{"beat_id": "B01", "phase": "起势|升温|反转|爆点|收束", "summary": "具象动作与事件", "visual_subtext": "视觉潜台词", "dialogue_hint": "精炼口语方向"}],\n'
-        '    "ending": "留白余韵或3秒悬念卡点",\n'
-        '    "handoff_4d": null\n'
-        "  }],\n"
-        '  "adaptation_table": [{"ref_beat": "原片节拍", "kept_skeleton": "保留骨架", "adapted_plot": "原创替换"}]\n'
-        "}"
-    )
-    append_rule = (
-        f"当前处于【锁本后滚动追加第 {brief.get('target_act', '02')} 幕】模式：必须沿用已有实体 ID（仅按需增量新增），"
-        f"且 `acts` 仅规划第 {brief.get('target_act', '02')} 幕并填齐 `handoff_4d`（appearance/emotion_voice/blocking_gaze/space_prop）。"
-        if brief.get("mode") == "append_act"
-        else "请狠做人物与空间减法（1-2主角+1对手、1-2独立单空间），若为对标改编请严格落实创作者勾选的「留骨架」与「换血肉」。"
-    )
-    return (
-        "你是 AI 剧情短片总编剧兼制片策划。请先输出【结构化故事蓝图与节拍大纲】JSON（仅输出合法 JSON，不写解释前缀，不调用工具）。\n"
-        + playbook + "\n" + bible + "\n"
-        + append_rule + "\n"
-        + f"输出 JSON 结构：\n{schema_hint}\n"
-        + "输入资料：\n" + json.dumps(payload, ensure_ascii=False)
-    )
-
-
-def _build_script_prompt(
-    project: dict[str, Any],
-    platform: dict[str, Any],
-    brief: dict[str, Any],
-    outline: dict[str, Any] | None,
-    breakdown: dict[str, Any] | None,
-    current_script: str,
-    scope: str,
-    feedback: str,
-) -> str:
-    template = _read_guide(TEMPLATE_PATH)
-    playbook = _read_guide(PLAYBOOK_PATH)
-    is_append = brief.get("mode") == "append_act"
-    if scope != "full" and not is_append and _has_meaningful_body(current_script):
-        span = _extract_section_span(current_script, scope)
-        target_slice = "".join(current_script.splitlines(keepends=True)[span[0]:span[1]]) if span else ""
-        payload = {
-            "片名": project.get("title", ""),
-            "修改范围": scope,
-            "创作者定向修改意见": feedback,
-            "待修改章节原文": target_slice,
-            "完整剧本只读上下文": current_script,
-            "故事蓝图": outline,
-        }
-        return (
-            "你是 AI 剧情短片编剧。现在执行【局部定向改稿】：只输出修改后的目标章节 Markdown 原文（保留该章节标题层级），"
-            "严禁输出其它未指定章节，严禁包裹代码围栏，不生成分镜/生图提示词。\n"
-            + json.dumps(payload, ensure_ascii=False)
-        )
-
-    if is_append:
-        act_id = brief.get("target_act", "02")
-        payload = {
-            "片名": project.get("title", ""),
-            "追加目标幕": act_id,
-            "创作简报": brief,
-            "新幕故事蓝图": outline,
-            "已锁定前幕剧本只读参考": current_script,
-            "补充要求": feedback,
-        }
-        return (
-            f"你是 AI 剧情短片编剧。现在执行【锁本后滚动追加第 {act_id} 幕】：\n"
-            f"只输出要追加到 `01_script_pack.md` 末尾的新增章节 Markdown（不要重复输出已锁定前幕）：\n"
-            f"1. 若有新增人物/空间/道具，先简列增量设定（沿用前幕已有 ID）；\n"
-            f"2. 必填「跨幕 4 维交接卡」表格（1.妆容与生理余韵 / 2.情绪与声线弧 / 3.站坐位与视线朝向 / 4.空间与道具状态 S0/S1）；\n"
-            f"3. 写齐 `### 第 {act_id} 幕：[幕名]` 的黄金 3 秒钩子、动作化分段节拍、≥30% 视觉潜台词、精炼口语台词与结尾。\n"
-            "不包裹代码围栏，不写分镜提示词。\n"
-            + json.dumps(payload, ensure_ascii=False)
-        )
-
-    payload = {
-        "片名": project.get("title", ""),
-        "目标平台": platform.get("name", project.get("platform", "")),
-        "画幅": platform.get("aspect_ratio", ""),
-        "创作简报": brief,
-        "已确认的故事蓝图": outline,
-        "对标拆解摘要": {
-            "core_diagnosis": breakdown.get("core_diagnosis"),
-            "beats": breakdown.get("beats"),
-        } if breakdown else None,
-        "当前已有剧本": current_script if _has_meaningful_body(current_script) else "",
-        "创作者补充要求": feedback,
-    }
-    return (
-        "你是 AI 剧情短片总编剧。请严格按照下面《拍摄定稿剧本包模板》全 6 章结构，把已确认的故事蓝图展开为直接可拍的中文 Markdown 剧本。\n"
-        "硬性要求：\n"
-        "1. 第 1 章必须明确写出「- **全片固定风格句（逐字复用，严禁同义改写）**：`...`」和「- **纯灰底资产风格句（不含环境光/夜景词，仅供角色与道具灰底卡）**：`...`」两句确切中文；\n"
-        "2. 第 2 章必须包含 `ACT-` 人物声线表、`SPC-` 独立单空间拓扑与 `PRP-` 核心道具 `S0/S1` 表；\n"
-        "3. 第 3 章必须写明黄金 3 秒双钩、动作化节拍、≥30% 视觉潜台词（砍掉复述画面的废话台词）与清晰结尾；\n"
-        "4. 若为对标改编模式，必须填齐第 4 章《参考视频改编对照简表》；\n"
-        "5. 只输出纯 Markdown 原文，不包裹代码围栏，不写分镜、生图或视频提示词，不声明已锁本。\n"
-        + template + "\n" + playbook + "\n输入资料：\n" + json.dumps(payload, ensure_ascii=False)
-    )
-
-
 def _unfence(text: str) -> str:
     raw = (text or "").strip()
     m = re.fullmatch(r"```(?:markdown|md)?\s*\n(.*)\n```", raw, re.S | re.I)
     return m.group(1).strip() if m else raw
-
-
-def _run_worker(
-    root: Path,
-    slug: str,
-    job: dict[str, Any],
-    cli: Path,
-    prompt: str,
-    lease,
-    *,
-    scope: str = "full",
-    mode: str = "original",
-    target_act: str = "01",
-    base_script: str = "",
-) -> None:
-    with lease:
-        try:
-            with _model_slot(root.parent), tempfile.TemporaryDirectory(prefix="darkroom-workshop-") as tmp:
-                model = read_chat_model(cli, job["thread"])
-                raw = generate_text(cli, model, prompt, Path(tmp)).strip()
-            if job["kind"] == "outline":
-                parsed = parse_json_payload(raw)
-                if not parsed:
-                    raise ManifestError("模型未返回有效的结构化故事蓝图 JSON，请重试。")
-                outline = _normalize_outline(parsed)
-                job.update(status="ready", message=f"故事蓝图已生成（{model}），请审阅或微调后生成拍摄剧本。", model=model)
-                result_outline = outline
-                result_script = None
-            else:
-                cleaned = _unfence(raw)
-                if not cleaned or len(cleaned.encode("utf-8")) > MAX_TEXT:
-                    raise ManifestError("模型未返回有效剧本正文，请重试。")
-                if mode == "append_act":
-                    full_candidate = base_script.rstrip() + "\n\n---\n\n" + cleaned + "\n"
-                elif scope != "full" and _has_meaningful_body(base_script):
-                    full_candidate = _splice_section(base_script, scope, cleaned)
-                else:
-                    full_candidate = cleaned + "\n"
-                qa = validate_script_pack(
-                    full_candidate,
-                    mode=mode,
-                    target_act=target_act,
-                    locked_prefix=base_script if mode == "append_act" else "",
-                )
-                if not qa["ok"]:
-                    missing = "；".join(item["message"] for item in qa["p0"])
-                    raise ManifestError(f"候选剧本未通过制片必检：{missing}")
-                job.update(
-                    status="ready",
-                    message=f"候选剧本已生成（{model}），已通过 P0 必检，可查看差异并采纳。",
-                    content=full_candidate,
-                    model=model,
-                    scope=scope,
-                )
-                result_outline = None
-                result_script = (full_candidate, qa)
-        except Exception as exc:
-            message = str(exc) if isinstance(exc, ManifestError) else "这次剧本工坊生成未完成，请重试。"
-            job.update(status="failed", message=message)
-            result_outline = None
-            result_script = None
-
-        with MANIFEST_LOCK:
-            if not root.is_dir():
-                return
-            manifest = load_manifest(slug, root.parent)
-            script_text = _read_script(root)
-            state = _read_state(root, manifest, script_text)
-            if (state.get("active_job") or {}).get("job_id") != job["job_id"]:
-                return
-            if _bound_thread(root.parent) != job["thread"]:
-                job.update(status="failed", message="绑定的聊天已变更，请重新生成。")
-                job.pop("content", None)
-            else:
-                if result_outline is not None:
-                    state["outline"] = result_outline
-                    state["step"] = 2
-                if result_script is not None:
-                    cand_text, qa = result_script
-                    state["step"] = 3
-                    _record_version(
-                        root,
-                        state,
-                        cand_text,
-                        source=f"ai:{job.get('model', '')}",
-                        scope=scope,
-                        summary=f"候选稿（{scope}）",
-                        qa=qa,
-                    )
-            state["active_job"] = job
-            _save_state(root, state)
 
 
 def save_outline_direct(slug: str, raw_outline: dict[str, Any], *, projects_root: Path | None = None) -> dict[str, Any]:
@@ -1222,7 +978,6 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
                 state["outline"] = _normalize_outline(payload["outline"])
             brief = state["brief"]
             feedback = str(payload.get("feedback") or "").strip()[:3000]
-            scope = str(payload.get("scope") or "full").strip()
             if action == "revise_script" and locked and brief.get("mode") != "append_act":
                 raise ManifestError("剧本已锁本，已锁前幕受保护；请使用「追加新幕」模式编写后续分幕。")
             if action == "generate_outline" and not brief.get("premise") and not brief.get("reference_file") and not feedback:
@@ -1230,77 +985,10 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
             if action == "revise_script" and not feedback:
                 raise ManifestError("请先填写具体的局部修改意见。")
 
-            thread, cli = _bound_thread(root.parent), _codex_cli()
-            if not thread or not cli:
-                _save_state(root, state)
-                presented = _present_workshop(root, slug, manifest, state, script_text)
-                presented["needs_agent_handoff"] = True
-                presented["message"] = "当前未绑定本机 Codex，已保存简报/蓝图；请点击「复制给对话 Agent（反重力等）」即可由当前对话模型接力完成。"
-                return presented
-
-            lease = _lease(root)
-            if lease is None:
-                return _present_workshop(root, slug, manifest, state, script_text)
-            try:
-                breakdown = None
-                if brief.get("reference_file"):
-                    breakdown, _ = load_breakdown(root, brief["reference_file"])
-                platform = load_platforms().get(manifest["project"].get("platform"), {})
-                if action == "generate_outline":
-                    prompt = _build_outline_prompt(
-                        manifest["project"],
-                        platform,
-                        brief,
-                        breakdown,
-                        state.get("outline"),
-                        script_text,
-                        manifest.get("entities") or {},
-                        feedback,
-                    )
-                    kind = "outline"
-                    msg = "正在用绑定模型构思结构化故事蓝图与节拍大纲…"
-                else:
-                    prompt = _build_script_prompt(
-                        manifest["project"],
-                        platform,
-                        brief,
-                        state.get("outline"),
-                        breakdown,
-                        script_text,
-                        scope if action == "revise_script" else "full",
-                        feedback,
-                    )
-                    kind = "script"
-                    msg = "正在按制片模板生成完整拍摄剧本…" if action == "generate_script" else f"正在按定向范围（{scope}）精修剧本…"
-
-                job = {
-                    "job_id": str(uuid.uuid4()),
-                    "kind": kind,
-                    "status": "running",
-                    "message": msg,
-                    "thread": thread,
-                    "base_digest": _digest(script_text),
-                    "scope": scope if action == "revise_script" else "full",
-                }
-                state["active_job"] = job
-                _save_state(root, state)
-                WORKERS.submit(
-                    _run_worker,
-                    root,
-                    slug,
-                    job.copy(),
-                    cli,
-                    prompt,
-                    lease,
-                    scope=job["scope"],
-                    mode=brief.get("mode", "original"),
-                    target_act=brief.get("target_act", "01"),
-                    base_script=script_text,
-                )
-                lease = None
-                return _present_workshop(root, slug, manifest, state, script_text)
-            finally:
-                if lease is not None:
-                    lease.close()
+            _save_state(root, state)
+            presented = _present_workshop(root, slug, manifest, state, script_text)
+            presented["needs_agent_handoff"] = True
+            presented["message"] = "已保存简报/蓝图；请点击「复制给对话 AI 助手」在当前对话中继续完成，落盘后暗房将自动同步。"
+            return presented
 
         raise ManifestError("不支持的剧本工坊操作。")

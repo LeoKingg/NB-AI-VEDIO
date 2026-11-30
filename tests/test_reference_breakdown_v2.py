@@ -1,22 +1,14 @@
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import subprocess
 import tempfile
-import time
 import unittest
-import uuid
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
 
-from engine import reference_analysis as analysis
-from engine.analysis_frames import parse_srt_text, prepare_reference_evidence
 from engine.manifest import ManifestError, init_project
 from engine.reference_breakdown import (
     breakdown_paths,
+    build_agent_breakdown_handoff,
     cleanup_breakdown,
     list_reference_breakdowns,
     load_breakdown,
@@ -112,14 +104,7 @@ class ReferenceBreakdownV2Tests(unittest.TestCase):
         self.video = "reference/原片样本.mp4"
         (self.root / self.video).write_bytes(b"fake-video-content")
 
-    def test_parse_srt_and_dual_persistence_and_markdown_edit(self):
-        cues = parse_srt_text(
-            "1\n00:00:00,500 --> 00:00:02,800\n别回头看。\n\n2\n00:00:03,000 --> 00:00:06,200\n桌上的碗凉了。\n"
-        )
-        self.assertEqual(2, len(cues))
-        self.assertEqual(0.5, cues[0]["start_sec"])
-        self.assertEqual("桌上的碗凉了。", cues[1]["text"])
-
+    def test_dual_persistence_and_markdown_edit(self):
         saved = save_breakdown("demo", self.video, SAMPLE_BREAKDOWN_JSON, projects_root=self.projects, model="antigravity")
         paths = breakdown_paths(self.root, self.video)
         self.assertTrue(paths["json"].is_file())
@@ -149,63 +134,12 @@ class ReferenceBreakdownV2Tests(unittest.TestCase):
         self.assertFalse(paths["json"].is_file())
         self.assertFalse(paths["md"].is_file())
 
-    def test_agent_handoff_mode_without_codex_and_live_reload_after_agent_save(self):
-        with patch.object(analysis, "_bound_thread", return_value=None), patch.object(analysis, "_codex_cli", return_value=None):
-            state = analysis.get_analysis("demo", self.video, self.projects)
-            self.assertEqual("unavailable", state["status"])
-            self.assertEqual("agent_handoff", state["execution_mode"])
-            self.assertIn("save-breakdown", state["handoff_prompt"])
-
-            # Once Antigravity / chat Agent saves a structured breakdown, get_analysis returns done immediately!
-            save_breakdown("demo", self.video, SAMPLE_BREAKDOWN_JSON, projects_root=self.projects, model="antigravity")
-            after = analysis.get_analysis("demo", self.video, self.projects)
-            self.assertEqual("done", after["status"])
-            self.assertIsNotNone(after["breakdown"])
-            self.assertFalse(after["legacy_report"])
-
-    def test_force_reanalysis_with_focus_and_transcript_persists_structured_files(self):
-        thread = str(uuid.uuid4())
-        pool = ThreadPoolExecutor(max_workers=2)
-        self.addCleanup(pool.shutdown, wait=True)
-
-        def fake_frames(source, temp):
-            sheet = temp / "sheet_01.jpg"
-            sheet.write_bytes(b"\xff\xd8\xff\xd9")
-            return [sheet], "原片 12 秒，证据说明"
-
-        with (
-            patch.dict(os.environ, {"CODEX_THREAD_ID": thread}),
-            patch.object(analysis, "_codex_cli", return_value=Path("/trusted/codex")),
-            patch.object(analysis, "read_chat_model", return_value="gpt-5-vision"),
-            patch.object(analysis, "prepare_analysis_material", side_effect=fake_frames),
-            patch.object(analysis, "analyze_images", return_value=json.dumps(SAMPLE_BREAKDOWN_JSON, ensure_ascii=False)) as mock_llm,
-            patch.object(analysis, "WORKERS", new=pool),
-        ):
-            analysis.bind_current_chat(self.projects)
-            res = analysis.request_analysis("demo", self.video, self.projects, focus_note="重点拆前3秒")
-            self.assertEqual("queued", res["status"])
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                cur = analysis.get_analysis("demo", self.video, self.projects)
-                if cur["status"] == "done":
-                    break
-                time.sleep(0.02)
-            self.assertEqual("done", cur["status"])
-            self.assertIsNotNone(cur["breakdown"])
-            self.assertEqual("重点拆前3秒", cur["breakdown"]["focus_note"])
-            self.assertEqual(1, mock_llm.call_count)
-
-            # Re-analysis with force=True triggers a fresh run.
-            res2 = analysis.request_analysis("demo", self.video, self.projects, force=True, focus_note="改看人物走位")
-            self.assertEqual("queued", res2["status"])
-            deadline = time.monotonic() + 5
-            while time.monotonic() < deadline:
-                cur2 = analysis.get_analysis("demo", self.video, self.projects)
-                if cur2["status"] == "done" and cur2["breakdown"]["focus_note"] == "改看人物走位":
-                    break
-                time.sleep(0.02)
-            self.assertEqual("改看人物走位", cur2["breakdown"]["focus_note"])
-            self.assertEqual(2, mock_llm.call_count)
+    def test_agent_handoff_prompt_targets_save_breakdown_without_prepare_ref(self):
+        prompt = build_agent_breakdown_handoff("demo", "全家福", self.video, None)
+        self.assertIn("save-breakdown", prompt)
+        self.assertIn("demo", prompt)
+        self.assertIn(self.video, prompt)
+        self.assertNotIn("prepare-ref", prompt)
 
     def test_validate_requires_one_liner_and_aligns_shots_to_evidence(self):
         with self.assertRaises(ManifestError):
@@ -228,95 +162,6 @@ class ReferenceBreakdownV2Tests(unittest.TestCase):
         self.assertIn("别回头", norm["shots"][0]["dialogue_or_caption"])
         self.assertIn("4.0", render_breakdown_markdown(norm))
 
-    @unittest.skipUnless(shutil.which("ffmpeg"), "requires FFmpeg")
-    def test_real_ffmpeg_scene_cut_evidence_and_user_srt_alignment(self):
-        ffmpeg = shutil.which("ffmpeg")
-        with tempfile.TemporaryDirectory() as tmp:
-            td = Path(tmp)
-            clip = td / "multi_scene.mp4"
-            # Generate 2 visually distinct scenes concatenated with silent/tone audio.
-            subprocess.run(
-                [
-                    ffmpeg, "-nostdin", "-loglevel", "error", "-y",
-                    "-f", "lavfi", "-i", "color=c=red:s=320x240:d=3",
-                    "-f", "lavfi", "-i", "testsrc2=s=320x240:d=4",
-                    "-f", "lavfi", "-i", "sine=frequency=440:duration=2",
-                    "-f", "lavfi", "-i", "anullsrc=r=44100:cl=mono:d=5",
-                    "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v];[2:a][3:a]concat=n=2:v=0:a=1[a]",
-                    "-map", "[v]", "-map", "[a]", "-c:v", "mpeg4", "-c:a", "aac", str(clip),
-                ],
-                check=True,
-            )
-            srt = "1\n00:00:00,200 --> 00:00:02,000\n红幕开场钩子\n\n2\n00:00:04,000 --> 00:00:06,000\n画面转折点\n"
-            out_dir = td / "evidence_out"
-            packed = prepare_reference_evidence(clip, out_dir, srt_text=srt, enable_local_asr=False)
-            ev = packed["evidence"]
-            self.assertGreaterEqual(len(ev["shots"]), 2)
-            self.assertEqual("user_srt", ev["transcript_source"])
-            self.assertTrue(ev["audio_rhythm"]["has_audio"])
-            self.assertTrue((out_dir / "evidence.json").is_file())
-            self.assertTrue(all(p.is_file() for p in packed["sheet_paths"]))
-            joined_cues = " ".join(s.get("cue_text", "") for s in ev["shots"])
-            self.assertIn("红幕开场钩子", joined_cues)
 
-    def test_evidence_engine_scene_fallback_long_shot_and_silence_rhythm_deterministic(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            td = Path(tmp)
-            clip = td / "synthetic.mp4"
-            clip.write_bytes(b"fake-mp4")
-            out_dir = td / "out"
-
-            def fake_ffmpeg(binary, args, timeout=30, *, capture_stdout=False):
-                joined = " ".join(args)
-                if "-frames:v 1 -f null -" in joined:
-                    return "", (
-                        "Duration: 00:00:12.00, start: 0.000000\n"
-                        "Stream #0:0: Video: h264, yuv420p, 1080x1920, 30 fps\n"
-                        "Stream #0:1: Audio: aac, 44100 Hz, stereo\n"
-                    )
-                if "gt(scene,0.32)" in joined:
-                    # Only 1 cut -> triggers adaptive retry at 0.18!
-                    return "", "[Parsed_showinfo] pts_time:0.000\n"
-                if "gt(scene,0.18)" in joined:
-                    # Include a 0.2s micro-cut that must be filtered out, plus a 9s long shot.
-                    return "", (
-                        "[Parsed_showinfo] pts_time:0.000\n"
-                        "[Parsed_showinfo] pts_time:0.200\n"
-                        "[Parsed_showinfo] pts_time:2.500\n"
-                        "[Parsed_showinfo] pts_time:10.500\n"
-                    )
-                if "silencedetect" in joined:
-                    return "", (
-                        "silence_start: 2.0\n"
-                        "silence_end: 3.1 | silence_duration: 1.1\n"
-                    )
-                if "tile=2x3" in joined:
-                    target_pattern = Path(args[-1])
-                    (target_pattern.parent / "sheet_01.jpg").write_bytes(b"\xff\xd8sheet1\xff\xd9")
-                    return "", ""
-                # Single frame extraction
-                Path(args[-1]).write_bytes(b"\xff\xd8frame\xff\xd9")
-                return "", ""
-
-            with (
-                patch("engine.analysis_frames.shutil.which", return_value="/usr/bin/ffmpeg"),
-                patch("engine.analysis_frames._ffmpeg", side_effect=fake_ffmpeg),
-            ):
-                packed = prepare_reference_evidence(
-                    clip,
-                    out_dir,
-                    transcript_text="旁白：门帘后藏着他不想被看见的手。",
-                    focus_note="关注长镜节奏",
-                    enable_local_asr=False,
-                )
-            ev = packed["evidence"]
-            self.assertEqual("scene-cut-sensitive", ev["cut_mode"])
-            self.assertEqual(3, len(ev["shots"]))
-            # Shot S02 spans 2.5s -> 10.5s (8.0s >= 6.0s), so it gets extra mid frame!
-            self.assertEqual(8.0, ev["shots"][1]["duration_sec"])
-            self.assertTrue(any(f["slot"] == "mid" for f in ev["shots"][1]["extra_frames"]))
-            self.assertEqual("user_transcript", ev["transcript_source"])
-            self.assertEqual(1, len(ev["audio_rhythm"]["silence_gaps"]))
-            self.assertIn("关注长镜节奏", ev["evidence_prompt"])
-            self.assertTrue((out_dir / "evidence.json").is_file())
-
+if __name__ == "__main__":
+    unittest.main()

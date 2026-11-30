@@ -3,8 +3,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import shutil
 import sys
 import threading
 import webbrowser
@@ -29,14 +27,11 @@ from engine.manifest import (
     upsert_entity,
 )
 from engine.parser import ParseError, parse_document
-from engine.post import render_subs_check_sheet, render_title_card
-from engine.ref_intake import intake_reference
-from engine.reference_analysis import bind_current_chat, prepare_evidence_for_reference
 from engine.reference_breakdown import save_breakdown
 from engine.reference_replica import create_replica, get_replica
 from engine.registry import RegistryError, freshness_issues
 from engine.script_workshop import get_workshop, save_outline_direct, save_script_draft_direct
-from engine.server import export_artifact, export_bundle, export_html, make_server
+from engine.server import make_server
 from engine.video_linter import lint_video_file
 
 
@@ -168,10 +163,6 @@ def command_review(args) -> None:
 
 
 def command_serve(args) -> None:
-    if os.name == "nt" and not shutil.which("ffmpeg") and os.environ.get("LOCALAPPDATA"):
-        ffmpeg_dir = Path(os.environ["LOCALAPPDATA"]) / "NB-AI-VEDIO" / "bin"
-        if (ffmpeg_dir / "ffmpeg.exe").is_file():
-            os.environ["PATH"] = str(ffmpeg_dir) + os.pathsep + os.environ.get("PATH", "")
     server = make_server(args.slug, args.host, args.port, auto_port=bool(args.open))
     host, port = server.server_address
     url = f"http://{host}:{port}/"
@@ -186,24 +177,6 @@ def command_serve(args) -> None:
         pass
     finally:
         server.server_close()
-
-
-def command_bind_chat(args) -> None:
-    bind_current_chat()
-    emit({"status": "bound", "message": "暗房将使用这条 Codex 对话所选的模型拆解原片。"})
-
-
-def command_export(args) -> None:
-    emit({"status": "exported", "file": str(export_html(args.slug))})
-
-
-def command_export_bundle(args) -> None:
-    path = export_bundle(args.slug)
-    emit({"status": "exported", "file": str(path), "size_bytes": path.stat().st_size})
-
-
-def command_export_artifact(args) -> None:
-    emit(export_artifact(args.slug, out_path=args.out, include_final_video=not args.no_video))
 
 
 def command_status(args) -> None:
@@ -256,73 +229,6 @@ def command_lint_video(args) -> None:
 def command_video_review(args) -> None:
     data = set_video_review(args.slug, args.clip_id, args.status, note=args.note)
     emit({"status": "updated", "review": data["video_reviews"][args.clip_id.strip().strip("/")]})
-
-
-def command_post_title(args) -> None:
-    root = project_dir(args.slug)
-    out_path = Path(args.out)
-    if not out_path.is_absolute():
-        out_path = root / out_path
-    check_path = None
-    if args.check_image:
-        cp = Path(args.check_image)
-        check_path = cp if cp.is_absolute() else (root / cp)
-    w_str, _, h_str = str(args.size).lower().partition("x")
-    width, height = int(w_str), int(h_str)
-    result = render_title_card(
-        out_path,
-        args.title,
-        lines=args.line or [],
-        duration=args.duration,
-        width=width,
-        height=height,
-        fps=args.fps,
-        font=args.font,
-        check_image_path=check_path,
-    )
-    emit(result)
-
-
-def command_post_subs_check(args) -> None:
-    root = project_dir(args.slug)
-    vid = Path(args.video)
-    if not vid.is_absolute() and not vid.exists():
-        vid = root / vid
-    out_path = Path(args.out)
-    if not out_path.is_absolute():
-        out_path = root / out_path
-    srt_path = None
-    if args.srt:
-        sp = Path(args.srt)
-        srt_path = sp if sp.is_absolute() or sp.exists() else (root / sp)
-    ts_list = [float(x) for x in (args.timestamps or "").split(",") if x.strip()] or None
-    result = render_subs_check_sheet(
-        vid,
-        out_path,
-        srt_path=srt_path,
-        timestamps=ts_list,
-        cols=args.cols,
-    )
-    emit(result)
-
-
-def command_intake_ref(args) -> None:
-    emit(intake_reference(args.slug, Path(args.video_path), args.threshold, args.interval))
-
-
-def command_prepare_ref(args) -> None:
-    transcript = Path(args.transcript_file).read_text(encoding="utf-8-sig") if args.transcript_file else ""
-    srt_text = Path(args.srt_file).read_text(encoding="utf-8-sig") if args.srt_file else ""
-    emit(
-        prepare_evidence_for_reference(
-            args.slug,
-            args.reference_file,
-            focus_note=args.focus or "",
-            transcript=transcript,
-            srt_text=srt_text,
-            enable_local_asr=not args.no_asr,
-        )
-    )
 
 
 def command_save_breakdown(args) -> None:
@@ -470,23 +376,6 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--open", action="store_true", help="auto-pick free port if busy and open default browser")
     item.set_defaults(func=command_serve)
 
-    item = sub.add_parser("bind-chat", help="use the calling Codex conversation's model for reference analysis")
-    item.set_defaults(func=command_bind_chat)
-
-    item = sub.add_parser("export-html", help="export a read-only offline workbench")
-    item.add_argument("slug")
-    item.set_defaults(func=command_export)
-
-    item = sub.add_parser("export-bundle", help="export a self-contained portable offline review ZIP bundle")
-    item.add_argument("slug")
-    item.set_defaults(func=command_export_bundle)
-
-    item = sub.add_parser("export-artifact", help="export a single-file self-contained interactive Darkroom HTML artifact (optional remote fallback)")
-    item.add_argument("slug")
-    item.add_argument("--out", default=None, help="optional destination .html path")
-    item.add_argument("--no-video", action="store_true", help="skip embedding final MP4 preview")
-    item.set_defaults(func=command_export_artifact)
-
     item = sub.add_parser("status", help="show production-gate status")
     item.add_argument("slug")
     item.add_argument("--act", default=None, help="check Phase-4 unlock status for a single act/episode (e.g. 01)")
@@ -494,22 +383,6 @@ def build_parser() -> argparse.ArgumentParser:
 
     item = sub.add_parser("check-freshness", help="check registry verification dates")
     item.set_defaults(func=command_freshness)
-
-    item = sub.add_parser("intake-ref", help="extract a reference-video contact sheet")
-    item.add_argument("slug")
-    item.add_argument("video_path")
-    item.add_argument("--threshold", type=float, default=0.35)
-    item.add_argument("--interval", type=float, default=2.0)
-    item.set_defaults(func=command_intake_ref)
-
-    item = sub.add_parser("prepare-ref", help="extract shot-cut frames, contact sheets, and audio/subtitle evidence")
-    item.add_argument("slug")
-    item.add_argument("reference_file", help="project-relative path like reference/sample.mp4")
-    item.add_argument("--transcript-file", default=None, help="optional plain-text transcript file")
-    item.add_argument("--srt-file", default=None, help="optional SRT subtitle file")
-    item.add_argument("--focus", default="", help="optional breakdown focus note")
-    item.add_argument("--no-asr", action="store_true", help="skip optional local ASR detection")
-    item.set_defaults(func=command_prepare_ref)
 
     item = sub.add_parser("save-breakdown", help="validate and dual-save 5-module reference breakdown JSON & Markdown")
     item.add_argument("slug")
@@ -553,29 +426,6 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("slug")
     item.set_defaults(func=command_replica_status)
 
-    post_cmd = sub.add_parser("post", help="zero-credit local cinema post-production tools")
-    post_sub = post_cmd.add_subparsers(dest="post_command", required=True)
-
-    pt = post_sub.add_parser("title-card", help="render a centered Simplified Chinese cinema black title card MP4")
-    pt.add_argument("slug")
-    pt.add_argument("--title", required=True)
-    pt.add_argument("--line", action="append", help="subtitle/tagline line (repeatable)")
-    pt.add_argument("--duration", type=float, default=4.4)
-    pt.add_argument("--size", default="1280x720")
-    pt.add_argument("--fps", type=int, default=24)
-    pt.add_argument("--font", default="Noto Serif CJK SC")
-    pt.add_argument("--out", required=True)
-    pt.add_argument("--check-image", help="optional midpoint PNG path for visual QA")
-    pt.set_defaults(func=command_post_title)
-
-    ps = post_sub.add_parser("subs-check", help="generate a midpoint subtitle QA contact sheet PNG")
-    ps.add_argument("slug")
-    ps.add_argument("--video", required=True)
-    ps.add_argument("--srt", help="SRT subtitle file path")
-    ps.add_argument("--timestamps", help="comma-separated extra timestamps in seconds")
-    ps.add_argument("--cols", type=int, default=3)
-    ps.add_argument("--out", required=True)
-    ps.set_defaults(func=command_post_subs_check)
     return parser
 
 

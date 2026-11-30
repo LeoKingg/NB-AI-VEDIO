@@ -218,7 +218,7 @@ function readerReferences() {
         (bd.shots||[]).map(s=>`<p><strong>${esc(s.shot_id)}</strong> ${esc(s.visual_action||s.shot_size||'')}</p>`).join('');
     };
     if (isOffline()) paint(null,state.script_workshop?.reference_notes?.[ref.file]);
-    else fetchReferenceAnalysis(ref.file).then(data=>paint(data?.breakdown,data?.report));
+    else fetchReferenceBreakdown(ref.file).then(data=>paint(data?.breakdown,data?.report));
   }
 }
 

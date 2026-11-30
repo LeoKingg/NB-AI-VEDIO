@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import base64
 import hashlib
 import ipaddress
 import json
@@ -8,23 +7,18 @@ import math
 import mimetypes
 import os
 import re
-import shutil
 import socket
-import subprocess
 import tempfile
-import zipfile
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from .channels.dreamina_cli import _find_cli, jimeng_connection
 from .ingest import attach_markup_bytes, ingest_bytes
 from .linter import lint_manifest, summary as lint_summary
 from .manifest import (
     MANIFEST_LOCK,
-    PROJECTS_ROOT,
     ManifestError,
     atomic_write_json,
     bind_actor_audio,
@@ -48,19 +42,18 @@ from .manifest import (
     set_video_review,
 )
 from .media import AUDIO_EXTS, IMAGE_EXTS, VIDEO_EXTS, Inventory, project_inventory, valid_component, visible_output
-from .ref_intake import intake_reference
-from .rough_cut import canvas_binding, compose_rough_cut, connect_canvas, episode_segments, rough_cut_ready
-from .reference_analysis import _bound_thread, _codex_cli, get_analysis, prepare_evidence_for_reference, request_analysis
 from .reference_breakdown import (
+    build_agent_breakdown_handoff,
     cleanup_breakdown,
     list_reference_breakdowns,
     load_breakdown,
+    load_evidence,
     save_breakdown,
     save_breakdown_markdown,
 )
 from .reference_replica import cleanup_replica_for_source, get_replica, replica_action
 from .registry import REGISTRY_ROOT, load_models, load_platforms
-from .script_workshop import get_workshop, save_script_draft_direct, workshop_action
+from .script_workshop import get_workshop, workshop_action
 from .ui_template import render_workbench
 from .video_linter import lint_video_file, parse_video_document, resolve_binding_target
 
@@ -68,20 +61,6 @@ from .video_linter import lint_video_file, parse_video_document, resolve_binding
 MAX_UPLOAD_BYTES = 32 * 1024 * 1024
 MAX_REF_VIDEO_BYTES = 256 * 1024 * 1024
 
-
-def _check_generated_review(slug, kind, target, version, projects_root):
-    root = project_dir(slug, projects_root)
-    if not sandbox_path(root, ".production").is_dir():
-        return
-    if kind == "video" and not re.fullmatch(r"E[0-9]{2,5}/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}", target):
-        return  # Complete movies and separately uploaded cuts use the screening-room review.
-    from .production_generation import generation_status
-    if generation_status(slug, kind, target, projects_root)["status"] == "idle":
-        return
-    from .production_review import get_artifact_review
-    check = get_artifact_review(slug, kind, target, projects_root, version=version)
-    if check.get("status") != "done" or check.get("verdict") != "PASS":
-        raise ManifestError("请先运行当前版本的独立视觉复核并通过，再确认挑片。")
 
 SLOT_ORDER = {"start": 0, "mid": 1, "end": 2}
 
@@ -157,11 +136,6 @@ def _catalog_meta(projects_root: Path | None, registry_root: Path | None, *, inv
         inventories = _inventories(None, projects_root)
     return {
         "revision": _fingerprint(inventories),
-        "capabilities": {
-            "ffmpeg": bool(shutil.which("ffmpeg")),
-            "codex": bool(_bound_thread(projects_root or PROJECTS_ROOT) and _codex_cli()),
-            "jimeng_cli": bool(_find_cli("jimeng-novel")),
-        },
         "projects": list_projects(projects_root, inventories=inventories),
         "platforms": platform_list,
         "image_models": image_models,
@@ -420,10 +394,8 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             if not isinstance(frame, str) or frame not in files or Path(frame).suffix.lower() not in IMAGE_EXTS:
                 shot["frame_file"] = ""
         videos = _scan_output_videos(root, files, manifest.get("video_reviews"), manifest=manifest)
-        episode_acts = {c["group"][1:] for c in videos["clips"] if re.fullmatch(r"E[0-9]{2,5}", c["group"])}
         return {
             "empty": False,
-            "capabilities": catalog["capabilities"],
             "manifest": manifest,
             "platform": platforms.get(manifest["project"].get("platform")),
             "models": _public_models(registry_root),
@@ -447,7 +419,6 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "revision": _fingerprint(inventories, slug),
             "canvas_layout": _read_canvas_layout(root),
             "videos": videos,
-            "rough_cut_ready_acts": sorted(act for act in episode_acts if rough_cut_ready(slug, act, projects_root)),
             "video_scripts": _scan_video_scripts(root),
             "projects": catalog["projects"],
             "platforms": catalog["platforms"],
@@ -510,66 +481,6 @@ UPLOAD_TYPES = {
 }
 
 
-CONTACT_META = "reference/contact/frames_meta.json"
-CONTACT_IMAGE = re.compile(r"reference/contact/(?:frames/frame_\d+|contact_sheet)(?:_\d+)*\.jpg")
-
-
-def _contact_files(meta: dict) -> list[str]:
-    files = [*(frame["file"] for frame in meta["frames"]), *meta["contact_sheets"]]
-    if any(not isinstance(rel, str) or not CONTACT_IMAGE.fullmatch(rel) for rel in files):
-        raise ManifestError("接触表包含无效路径")
-    return list(dict.fromkeys(files))
-
-
-def _publish_contact_sheets(root: Path, staged: Path, result: dict) -> None:
-    """Replace only previously registered outputs, leaving hand-added images and notes alone."""
-    ledger = sandbox_path(root, CONTACT_META)
-    new_ledger = staged / CONTACT_META
-    meta = json.loads(new_ledger.read_text(encoding="utf-8"))
-    old = set(_contact_files(json.loads(ledger.read_text(encoding="utf-8")))) if ledger.exists() else set()
-    files: dict[str, str] = {}
-    reserved = set()
-    for rel in _contact_files(meta):
-        target = rel
-        index = 2
-        while target in reserved or (target not in old and sandbox_path(root, target).exists()):
-            original = Path(rel)
-            target = original.with_name(f"{original.stem}_{index}{original.suffix}").as_posix()
-            index += 1
-        files[rel] = target
-        reserved.add(target)
-    for frame in meta["frames"]:
-        frame["file"] = files[frame["file"]]
-    meta["contact_sheets"] = [files[rel] for rel in meta["contact_sheets"]]
-    atomic_write_json(new_ledger, meta)
-    files[CONTACT_META] = CONTACT_META
-    if ledger.exists():
-        old.add(CONTACT_META)
-    backup = staged.parent / ".previous"
-    backup.mkdir()
-    moved = {}
-    installed = []
-    try:
-        for rel in sorted(old):
-            src = sandbox_path(root, rel)
-            if src.exists():
-                dest = backup / str(len(moved))
-                src.rename(dest)
-                moved[src] = dest
-        for rel, destination in files.items():
-            dest = sandbox_path(root, destination)
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            (staged / rel).rename(dest)
-            installed.append(dest)
-    except (OSError, ValueError):
-        for path in reversed(installed):
-            path.unlink()
-        for path, saved in moved.items():
-            saved.rename(path)
-        raise
-    result.update(contact_sheets=meta["contact_sheets"], contact_sheet=meta["contact_sheets"][0])
-
-
 def _delete_asset(slug: str, relative: str, projects_root: Path | None) -> None:
     with MANIFEST_LOCK:
         data = load_manifest(slug, projects_root)
@@ -606,40 +517,13 @@ def _delete_asset(slug: str, relative: str, projects_root: Path | None) -> None:
             ):
                 del reviews[target.stem]
                 changed = True
-        ledger = None
-        updated_meta = None
-        if (len(parts) == 2 and parts[0] == "reference" and target.suffix.lower() in VIDEO_EXTS) or CONTACT_IMAGE.fullmatch(relative):
-            ledger = sandbox_path(root, CONTACT_META)
-            if ledger.is_file():
-                try:
-                    original = json.loads(ledger.read_text(encoding="utf-8"))
-                    _contact_files(original)
-                except (ValueError, KeyError, TypeError):
-                    original = None
-                if original is not None:
-                    updated_meta = dict(original)
-                    if relative == "reference/" + str(original.get("source_video")):
-                        updated_meta["source_video"] = None
-                    if relative in original.get("contact_sheets", []):
-                        updated_meta["contact_sheets"] = [f for f in original["contact_sheets"] if f != relative]
-                    frames = [f for f in original.get("frames", []) if f.get("file") != relative]
-                    if len(frames) != len(original.get("frames", [])):
-                        updated_meta.update(frames=frames, frame_count=len(frames))
-                    if updated_meta == original:
-                        updated_meta = None
         with tempfile.TemporaryDirectory(dir=target.parent, prefix=".delete-") as staging:
             hidden = Path(staging) / target.name
             target.rename(hidden)
-            previous_meta = Path(staging) / ".previous-meta"
             try:
-                if updated_meta is not None:
-                    ledger.rename(previous_meta)
-                    atomic_write_json(ledger, updated_meta)
                 if changed:
                     save_manifest(slug, data, projects_root)
             except OSError:
-                if previous_meta.exists():
-                    previous_meta.replace(ledger)
                 hidden.rename(target)
                 raise
         if len(parts) == 2 and parts[0] == "reference" and target.suffix.lower() in VIDEO_EXTS:
@@ -664,8 +548,6 @@ def find_available_port(host: str, start_port: int, span: int = 25) -> int:
 
 
 def _handler(default_slug: str | None, projects_root: Path | None, registry_root: Path | None):
-    reference_jobs: dict[str, object] = {}
-
     class Handler(BaseHTTPRequestHandler):
         server_version = "NB-AI-VEDIO/2.0"
 
@@ -740,13 +622,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                             raise ManifestError("上传中断，请重新选择文件")
                         dest.write(chunk)
                         remaining -= len(chunk)
-                if kind == "upload-reference":
-                    # The isolated decoder input also lets Windows rename/delete the project
-                    # while FFmpeg has the media open.
-                    source_dir = Path(staging) / ".source"
-                    source_dir.mkdir()
-                    shutil.copyfile(staged, source_dir / name)
-                    decoder_input = source_dir / name
                 with MANIFEST_LOCK:
                     current = load_manifest(slug, projects_root)["project"]
                     if current.get("created_at") != created:
@@ -770,31 +645,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         except (ManifestError, OSError):
                             target.unlink()
                             raise
-                    if kind == "upload-reference":
-                        job = reference_jobs[slug] = object()
-                        identity = target.stat()
-                if kind == "upload-reference":
-                    # FFmpeg works outside the lock. Use the completed upload's identity
-                    # and generation when publishing so a late job cannot undo a newer one.
-                    try:
-                        if decoder_input.name != name:
-                            decoder_input = decoder_input.rename(source_dir / name)
-                        intake = intake_reference(slug, decoder_input, projects_root=Path(staging))
-                        if intake.get("status") == "ok":
-                            with MANIFEST_LOCK:
-                                active = load_manifest(slug, projects_root)["project"]
-                                if (reference_jobs.get(slug) is job and active.get("created_at") == created
-                                        and os.path.samestat(identity, sandbox_path(root, relative).stat())):
-                                    _publish_contact_sheets(root, Path(staging) / slug, intake)
-                                else:
-                                    intake = {"status": "error", "message": "对标素材已更新，本次拉片结果已跳过。"}
-                    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-                        intake = {"status": "error", "message": "未能生成接触表，原有拉片记录已保留。"}
-                    finally:
-                        with MANIFEST_LOCK:
-                            if reference_jobs.get(slug) is job:
-                                del reference_jobs[slug]
-                    result["intake"] = intake
             self._json(result, HTTPStatus.CREATED)
 
         def _local_cli_access(self) -> bool:
@@ -879,34 +729,31 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
         def _handle_read(self, head_only: bool = False) -> None:
             parsed = urlparse(self.path)
             query = parse_qs(parsed.query)
-            if parsed.path in {"/api/script-generation", "/api/script-workshop", "/api/reference-replica", "/api/production-prepare", "/api/generation-status", "/api/artifact-review", "/api/production-episode"}:
+            if parsed.path in {"/api/script-workshop", "/api/reference-replica", "/api/reference-breakdown"}:
                 try:
                     if not self._local_cli_access():
-                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房查看制作任务", head_only=head_only)
+                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房查看制作数据", head_only=head_only)
                         return
                     slug = query.get("project", [""])[0]
-                    act = query.get("act", ["01"])[0]
-                    if parsed.path == "/api/script-generation":
-                        from .script_generation import get_script_generation
-                        result = get_script_generation(slug, projects_root)
-                    elif parsed.path == "/api/script-workshop":
+                    if parsed.path == "/api/script-workshop":
                         result = get_workshop(slug, projects_root)
                     elif parsed.path == "/api/reference-replica":
                         result = get_replica(slug, projects_root) or {"enabled": False}
-                    elif parsed.path == "/api/production-prepare":
-                        from .production_prepare import get_prepare
-                        result = get_prepare(slug, act, projects_root)
-                    elif parsed.path == "/api/generation-status":
-                        from .production_generation import generation_status
-                        result = generation_status(slug, query.get("kind", [""])[0], query.get("target", [""])[0], projects_root)
-                    elif parsed.path == "/api/artifact-review":
-                        from .production_review import get_artifact_review
-                        result = get_artifact_review(slug, query.get("kind", [""])[0], query.get("target", [""])[0],
-                                                     projects_root, version=query.get("version", [None])[0] or None)
                     else:
+                        ref_file = query.get("file", [""])[0]
                         root = project_dir(slug, projects_root)
-                        load_manifest(slug, projects_root)
-                        result = {"canvas": canvas_binding(root), "segments": episode_segments(root, act)}
+                        manifest = load_manifest(slug, projects_root)
+                        bd, md = load_breakdown(root, ref_file)
+                        ev = load_evidence(root, ref_file)
+                        result = {
+                            "status": "done" if bd else "idle",
+                            "breakdown": bd,
+                            "report": md,
+                            "evidence": ev,
+                            "handoff_prompt": build_agent_breakdown_handoff(
+                                slug, manifest["project"].get("title", slug), ref_file, ev
+                            ),
+                        }
                     self._json(result, head_only=head_only)
                 except (ValueError, OSError) as exc:
                     self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
@@ -927,16 +774,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 self.end_headers()
                 if not head_only:
                     self.wfile.write(body)
-                return
-            if parsed.path == "/api/reference-analysis":
-                try:
-                    if not self._local_cli_access():
-                        self._json({"status": "unavailable", "message": "请在本机暗房开始拆解"}, head_only=head_only)
-                        return
-                    result = get_analysis(query.get("project", [""])[0], query.get("file", [""])[0], projects_root)
-                    self._json(result, head_only=head_only)
-                except (ValueError, OSError) as exc:
-                    self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
                 return
             if parsed.path == "/api/projects":
                 with MANIFEST_LOCK:
@@ -965,29 +802,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         return
                     self._json(build_state(target_slug, projects_root, registry_root), head_only=head_only)
                 except (ValueError, OSError) as exc:
-                    self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
-                return
-            if parsed.path == "/api/export-bundle":
-                try:
-                    target_slug = _resolve_slug(query.get("project", [None])[0], default_slug, projects_root)
-                    if not target_slug:
-                        self._error(HTTPStatus.BAD_REQUEST, "请先新建或选择一个剧目", head_only=head_only)
-                        return
-                    bundle_path = export_bundle(target_slug, projects_root, registry_root)
-                    size = bundle_path.stat().st_size
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/zip")
-                    self.send_header("Content-Disposition", f'attachment; filename="{bundle_path.name}"')
-                    self.send_header("Content-Length", str(size))
-                    self.end_headers()
-                    if not head_only:
-                        with bundle_path.open("rb") as fh:
-                            while True:
-                                chunk = fh.read(65536)
-                                if not chunk:
-                                    break
-                                self.wfile.write(chunk)
-                except ManifestError as exc:
                     self._error(HTTPStatus.BAD_REQUEST, str(exc), head_only=head_only)
                 return
             if parsed.path.startswith("/p/"):
@@ -1025,83 +839,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                 origin = self.headers.get("Origin")
                 if origin and urlparse(origin).netloc != self.headers.get("Host"):
                     self._error(HTTPStatus.FORBIDDEN, "请从本机暗房页面提交修改")
-                    return
-                operations = {
-                    "/api/script-generation", "/api/production-prepare", "/api/production-canvas",
-                    "/api/generation-quote", "/api/generation-confirm", "/api/generation-poll", "/api/rough-cut", "/api/artifact-review",
-                }
-                if parsed.path in operations:
-                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
-                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房执行制作操作")
-                        return
-                    if self.headers.get_content_type() != "application/json":
-                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请通过工作台提交制作请求")
-                        return
-                    payload = json.loads(self._body(max_bytes=16384))
-                    if not isinstance(payload, dict) or not all(isinstance(v, str) for v in payload.values()):
-                        raise ManifestError("制作请求格式无效")
-                    slug = payload.get("project", "")
-                    act = payload.get("act", "01")
-                    if parsed.path == "/api/script-generation":
-                        from .script_generation import script_generation_action
-                        result = script_generation_action(payload, projects_root)
-                    elif parsed.path == "/api/production-prepare":
-                        from .production_prepare import request_prepare
-                        result = request_prepare(slug, payload.get("stage", ""), act, projects_root)
-                    elif parsed.path == "/api/rough-cut":
-                        result = compose_rough_cut(slug, act, projects_root)
-                    elif parsed.path == "/api/artifact-review":
-                        from .production_review import review_artifact
-                        result = review_artifact(slug, payload.get("kind", ""), payload.get("target", ""), projects_root,
-                                                 version=payload.get("version") or None)
-                    elif parsed.path == "/api/production-canvas":
-                        if "canvas_id" not in payload:
-                            raise ManifestError("请选择新建或绑定画布")
-                        result = connect_canvas(slug, payload["canvas_id"], projects_root)
-                    else:
-                        from .production_generation import confirm_generation, poll_generation, quote_generation
-                        kind, target = payload.get("kind", ""), payload.get("target", "")
-                        if parsed.path == "/api/generation-confirm":
-                            result = confirm_generation(slug, kind, target, payload.get("quote_id", ""), projects_root)
-                        elif parsed.path == "/api/generation-quote":
-                            result = quote_generation(slug, kind, target, projects_root)
-                        else:
-                            result = poll_generation(slug, kind, target, projects_root)
-                    self._json(result, HTTPStatus.ACCEPTED if result.get("status") in ("queued", "running") else HTTPStatus.OK)
-                    return
-                if parsed.path == "/api/jimeng-status":
-                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
-                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房检查即梦连接")
-                        return
-                    if self.headers.get_content_type() != "application/json":
-                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请从暗房检查即梦连接")
-                        return
-                    if json.loads(self._body(max_bytes=128)) != {}:
-                        raise ManifestError("即梦连接检查无需参数")
-                    self._json(jimeng_connection())
-                    return
-                if parsed.path == "/api/reference-evidence":
-                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
-                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房抽取镜头证据")
-                        return
-                    if self.headers.get_content_type() != "application/json":
-                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请求格式无效")
-                        return
-                    payload = json.loads(self._body(max_bytes=65536))
-                    allowed = {"project", "file", "focus_note", "transcript", "srt_text"}
-                    if (not isinstance(payload, dict) or not {"project", "file"}.issubset(payload)
-                            or set(payload) - allowed
-                            or not all(isinstance(v, str) for v in payload.values())):
-                        raise ManifestError("请选择剧目中已入库的对标原片")
-                    result = prepare_evidence_for_reference(
-                        payload["project"],
-                        payload["file"],
-                        focus_note=payload.get("focus_note", ""),
-                        transcript=payload.get("transcript", ""),
-                        srt_text=payload.get("srt_text", ""),
-                        projects_root=projects_root,
-                    )
-                    self._json(result)
                     return
                 if parsed.path == "/api/reference-breakdown-save":
                     if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -1153,40 +890,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     payload = json.loads(self._body(max_bytes=128 * 1024))
                     result = replica_action(payload, projects_root, registry_root)
                     self._json(result, HTTPStatus.ACCEPTED if result.get("status") == "running" else HTTPStatus.OK)
-                    return
-                if parsed.path == "/api/reference-analysis":
-                    if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
-                        self._error(HTTPStatus.FORBIDDEN, "请在本机暗房开始拆解")
-                        return
-                    if self.headers.get_content_type() != "application/json":
-                        self._error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "拆解请求格式无效")
-                        return
-                    payload = json.loads(self._body(max_bytes=65536))
-                    allowed_keys = {"project", "file", "force", "focus_note", "transcript", "srt_text"}
-                    if (
-                        not isinstance(payload, dict)
-                        or not {"project", "file"}.issubset(payload)
-                        or set(payload) - allowed_keys
-                        or not isinstance(payload.get("project"), str)
-                        or not isinstance(payload.get("file"), str)
-                        or ("force" in payload and not isinstance(payload["force"], bool))
-                        or any(k in payload and not isinstance(payload[k], str) for k in ("focus_note", "transcript", "srt_text"))
-                    ):
-                        raise ManifestError("请选择剧目中已入库的对标原片")
-                    extra_keys = set(payload) - {"project", "file"}
-                    if extra_keys:
-                        result = request_analysis(
-                            payload["project"],
-                            payload["file"],
-                            projects_root,
-                            force=bool(payload.get("force", False)),
-                            focus_note=payload.get("focus_note", ""),
-                            transcript=payload.get("transcript", ""),
-                            srt_text=payload.get("srt_text", ""),
-                        )
-                    else:
-                        result = request_analysis(payload["project"], payload["file"], projects_root)
-                    self._json(result, HTTPStatus.ACCEPTED if result["status"] == "queued" else HTTPStatus.OK)
                     return
                 if parsed.path == "/api/projects":
                     payload = json.loads(self._body().decode("utf-8"))
@@ -1329,8 +1032,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         raise ManifestError("请先新建或选择一个剧目")
                     unit_id = str(payload.get("unit_id", ""))
                     with MANIFEST_LOCK:
-                        if payload.get("status") == "approved":
-                            _check_generated_review(target_slug, "image", unit_id, payload.get("version"), projects_root)
                         data = set_review(target_slug, unit_id, str(payload.get("status", "")),
                                           version=payload.get("version"), note=str(payload.get("note", "")),
                                           fallback_route=payload.get("fallback_route"), projects_root=projects_root)
@@ -1362,8 +1063,6 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                                        for c in videos["clips"] + videos["finals"]):
                                 self._json({"changed": True, "message": "视频已有更新，请重新播放后确认。"})
                                 return
-                        if payload.get("status") == "approved":
-                            _check_generated_review(target_slug, "video", clip_id, None, projects_root)
                         data = set_video_review(target_slug, clip_id, str(payload.get("status", "")),
                                                 note=str(payload.get("note", "")), projects_root=projects_root, media_version=version)
                     self._json({"review": data["video_reviews"][clip_id], "video_reviews": data["video_reviews"]})
@@ -1450,267 +1149,5 @@ def make_server(
 ) -> ThreadingHTTPServer:
     chosen_port = find_available_port(host, port) if auto_port else port
     return ThreadingHTTPServer((host, chosen_port), _handler(slug, projects_root, registry_root))
-
-
-def _offline_state(slug, projects_root, registry_root):
-    state = build_state(slug, projects_root, registry_root)
-    root = project_dir(slug, projects_root)
-    ws = state["script_workshop"]
-    ws["history_texts"] = {}
-    for version in ws["versions"]:
-        path = sandbox_path(root, version["file"])
-        if path.is_file():
-            ws["history_texts"][version["version_id"]] = path.read_text(encoding="utf-8-sig")
-    ws["reference_notes"] = {ref["file"]: load_breakdown(root, ref["file"])[1] for ref in state["reference_videos"]}
-    return state
-
-
-def export_html(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> Path:
-    directory = project_dir(slug, projects_root)
-    target = directory / "exports" / "workbench.html"
-    target.parent.mkdir(parents=True, exist_ok=True)
-    target.write_text(render_workbench(_offline_state(slug, projects_root, registry_root), asset_prefix="../"), encoding="utf-8")
-    return target
-
-
-def _replica_frame_files(state: dict[str, Any]) -> set[str]:
-    shots = (state.get("reference_replica") or {}).get("shot_map", [])
-    return {shot["frame_file"] for shot in shots if shot.get("frame_file")}
-
-
-def _collect_bundle_files(root: Path, state: dict[str, Any]) -> list[str]:
-    rels = _replica_frame_files(state)
-    manifest = state.get("manifest") or {}
-    for unit in (manifest.get("units") or {}).values():
-        for ver in unit.get("versions") or []:
-            if ver.get("file"):
-                rels.add(str(ver["file"]))
-            if ver.get("markup_file"):
-                rels.add(str(ver["markup_file"]))
-        for aux in unit.get("aux_inputs") or []:
-            if aux:
-                rels.add(str(aux))
-    for group_key in ("moodboard", "contact_sheets", "reference_videos", "audio_assets"):
-        for item in state.get(group_key) or []:
-            if item.get("file"):
-                rels.add(str(item["file"]))
-    videos = state.get("videos") or {}
-    for group_key in ("finals", "clips", "qa_sheets"):
-        for item in videos.get(group_key) or []:
-            if item.get("file"):
-                rels.add(str(item["file"]))
-    out_dir = root / "out"
-    if out_dir.is_dir():
-        for srt in out_dir.glob("*.srt"):
-            if srt.is_file():
-                rels.add(srt.relative_to(root).as_posix())
-    bd_dir = root / "reference" / "breakdown"
-    if bd_dir.is_dir():
-        for item in bd_dir.rglob("*"):
-            if item.is_file() and not any(part.startswith(".") for part in item.relative_to(bd_dir).parts):
-                rels.add(item.relative_to(root).as_posix())
-    if (root / "reference_replica.json").is_file():
-        rels.add("reference_replica.json")
-
-    safe_rels: list[str] = []
-    resolved_root = root.resolve()
-    for rel in sorted(rels):
-        candidate = (resolved_root / rel).resolve()
-        if candidate == resolved_root or resolved_root not in candidate.parents:
-            continue
-        if candidate.is_file():
-            safe_rels.append(candidate.relative_to(resolved_root).as_posix())
-    return safe_rels
-
-
-def export_bundle(slug: str, projects_root: Path | None = None, registry_root: Path | None = None) -> Path:
-    directory = project_dir(slug, projects_root)
-    state = _offline_state(slug, projects_root, registry_root)
-    html = render_workbench(state, asset_prefix="./")
-    exports_dir = directory / "exports"
-    exports_dir.mkdir(parents=True, exist_ok=True)
-    target = exports_dir / f"{slug}_review_bundle.zip"
-    tmp = exports_dir / f".{slug}_review_bundle.zip.tmp"
-
-    media_exts = IMAGE_EXTS | VIDEO_EXTS | AUDIO_EXTS | {".zip", ".gz"}
-    with zipfile.ZipFile(tmp, "w") as zf:
-        zf.writestr("index.html", html.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED)
-        zf.writestr(
-            "README.txt",
-            (
-                f"NB-AI-VEDIO 离线审片包 · {state.get('manifest', {}).get('project', {}).get('title', slug)}\n"
-                "使用方式：解压本压缩包后，直接双击打开 index.html 即可在电脑/手机浏览器完整离线审阅剧本、分镜图、预演与成片视频。\n"
-            ).encode("utf-8"),
-            compress_type=zipfile.ZIP_DEFLATED,
-        )
-        for rel in _collect_bundle_files(directory, state):
-            src = directory / rel
-            compress = zipfile.ZIP_STORED if src.suffix.lower() in media_exts else zipfile.ZIP_DEFLATED
-            zf.write(src, arcname=rel, compress_type=compress)
-    tmp.replace(target)
-    return target
-
-
-def _encode_image_data_uri(src: Path, *, max_width: int = 960, ffmpeg_bin: str | None = None, tmp_dir: Path | None = None) -> str:
-    raw = src.read_bytes()
-    if ffmpeg_bin and tmp_dir and len(raw) > 45_000:
-        out_jpg = tmp_dir / f"{src.stem}_{abs(hash(str(src))) % 100000}.jpg"
-        proc = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                str(src),
-                "-vf",
-                f"scale='min({max_width},iw)':-2",
-                "-q:v",
-                "6",
-                "-frames:v",
-                "1",
-                str(out_jpg),
-            ],
-            capture_output=True,
-            check=False,
-        )
-        if proc.returncode == 0 and out_jpg.is_file() and out_jpg.stat().st_size < len(raw):
-            b64 = base64.b64encode(out_jpg.read_bytes()).decode("ascii")
-            return f"data:image/jpeg;base64,{b64}"
-    mime = mimetypes.guess_type(src.name)[0] or "image/png"
-    return f"data:{mime};base64,{base64.b64encode(raw).decode('ascii')}"
-
-
-def _encode_video_preview_data_uri(
-    src: Path,
-    *,
-    max_width: int = 640,
-    max_raw_bytes: int = 3_500_000,
-    ffmpeg_bin: str | None = None,
-    tmp_dir: Path | None = None,
-) -> str | None:
-    if ffmpeg_bin and tmp_dir:
-        out_mp4 = tmp_dir / f"{src.stem}_preview.mp4"
-        proc = subprocess.run(
-            [
-                ffmpeg_bin,
-                "-y",
-                "-v",
-                "error",
-                "-i",
-                str(src),
-                "-vf",
-                f"scale='min({max_width},iw)':-2",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "30",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "48k",
-                "-ac",
-                "1",
-                "-movflags",
-                "+faststart",
-                str(out_mp4),
-            ],
-            capture_output=True,
-            check=False,
-        )
-        if proc.returncode == 0 and out_mp4.is_file() and out_mp4.stat().st_size <= max_raw_bytes:
-            return f"data:video/mp4;base64,{base64.b64encode(out_mp4.read_bytes()).decode('ascii')}"
-    if src.stat().st_size <= max_raw_bytes:
-        return f"data:video/mp4;base64,{base64.b64encode(src.read_bytes()).decode('ascii')}"
-    return None
-
-
-def export_artifact(
-    slug: str,
-    out_path: str | Path | None = None,
-    *,
-    include_final_video: bool = True,
-    projects_root: Path | None = None,
-    registry_root: Path | None = None,
-) -> dict[str, Any]:
-    """Export a 100% self-contained interactive standalone Darkroom HTML (zero localhost required)."""
-    directory = project_dir(slug, projects_root)
-    resolved_root = directory.resolve()
-    state = _offline_state(slug, projects_root, registry_root)
-    ffmpeg_bin = shutil.which("ffmpeg")
-
-    image_rels = dict.fromkeys(_replica_frame_files(state), 768)
-    manifest = state.get("manifest") or {}
-    for unit in (manifest.get("units") or {}).values():
-        for ver in unit.get("versions") or []:
-            if ver.get("file"):
-                image_rels[str(ver["file"])] = 960
-            if ver.get("markup_file"):
-                image_rels[str(ver["markup_file"])] = 960
-        for aux in unit.get("aux_inputs") or []:
-            if aux:
-                image_rels[str(aux)] = 960
-    for item in state.get("moodboard") or []:
-        if item.get("file"):
-            image_rels[str(item["file"])] = 960
-    for item in state.get("contact_sheets") or []:
-        if item.get("file"):
-            image_rels[str(item["file"])] = 1280
-    bd_dir = directory / "reference" / "breakdown"
-    if bd_dir.is_dir():
-        for img in sorted(bd_dir.rglob("*.jpg")):
-            if img.is_file():
-                image_rels[img.relative_to(directory).as_posix()] = 768
-    videos = state.get("videos") or {}
-    for item in videos.get("qa_sheets") or []:
-        if item.get("file"):
-            image_rels[str(item["file"])] = 1280
-
-    embedded_assets: dict[str, str] = {}
-    embedded_videos = 0
-    embedded_audio = 0
-    with tempfile.TemporaryDirectory(prefix="nb_artifact_") as tmp:
-        tmp_dir = Path(tmp)
-        for rel, max_w in sorted(image_rels.items()):
-            cand = (resolved_root / rel).resolve()
-            if cand == resolved_root or resolved_root not in cand.parents or not cand.is_file():
-                continue
-            embedded_assets[rel] = _encode_image_data_uri(cand, max_width=max_w, ffmpeg_bin=ffmpeg_bin, tmp_dir=tmp_dir)
-        for item in state.get("audio_assets", []):
-            rel = item["file"]
-            cand = sandbox_path(directory, rel)
-            mime = mimetypes.guess_type(cand.name)[0] or "application/octet-stream"
-            encoded = base64.b64encode(cand.read_bytes()).decode("ascii")
-            embedded_assets[rel] = f"data:{mime};base64,{encoded}"
-            embedded_audio += 1
-        if include_final_video:
-            for fin in (videos.get("finals") or [])[:1]:
-                rel = str(fin.get("file") or "")
-                if not rel:
-                    continue
-                cand = (resolved_root / rel).resolve()
-                if cand == resolved_root or resolved_root not in cand.parents or not cand.is_file():
-                    continue
-                uri = _encode_video_preview_data_uri(cand, ffmpeg_bin=ffmpeg_bin, tmp_dir=tmp_dir)
-                if uri:
-                    embedded_assets[rel] = uri
-                    embedded_videos += 1
-
-    target = Path(out_path) if out_path else (directory / "exports" / f"{slug}_darkroom.html")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    html = render_workbench(state, asset_prefix="./", embedded_assets=embedded_assets)
-    tmp_file = target.parent / f".{target.name}.tmp"
-    tmp_file.write_text(html, encoding="utf-8")
-    tmp_file.replace(target)
-    return {
-        "status": "exported",
-        "file": str(target),
-        "size_bytes": target.stat().st_size,
-        "embedded_images": len(embedded_assets) - embedded_videos - embedded_audio,
-        "embedded_audio": embedded_audio,
-        "embedded_videos": embedded_videos,
-    }
 
 

@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .base import ArtifactRecord, ChannelAdapter
-from ..manifest import ManifestError, project_dir, sandbox_path
+from ..manifest import ManifestError
 
 
 def _cli_directories() -> list[str]:
@@ -99,26 +99,22 @@ class DreaminaCLIChannel(ChannelAdapter):
         return {"available": False, "cli": None, "reason": "neither jimeng-novel nor dreamina executable found on PATH"}
 
     def preflight(self, unit: dict[str, Any]) -> dict[str, Any]:
-        from ..production_generation import quote_generation
-        return quote_generation(self.slug, unit.get("kind", "image"), unit["id"], self.projects_root)
+        cap = self.probe_capabilities()
+        return {
+            "available": bool(cap.get("available")),
+            "cli": cap.get("cli"),
+            "ready": bool(cap.get("available")) and bool(unit.get("prompt")),
+            "unit_id": unit.get("id"),
+        }
 
     def submit(self, unit: dict[str, Any]) -> ArtifactRecord:
-        from ..production_generation import confirm_generation
-        state = confirm_generation(self.slug, unit.get("kind", "image"), unit["id"],
-                                   unit.get("quote_id"), self.projects_root)
-        return ArtifactRecord(unit["id"], "jimeng-novel", state.get("model", ""),
-                              submit_id=state.get("quote_id"), file=state.get("file"))
+        raise ManifestError("即梦下单已精简为对话 AI 直调 jimeng-novel CLI，请由对话 AI 完成报价与提交。")
 
     def poll(self, record: ArtifactRecord) -> dict[str, Any]:
-        from ..production_generation import poll_generation
-        return poll_generation(self.slug, "video" if "/" in record.unit_id else "image",
-                               record.unit_id, self.projects_root, expected_id=record.submit_id)
+        raise ManifestError("即梦进度查询已精简为对话 AI 直调 jimeng-novel CLI。")
 
     def download(self, record: ArtifactRecord) -> bytes:
-        result = self.poll(record)
-        if result.get("status") != "done":
-            raise ManifestError("生成尚未交付。")
-        return sandbox_path(project_dir(self.slug, self.projects_root), result["file"]).read_bytes()
+        raise ManifestError("即梦素材下载已精简为对话 AI 直调 jimeng-novel CLI 并落盘入账。")
 
 
 class JimengError(ManifestError):

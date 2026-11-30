@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,7 +9,6 @@ from pathlib import Path
 from engine.channels.dreamina_cli import DreaminaCLIChannel
 from engine.ingest import ingest_bytes
 from engine.manifest import init_project, load_manifest, lock_script, save_manifest, set_review, sync_units
-from engine.post import parse_srt_midpoints, render_subs_check_sheet, render_title_card
 from engine.registry import load_models
 from engine.video_linter import lint_video_file, lint_video_text
 
@@ -208,51 +205,15 @@ S01: --ref 音1=file:assets/audio/a1.wav --ref 音2=file:assets/audio/a2.wav --r
 
 基础视觉风格：写实电影质感。
 分镜1：5秒：固定机位空房，画面中无人出场，全程静默无任何台词。
-声音只有环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。
+声音只��环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。
 """
         res_cap = lint_video_text(over_ref_md, project_root=proj2, manifest=manifest2, act="01")
         self.assertIn("VID-MAX-REFS", {f["rule_id"] for f in res_cap["findings"]})
 
-    def test_parse_srt_midpoints_and_channel_probe(self):
-        srt = Path(self.temp.name) / "sample.srt"
-        srt.write_text(
-            "1\n00:00:00,500 --> 00:00:02,500\n第一句台词。\n\n2\n00:00:03,000 --> 00:00:05,000\n第二句台词。\n",
-            encoding="utf-8",
-        )
-        cues = parse_srt_midpoints(srt)
-        self.assertEqual(2, len(cues))
-        self.assertEqual(1.5, cues[0]["midpoint"])
-        self.assertEqual(4.0, cues[1]["midpoint"])
-
+    def test_dreamina_cli_channel_probe(self):
         cap = DreaminaCLIChannel().probe_capabilities()
         self.assertIn("available", cap)
         self.assertIn("cli", cap)
-
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg required for real post-production test")
-    def test_real_ffmpeg_title_card_and_subs_check_sheet(self):
-        out_dir = Path(self.temp.name) / "post_out"
-        title_mp4 = out_dir / "title.mp4"
-        check_png = out_dir / "title_check.png"
-        t_res = render_title_card(
-            title_mp4,
-            "圆 缺",
-            lines=["人这一生，就是一场漫长的告别。", "好在每一次圆满，都曾真实发生过。"],
-            duration=2.0,
-            width=640,
-            height=360,
-            check_image_path=check_png,
-        )
-        self.assertEqual("ok", t_res["status"])
-        self.assertTrue(title_mp4.is_file() and title_mp4.stat().st_size > 1000)
-        self.assertTrue(check_png.is_file() and check_png.stat().st_size > 500)
-
-        srt = out_dir / "demo.srt"
-        srt.write_text("1\n00:00:00,200 --> 00:00:00,800\n台词一\n\n2\n00:00:01,000 --> 00:00:01,800\n台词二\n", encoding="utf-8")
-        sheet = out_dir / "subs_check.png"
-        s_res = render_subs_check_sheet(title_mp4, sheet, srt_path=srt, cols=2, tile_width=320, tile_height=180)
-        self.assertEqual("ok", s_res["status"])
-        self.assertEqual(2, s_res["frames"])
-        self.assertTrue(sheet.is_file() and sheet.stat().st_size > 500)
 
     def test_studio_cli_lint_video_and_video_review_persist(self):
         proj, manifest = self._prepare_approved_project(
@@ -270,7 +231,7 @@ S01: --ref 音1=file:assets/audio/a1.wav --ref 音2=file:assets/audio/a2.wav --r
         self.assertEqual("shots/E01.md", res["file"])
         self.assertEqual("01", res["act"])
 
-        # Sanity-check studio.py CLI parser exposes lint-video --act, status --act, video-review, and post.
+        # Sanity-check studio.py CLI parser exposes lint-video --act and status --act.
         proc = subprocess.run([sys.executable, str(REPO_ROOT / "studio.py"), "lint-video", "--help"], capture_output=True, text=True, check=False)
         self.assertEqual(0, proc.returncode)
         self.assertIn("--act", proc.stdout)
