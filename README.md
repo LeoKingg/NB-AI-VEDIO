@@ -1,6 +1,6 @@
 # NB-AI-VEDIO — AI 剧情短片制片系统 · 电影暗房 V2.0
 
-面向单人 / 小团队创作者的轻量级 AI 剧情短片工业化制片工作区：**大白话和 AI 对话导戏 + 浏览器电影暗房全流程审剧本、挑静帧、看成片**，覆盖从一句话点子/参考视频改编到 16:9 / 9:16 带字幕完整成片交付，全程零代码门槛。
+面向单人 / 小团队创作者的轻量级 AI 剧情短片工业化制片工作区：**大白话和对话 AI 导戏 + 浏览器电影暗房全流程审剧本、挑静帧、看成片**，覆盖从一句话点子/参考视频改编到 16:9 / 9:16 完整成片交付，全程零代码门槛。
 
 ---
 
@@ -12,13 +12,13 @@
    - **macOS**：直接双击仓库里的 [`打开电影暗房_Mac.command`](打开电影暗房_Mac.command)
    - **Windows**：直接双击仓库里的 [`打开电影暗房_Windows.bat`](打开电影暗房_Windows.bat)
    - 在项目大厅选择 **新建原创剧目** 或 **上传对标视频改编**。已有剧目可按片名搜索、按画幅筛选，点封面进入工作台。
-   - 在 **剧本与对标** 的原片播放器下点 **开始拆解**，留在暗房即可看到进度和报告。暗房读取已绑定 Codex 聊天当前选用的模型，用本机 Codex 登录在后台单独分析原片的抽帧与可见字幕。报告包含分段看点、剪辑节奏和原创改编方向，刷新后仍可查看。首次绑定时，在想用的聊天里说「把这条对话绑定到暗房」。无需另填模型 API 密钥，聊天记录不会自动传给后台。
-   - 在 **剧本与对标** 审阅剧本并锁本，在 **视觉资产库** 整理情绪板、角色干声与参考素材。**创作工作区** 默认展示节点画布。拖入静帧后，点节点即可复制提示词、比较版本、涂鸦与挑片。切换到 **分镜导演台** 可按幕播放 0 积分预演。
-   - 打开 **成片放映厅** 播放视频、亲耳听审、记录返工。底部指令条可复制当前剧目的下一步任务给 AI。后台更新会同步到打开的暗房，也可从顶栏下载带媒体的离线审片包。
+   - 在 **剧本与对标** 上传参考片后，点击 **复制拆解指令** 交给当前对话里的 AI 助手拆解并落盘（报告包含分段看点、逐镜节拍与原创改编方向，暗房自动同步刷新）；也可在三步剧本工坊中审阅蓝图、比对稿件差异并确认 **锁本**。
+   - 在 **视觉资产库** 整理情绪板、角色干声与参考素材。**创作工作区** 默认展示节点画布，拖入静帧后点击节点即可复制提示词、对比版本、红蓝涂鸦与挑片；切换到 **分镜导演台** 可按幕播放 0 积分预演。
+   - 打开 **成片放映厅** 播放视频、亲耳听审、记录返工批注。底部指令条可一键复制当前剧目的下一步任务给对话 AI，后台落盘会自动同步到打开的暗房。
 2. **用大白话在 AI 工具里开拍**
    - 用 Antigravity / Claude Code / Codex / Cursor 打开本文件夹，直接对 AI 说：
      > 「我想拍一条 1 分钟左右的【写你的故事点子，或拖一段参考视频进来】，按视觉分镜导演流程先陪我聊透故事再锁本，后台命令和记账全由你帮我跑。」
-   - [`AGENTS.md`](AGENTS.md) 已内置**“创作者零命令行铁律”**，AI 会在后台自动完成建档、锁本、双道门禁、出图、拍片与本地免费合成，只用自然中文影视制片语言和你沟通。
+   - [`AGENTS.md`](AGENTS.md) 已内置**“创作者零命令行铁律”**，对话 AI 会在后台代跑建档、锁本、双道门禁、生图/拍片与剪映交接，只用自然中文影视制片语言和你沟通。
 
 ---
 
@@ -34,27 +34,28 @@
   - **视频双联卡（现役激活）**：`seedance-2.5`（主力，4–30s，支持同场装箱连拍与参考干声）、`seedance-2.0`（4–15s，高性价比省分与氛围/短台词档）；
   - **平台预设**：`douyin-9x16`（实测安全区 `T13% / R16% / B28% / L5%`）、`cinema-16x9`（`B14%` 字幕留白）；
   - **电影视觉语法库**：6 维物理光学控制、五大支柱（10 类原子动机运镜 + M1 反向静态预埋）与**七大特殊场景家族库（A–G，含动作冲突与复合导演视听模式）**。
-- **零第三方依赖与彻底隔离**：纯 Python 3.10–3.13+ 标准库（`ffmpeg` 用于参考视频拆片、本地字卡与字幕抽检拼图）；`.gitignore` 彻底忽略 `projects/*`，系统代码与个人剧目资产完全隔离。
+- **零第三方依赖与彻底隔离**：纯 Python 3.10–3.13+ 标准库（零第三方包、零 `ffmpeg` 依赖，本地暗房专注反馈白板，字卡/配乐/终剪统一交剪映专业版）；`.gitignore` 彻底忽略 `projects/*`，系统代码与个人剧目资产完全隔离。
 
 ---
 
 ## 三、后台引擎命令速查（供 AI 代理与开发者参考）
 
 ```bash
-python3 studio.py serve --open                                        # 启动本地多剧目暗房并自动打开浏览器
-python3 studio.py bind-chat                                           # Agent 将暗房绑定到自己所在的 Codex 对话
-python3 studio.py init my_short --title "夜雨出租车"                   # 初始化剧目（自动建 shots/ out/ assets/audio/）
-python3 studio.py intake-ref my_short ref.mp4                         # [可选] 抽转场帧与接触表
-python3 studio.py lock-script my_short                                # 锁本并自动提取全片固定风格句
+python3 studio.py serve --open                                             # 启动本地多剧目暗房并自动打开浏览器
+python3 studio.py init my_short --title "夜雨出租车"                        # 初始化剧目（自动建 shots/ out/ assets/audio/）
+python3 studio.py save-breakdown my_short reference/ref.mp4 --json-file bd.json  # 落盘参考片 5 模块结构化拆解
+python3 studio.py workshop-status my_short                                 # 查看三步剧本工坊状态与交接提示词
+python3 studio.py save-outline my_short --json-file outline.json           # 落盘 Step 2 故事蓝图
+python3 studio.py save-script-draft my_short --file draft.md --accept      # 校验并落盘 Step 3 剧本稿
+python3 studio.py init-replica my_short reference/ref.mp4 --profile faithful  # 保存纯文本原片复刻配置
+python3 studio.py lock-script my_short                                     # 锁本并自动提取全片固定风格句
 python3 studio.py sync my_short --file projects/my_short/02_act01_storyboard.md
-python3 studio.py lint my_short --mode plan --json                    # 静态规划期预检（不写 PASS）
-python3 studio.py lint my_short --mode ready --json                   # 静态执行前严格门禁（拦 HERO/dirty/悬空引用）
-python3 studio.py ingest my_short                                     # 扫描 inbox/ 自动入账
-python3 studio.py status my_short --act 01                            # 按幕/集独立核验阶段 4 闸门解锁
+python3 studio.py lint my_short --mode plan --json                         # 静态规划期预检（不写 PASS）
+python3 studio.py lint my_short --mode ready --json                        # 静态执行前严格门禁（拦 HERO/dirty/悬空引用）
+python3 studio.py ingest my_short                                          # 扫描 inbox/ 自动入账
+python3 studio.py status my_short --act 01                                 # 按幕/集独立核验阶段 4 闸门解锁
 python3 studio.py lint-video my_short --file shots/E01.md --act 01 --json  # 阶段 4 视频提示词机械门禁
-python3 studio.py video-review my_short E01/S01 --status approved     # 记录单镜/成片视频审片裁决
-python3 studio.py post title-card my_short --title "片名" --size 720x1280 --out out/E01/T00_title.mp4
-python3 studio.py post subs-check my_short --video out/E01.mp4 --srt out/E01.srt --out out/E01_subs_check.png
-python3 studio.py check-freshness                                     # 规则卡保鲜度检查
-python3 -m unittest discover -s tests -v                              # 运行全套自动化与 Docs-as-Tests 防线
+python3 studio.py video-review my_short E01/S01 --status approved          # 记录单镜/成片视频审片裁决
+python3 studio.py check-freshness                                          # 规则卡保鲜度检查
+python3 -m unittest discover -s tests -v                                   # 运行全套自动化与 Docs-as-Tests 防线
 ```

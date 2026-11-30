@@ -5,15 +5,15 @@ import json
 import tempfile
 import threading
 import unittest
+import urllib.parse
 import urllib.request
-import zipfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 import studio
 from engine.manifest import init_project
-from engine.server import export_bundle, make_server
+from engine.server import make_server
 from tests.test_reference_breakdown_v2 import SAMPLE_BREAKDOWN_JSON
 from tests.test_script_workshop_v2 import VALID_FULL_SCRIPT, VALID_OUTLINE_JSON
 
@@ -33,14 +33,13 @@ class StudioCliAndServerV2Tests(unittest.TestCase):
         buf = io.StringIO()
         with (
             patch("engine.manifest.PROJECTS_ROOT", self.projects),
-            patch("engine.reference_analysis.PROJECTS_ROOT", self.projects),
             redirect_stdout(buf),
         ):
             code = studio.main(argv)
         self.assertEqual(0, code)
         return json.loads(buf.getvalue())
 
-    def test_antigravity_cli_roundtrip_and_darkroom_http_and_bundle_export(self):
+    def test_antigravity_cli_roundtrip_and_darkroom_http(self):
         bd_file = self.tmp / "bd.json"
         bd_file.write_text(json.dumps(SAMPLE_BREAKDOWN_JSON, ensure_ascii=False), encoding="utf-8")
         saved_bd = self._run_cli(["save-breakdown", "dual", self.ref, "--json-file", str(bd_file), "--model", "antigravity"])
@@ -62,7 +61,7 @@ class StudioCliAndServerV2Tests(unittest.TestCase):
         self.assertEqual(1, len(status["versions"]))
         self.assertTrue(status["reference_breakdowns"][self.ref]["has_breakdown"])
 
-        # Start Darkroom HTTP server and verify new endpoints + state + bundle export.
+        # Start Darkroom HTTP server and verify read/write endpoints and state.
         server = make_server("dual", "127.0.0.1", 0, projects_root=self.projects)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -70,15 +69,24 @@ class StudioCliAndServerV2Tests(unittest.TestCase):
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
 
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         base = f"http://127.0.0.1:{port}"
-        with urllib.request.urlopen(f"{base}/api/state?project=dual") as resp:
+        with opener.open(f"{base}/api/state?project=dual") as resp:
             st = json.loads(resp.read().decode("utf-8"))
         self.assertIn(self.ref, st["reference_breakdowns"])
         self.assertEqual(3, st["script_workshop"]["step"])
 
-        with urllib.request.urlopen(f"{base}/api/script-workshop?project=dual") as resp:
+        with opener.open(f"{base}/api/script-workshop?project=dual") as resp:
             ws_api = json.loads(resp.read().decode("utf-8"))
         self.assertTrue(ws_api["validation"]["ok"])
+
+        # Read-only reference breakdown endpoint returns saved breakdown + handoff prompt.
+        q = urllib.parse.urlencode({"project": "dual", "file": self.ref})
+        with opener.open(f"{base}/api/reference-breakdown?{q}") as resp:
+            rb_api = json.loads(resp.read().decode("utf-8"))
+        self.assertEqual("done", rb_api["status"])
+        self.assertEqual(SAMPLE_BREAKDOWN_JSON["core_diagnosis"]["one_liner"], rb_api["breakdown"]["core_diagnosis"]["one_liner"])
+        self.assertIn("save-breakdown", rb_api["handoff_prompt"])
 
         # Save manual breakdown edit over HTTP.
         edited = dict(SAMPLE_BREAKDOWN_JSON)
@@ -89,13 +97,10 @@ class StudioCliAndServerV2Tests(unittest.TestCase):
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req) as resp:
+        with opener.open(req) as resp:
             saved_http = json.loads(resp.read().decode("utf-8"))
         self.assertEqual("经暗房修订的一句话片核", saved_http["breakdown"]["core_diagnosis"]["one_liner"])
 
-        # Export offline bundle and verify breakdown JSON & MD are included.
-        bundle = export_bundle("dual", projects_root=self.projects)
-        with zipfile.ZipFile(bundle, "r") as zf:
-            names = set(zf.namelist())
-        self.assertIn(saved_bd["files"]["json"], names)
-        self.assertIn(saved_bd["files"]["md"], names)
+
+if __name__ == "__main__":
+    unittest.main()

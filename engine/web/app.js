@@ -128,17 +128,17 @@ async function saveProjectForm(event) {
         const result = await postProject('',{title,platform:byId('npPlatform').value,image_model:byId('npModel').value});
         dialogSlug = result.slug;
       }
-      let intake;
+      let uploadedRef = false;
       if (byId('npMode').value === 'reference' && video) {
-        submit.textContent = '正在上传与拉片…';
+        submit.textContent = '正在上传对标片…';
         const params = new URLSearchParams({project:dialogSlug,filename:video.name});
-        const result = await readApi('/api/upload-reference?' + params, {method:'POST',body:video});
-        intake = result.intake;
+        await readApi('/api/upload-reference?' + params, {method:'POST',body:video});
+        uploadedRef = true;
       }
       const createdMode = byId('npMode').value;
       byId('projectDialog').close();
       await openProject(dialogSlug,'script',createdMode === 'reference' ? 'breakdown' : 'workshop');
-      if (intake) toast(intake.status === 'ok' ? '对标片已入库，拉片完成' : '对标片已入库，自动拉片未完成。可在对标拉片室一键抽取镜头证据。');
+      if (uploadedRef) toast('对标片已入库，可在对话中让 AI 直接观看拆解');
     }
   } catch (err) {
     byId('projectError').textContent = (dialogAction === 'create' && dialogSlug ? '剧目已建档。' : '') + err.message;
@@ -225,7 +225,7 @@ function computeNextStep() {
     if (ws.active_job?.status === 'running') return step('查看起草进度','AI 助手正在起草',ws.handoff_prompts?.script,()=>scriptPage('workshop',ws.step));
     if (!isOffline() && view === 'script' && scriptSubView === 'breakdown' && replicaDraft?.dirty && replicaDraft.profile !== 'free') {
       const route = replicaDraft.profile === 'reskin' ? '换设定复刻' : '原味复刻';
-      return step(state.capabilities?.codex ? '保存并起草复刻剧本' : '保存并交给 AI 助手',route+'要求待保存',
+      return step('保存并交给 AI 助手',route+'要求待保存',
         prefix+'按'+route+'的要求起草剧本。\n'+replicaDraft.note,()=>createReplicaFromBreakdown(replicaDraft.file));
     }
     if (activeReplica()) return step('交接复刻要求','复刻要求已保存',activeReplica().handoff_prompt);
@@ -244,11 +244,9 @@ function computeNextStep() {
         return step('审阅故事蓝图','大纲已就绪',ws.handoff_prompts?.script,()=>scriptPage('workshop',2));
       if (outlineDraftDirty || [...byId('scriptContainer').querySelectorAll('input,select,textarea')].some(hasEditedField))
         return step('保存故事蓝图','蓝图尚有修改',ws.handoff_prompts?.script,()=>postWorkshop({action:'save_outline',outline:collectOutlineFromDom()},'故事蓝图已保存'));
-      return step('起草拍摄剧本','故事蓝图已保存',ws.handoff_prompts?.script,
-        state.capabilities?.codex ? ()=>postWorkshop({action:'generate_script',outline:ws.outline},'已提交剧本起草') : undefined);
+      return step('交给 AI 助手写剧本','故事蓝图已保存',ws.handoff_prompts?.script);
     }
-    if (ws.brief?.premise) return step('起草故事蓝图','创作简报已保存',ws.handoff_prompts?.outline,
-      state.capabilities?.codex ? ()=>postWorkshop({action:'generate_outline',brief:ws.brief},'已提交大纲起草') : undefined);
+    if (ws.brief?.premise) return step('交给 AI 助手起草蓝图','创作简报已保存',ws.handoff_prompts?.outline);
     return step('填写故事点子','从一句话开始',prefix+'和我一起确定故事、人物与情绪基调。',()=>{
       if (view !== 'script' || !byId('wsPremise')) scriptPage('workshop',1);
       byId('wsPremise')?.focus({preventScroll:true});
@@ -268,7 +266,7 @@ function computeNextStep() {
     const pendingClip = clips.find(c=>c.review?.status !== 'approved');
     if (pendingClip) return step('听审本幕片段','第 '+act+' 幕已有视频',prefix+'整理本幕供我亲耳审阅的视频和已有批注。',()=>openVideo(pendingClip));
     return step('查看本幕成片进度','第 '+act+' 幕已有通过听审的片段',prefix+'核对本幕编排表与已通过的片段，补齐后交给剪映终剪。',()=>{
-      byId('roughAct').value=Number(act); activateTab('videos');
+      activateTab('videos');
     });
   }
   const shots = (state.storyboard || []).map(s=>m.units[s.id] || s).filter(s=>workAct(s.act || '01') === act);
@@ -297,7 +295,6 @@ function renderNextActionBar() {
   primary.textContent = script ? '查看剧本' : unit ? '查看画面' : '查看视频';
   primary.onclick = () => { if (script) {activateTab('script'); if (locked) readLatest(true);} else if (unit) {activateTab(unit.layer === 'shot' ? 'create' : 'assets'); openUnitInspector(unit.id);} else if (clip) openVideo(clip); };
   byId('showHandoff').onclick = ()=>showHandoff(next?.prompt || '');
-  byId('openProduction').hidden = isOffline() || !locked;
 }
 function activateTab(name) {
   makingTools = false;
@@ -320,7 +317,6 @@ function render() {
     return;
   }
   byId('homeBtn').disabled = byId('breadcrumbHome').disabled = isOffline();
-  byId('exportBundleBtn').hidden = isOffline();
   byId('currentTitle').textContent = state.manifest.project.title;
   byId('projectFormat').textContent = [state.platform?.aspect_ratio, isOffline() ? '离线审片' : ''].filter(Boolean).join(' · ');
   for (const button of document.querySelectorAll('[data-view]')) {
@@ -347,7 +343,6 @@ function render() {
     });
   }
   if (view !== 'script') renderNextActionBar();
-  renderProductionDesk();
 }
 function hasEditedField(el) {
   if (!el.getClientRects().length) return false;
@@ -357,7 +352,6 @@ function hasEditedField(el) {
     return el.dataset.edited === 'true' && el.value !== (el.dataset.initialValue ?? initial?.value ?? '');
   }
   if (['checkbox','radio'].includes(el.type)) return el.checked !== el.defaultChecked;
-  if (el.id === 'roughAct') return false;
   return el.value !== el.defaultValue;
 }
 function busyForRefresh() {
@@ -438,11 +432,6 @@ async function pollRevision() {
 }
 function shellAction(task) { Promise.resolve().then(task).catch(e=>toast(e.message || '操作失败，请重试')); }
 function bindShell() {
-  byId('productionAct').onchange = () => {
-    const act = productionAct('productionAct');
-    if (act) changeAct(act);
-    else renderProductionDesk();
-  };
   byId('workContent').addEventListener('focusin',({target})=>{
     if (target.tagName === 'SELECT' && target.dataset.initialValue === undefined) target.dataset.initialValue = target.value;
   });
@@ -454,8 +443,6 @@ function bindShell() {
     if (target.closest('#replicaPanel')) captureReplicaDraft();
     if (view === 'script' && target.closest('.ws-main,#replicaPanel')) renderNextActionBar();
   });
-  byId('roughAct').onchange = () => { byId('roughResult').replaceChildren(); updateRoughControls(); };
-  byId('composeRough').onclick = composeCurrentAct;
   for (const el of document.querySelectorAll('[data-icon]')) el.innerHTML = icon(el.dataset.icon);
   byId('projectSearch').oninput = filterProjects;
   byId('aspectFilter').onchange = filterProjects;
@@ -464,12 +451,6 @@ function bindShell() {
   byId('projectDialog').addEventListener('cancel',e=>{ if (projectSaving) e.preventDefault(); });
   byId('projectDialog').addEventListener('close',()=>{ if (dialogAction==='create' && dialogSlug && !currentSlug && !projectSaving) shellAction(()=>load(null)); });
   byId('homeBtn').onclick = byId('breadcrumbHome').onclick = ()=>shellAction(returnHome);
-  byId('exportBundleBtn').onclick = downloadOfflineBundle;
-  byId('openProduction').onclick = () => {
-    byId('autoProductionDialog').showModal();
-    renderProductionDesk();
-  };
-  byId('autoProductionDialog').addEventListener('close',()=>{ productionView=null; });
   byId('copyInstruction').onclick = ()=>copyText(byId('agentText').textContent,'指令已复制，贴给当前对话里的 AI 助手即可');
   byId('lockFill').onclick = ()=>{ byId('lockConfirmDialog').close(); if (!scriptEditMode) toggleScriptEdit(true); };
   byId('lockAnyway').onclick = ()=>{ byId('lockConfirmDialog').close(); shellAction(()=>lockProjectScript(true)); };
@@ -511,8 +492,6 @@ function bindShell() {
   });
   if (!isOffline()) {
     setInterval(pollRevision,2500);
-    setInterval(refreshReferenceAnalyses,2500);
-    document.addEventListener('visibilitychange', refreshReferenceAnalyses);
   }
 }
 
@@ -700,14 +679,6 @@ function toggleSafeZone() {
   document.body.classList.toggle('show-safe');
   syncSafeButtons();
 }
-
-function downloadOfflineBundle() {
-  if (isOffline()) return toast('当前已是离线审片包');
-  if (!currentSlug) return toast('请先选择一部剧目');
-  toast('正在打包完整离线审片包（含剧本、分镜图与视频）…');
-  window.location.href = '/api/export-bundle?project=' + encodeURIComponent(currentSlug);
-}
-
 
 function renderMdInline(raw) {
   let s = esc(raw);
@@ -1032,30 +1003,6 @@ function filteredLedgerUnits(units) {
   });
 }
 
-async function checkJimengConnection(button) {
-  if (isOffline() || button.disabled) return;
-  const output = byId('jimengStatus');
-  button.disabled = true;
-  output.textContent = '正在检查本机即梦 CLI…';
-  try {
-    const response = await fetch('/api/jimeng-status', {
-      method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'
-    });
-    if (!response.ok) throw new Error();
-    const result = await response.json();
-    const labels = {
-      logged_in:'已授权', not_logged_in:'等待授权，可请 Agent 打开即梦授权页',
-      missing:'未检测到即梦 CLI，可请 Agent 安装', unknown:'暂时无法确认授权，请稍后重试'
-    };
-    output.textContent = [result.version && ('即梦 ' + result.version), labels[result.status] || labels.unknown]
-      .filter(Boolean).join(' · ');
-  } catch {
-    output.textContent = '检查失败，请确认已连接本机暗房后重试。';
-  } finally {
-    button.disabled = false;
-  }
-}
-
 function renderLedger() {
   const m = state.manifest;
   const units = Object.values(m.units || {});
@@ -1083,8 +1030,6 @@ function renderLedger() {
     });
     return `<div class="pills"><b>${workLabel(group)}</b> ${rows.join('') || '<span class="muted">尚未登记</span>'}</div>`;
   }).join('');
-  byId('checkJimeng').disabled = !state.capabilities?.jimeng_cli;
-  byId('checkJimeng').title = state.capabilities?.jimeng_cli ? '' : '本机尚未发现即梦制作工具';
   const scope = document.getElementById('ledgerScope');
   const previous = scope.value;
   const acts = [...new Set(units.filter(u => u.layer === 'shot').map(u => workAct(u.act || '01')))].sort();
@@ -1149,7 +1094,7 @@ function seekReferenceVideo(seconds) {
   player.play().catch(() => {});
 }
 
-async function fetchReferenceAnalysis(file, { forceRefresh = false } = {}) {
+async function fetchReferenceBreakdown(file, { forceRefresh = false } = {}) {
   if (!currentSlug || !file || isOffline()) return null;
   const key = analysisCacheKey(currentSlug, file);
   if (refAnalysisBusy.has(key) && !forceRefresh) return getCachedAnalysis(file);
@@ -1157,7 +1102,7 @@ async function fetchReferenceAnalysis(file, { forceRefresh = false } = {}) {
   const slug = currentSlug;
   try {
     const query = new URLSearchParams({ project: slug, file });
-    const data = await readApi('/api/reference-analysis?' + query, { cache: 'no-store' });
+    const data = await readApi('/api/reference-breakdown?' + query, { cache: 'no-store' });
     if (currentSlug !== slug) return null;
     refAnalysisCache.set(key, data);
     if (currentSlug === slug && view === 'script') {
@@ -1166,7 +1111,7 @@ async function fetchReferenceAnalysis(file, { forceRefresh = false } = {}) {
     }
     return data;
   } catch (err) {
-    const fallback = { status: 'disconnected', message: err.message || '暂时无法读取拆解状态。' };
+    const fallback = { status: 'disconnected', message: err.message || '暂时无法读取拆解记录。' };
     refAnalysisCache.set(key, fallback);
     if (currentSlug === slug && view === 'script') {
       if (busyForRefresh()) referenceRenderPending = true;
@@ -1176,69 +1121,6 @@ async function fetchReferenceAnalysis(file, { forceRefresh = false } = {}) {
   } finally {
     refAnalysisBusy.delete(key);
   }
-}
-
-async function extractReferenceEvidence(file) {
-  if (!currentSlug || !file || isOffline()) return;
-  const focus = byId('bdFocusInput')?.value?.trim() || '';
-  const transcript = byId('bdTranscriptInput')?.value?.trim() || '';
-  toast('正在检测真实切镜、抽取高清镜头帧与字幕/音轨节拍…');
-  try {
-    const data = await readApi('/api/reference-evidence', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project: currentSlug, file, focus_note: focus, transcript }),
-    });
-    const prev = getCachedAnalysis(file) || {};
-    refAnalysisCache.set(analysisCacheKey(currentSlug, file), {
-      ...prev,
-      evidence: data.evidence,
-      handoff_prompt: data.handoff_prompt,
-    });
-    toast(`镜头证据已就绪：共 ${data.evidence?.shots?.length || 0} 镜`);
-    await load(currentSlug);
-  } catch (err) {
-    toast(err.message || '抽取镜头证据失败');
-  }
-}
-
-async function triggerReferenceAnalysis(file, force = false) {
-  if (!currentSlug || !file || isOffline()) return;
-  const focus = byId('bdFocusInput')?.value?.trim() || '';
-  const transcript = byId('bdTranscriptInput')?.value?.trim() || '';
-  const payload = { project: currentSlug, file };
-  if (force) payload.force = true;
-  if (focus) payload.focus_note = focus;
-  if (transcript) payload.transcript = transcript;
-  try {
-    const data = await readApi('/api/reference-analysis', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
-    });
-    refAnalysisCache.set(analysisCacheKey(currentSlug, file), data);
-    if (data.status === 'unavailable') {
-      toast('当前未绑定本机 Codex，可直接复制接力指令给反重力或当前对话 Agent 完成拆解');
-    } else {
-      toast(data.message || '已提交结构化拉片任务');
-    }
-    renderScriptRoom();
-  } catch (err) {
-    toast(err.message || '提交拆解失败');
-  }
-}
-
-function handleSrtFileInput(input) {
-  const file = input.files?.[0];
-  if (!file) return;
-  const reader = new FileReader();
-  reader.onload = () => {
-    const box = byId('bdTranscriptInput');
-    if (box) box.value = String(reader.result || '');
-    toast(`已载入字幕/逐字稿：${file.name}`);
-  };
-  reader.readAsText(file, 'utf-8');
-  input.value = '';
 }
 
 async function saveBreakdownInlineEdits(file) {
@@ -1345,7 +1227,7 @@ async function chooseReferenceRoute(profile) {
   routeSaving = true;
   try {
     const brief = {...state.script_workshop.brief, mode:'original', reference_file:'', direction_id:'', keep_items:[], swap_items:{}};
-    const ws = await productionPost('script-workshop',{project:slug,action:'save_brief',brief,step:1,reference:file,disable_replica:true});
+    const ws = await readApi('/api/script-workshop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project:slug,action:'save_brief',brief,step:1,reference:file,disable_replica:true})});
     if (currentSlug !== slug) return;
     state.script_workshop = ws;
     if (state.reference_replica) state.reference_replica.enabled = false;
@@ -1443,41 +1325,17 @@ async function createReplicaFromBreakdown(file) {
   } finally { if (currentSlug === slug) routeSaving = false; }
 }
 
-async function polishReplicaScript() {
-  if (!currentSlug || isOffline()) return;
-  const feedback = byId('repDirectorNote')?.value?.trim() || '';
-  try {
-    const res = await readApi('/api/reference-replica', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ project: currentSlug, action: 'polish', feedback }),
-    });
-    if (res.needs_agent_handoff) {
-      copyText(res.handoff_prompt || '', '未绑定 Codex：已复制复刻精修指令给对话中的 AI 助手');
-      return;
-    }
-    toast(res.message || '正在后台精修复刻剧本…');
-    await refreshWorkshopState();
-  } catch (err) {
-    toast(err.message || '发起复刻精修失败');
-  }
-}
-
 function renderActiveReplicaBanner() {
   const rep = activeReplica();
   if (!rep) return '';
   const locked = Boolean(state?.manifest?.project?.script_locked);
   const label = rep.profile === 'reskin' ? '换设定复刻' : '原味复刻';
-  const isCodex = state?.script_workshop?.execution_mode === 'codex';
-  const hasBody = Boolean(state?.script_pack?.has_body);
-  const isRunning = state?.script_workshop?.active_job?.status === 'running';
   return `<div class="replica-banner">
     <div>
       <strong>${esc(label)} · 参考原片 ${rep.shot_map?.length || 0} 镜</strong>
       <div class="muted" style="font-size:12px">原片画面可在导演台并排对照。</div>
     </div>
     ${!isOffline() ? `<div class="toolbar">
-      ${!locked && isCodex ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="polishReplicaScript()">${isRunning ? 'AI 撰写中…' : (hasBody ? 'AI 精修复刻剧本' : 'AI 撰写复刻剧本')}</button>` : ''}
       ${!locked ? `<button type="button" onclick="copyText(state.reference_replica?.handoff_prompt || '', '已复制原片复刻撰写指令给对话中的 AI 助手')">复制给对话中的 AI 助手 撰写</button>` : ''}
       ${!locked ? `<button type="button" onclick="chooseReferenceRoute('free')">退出复刻模式</button>` : ''}
     </div>` : ''}
@@ -1520,7 +1378,7 @@ function renderReplicaPanel(file, bd) {
     <label class="ws-field">新剧本里的角色怎么说话？<select id="repDialoguePolicy" aria-describedby="repDialogueHelp" onchange="byId('repDialogueHelp').textContent=dialogueHelp[this.value]">
       ${[['keep','保留原意和停顿'],['rewrite_same_beat','按新人物重写对白'],['silent','全片无人物对白']].map(([v,label])=>
         `<option value="${v}" ${(draft.overrides.dialogue_policy || 'keep') === v ? 'selected' : ''}>${label}</option>`).join('')}
-    </select></label><small id="repDialogueHelp" class="muted">${esc(dialogueHelp[draft.overrides.dialogue_policy || 'keep'])}</small><div class="toolbar"><button type="button" onclick="createReplicaFromBreakdown(selectedRefFile)" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>${state.capabilities?.codex ? '按此方向起草剧本' : '保存要求并交给 AI 助手'}</button></div>`}
+    </select></label><small id="repDialogueHelp" class="muted">${esc(dialogueHelp[draft.overrides.dialogue_policy || 'keep'])}</small><div class="toolbar"><button type="button" onclick="createReplicaFromBreakdown(selectedRefFile)" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>保存要求并交给 AI 助手</button></div>`}
     </section>`;
 }
 
@@ -1529,42 +1387,6 @@ const dialogueHelp = {
   rewrite_same_beat:'保留原片情绪转折的时机，让新人物用自己的话表达。',
   silent:'角色全程不说话，用动作、眼神和现场声音讲故事。'
 };
-function refreshReferenceAnalyses() {
-  if (!makingTools || document.hidden || view !== 'script' || !currentSlug || isOffline()) return;
-  if (referenceRenderPending && !busyForRefresh()) { renderScriptRoom(); return; }
-  const refVids = state?.reference_videos || [];
-  const activeFile = selectedRefFile && refVids.some(v => v.file === selectedRefFile)
-    ? selectedRefFile
-    : (refVids[0]?.file || '');
-  if (activeFile) {
-    const cached = getCachedAnalysis(activeFile);
-    if (!cached || ['loading', 'queued', 'running'].includes(cached.status)) {
-      fetchReferenceAnalysis(activeFile);
-    }
-  }
-  const wsJob = state?.script_workshop?.active_job;
-  if (wsJob && wsJob.status === 'running') {
-    refreshWorkshopState();
-  }
-}
-
-async function refreshWorkshopState() {
-  if (!currentSlug || isOffline()) return;
-  const slug = currentSlug;
-  try {
-    const ws = await readApi('/api/script-workshop?' + new URLSearchParams({ project: slug }), { cache: 'no-store' });
-    if (currentSlug !== slug || busyForRefresh()) return;
-    const prevStatus = state?.script_workshop?.active_job?.status;
-    state.script_workshop = ws;
-    if (prevStatus === 'running' && ws.active_job?.status !== 'running') {
-      toast(ws.active_job?.message || '剧本创作进度已更新', true);
-      await load(slug, true);
-      return;
-    }
-    if (view === 'script' && !busyForRefresh()) renderScriptRoom();
-  } catch { /* retry on next poll */ }
-}
-
 async function postWorkshop(payload, successToast = '') {
   if (!currentSlug || isOffline()) return null;
   const slug = currentSlug;
@@ -1796,36 +1618,20 @@ function renderBreakdownRoom() {
   </div>`;
 
   const tsLabel = transcriptSourceLabels[bd?.transcript_source || evidence?.transcript_source || 'none'] || '仅画面证据';
-  const isBusy = status === 'queued' || status === 'running';
-  const isCodex = state.capabilities?.codex && state.capabilities.ffmpeg && analysis?.execution_mode === 'codex';
+  if (!analysis && !isOffline()) fetchReferenceBreakdown(activeVid.file);
 
   const leftRail = `<aside class="breakdown-rail">
     <div class="card" style="display:grid;gap:10px">
       <h3><span>原片监视器</span><span>${deleteButton(activeVid.file)}</span></h3>
       ${hasPlayableVideo(activeVid.file)
         ? `<video id="refMainPlayer" controls playsinline preload="metadata" style="width:100%;max-height:260px;background:#000;border-radius:8px" src="${fileUrl(activeVid.file)}"></video>`
-        : `<div class="muted" style="padding:12px;border:1px solid var(--line);border-radius:8px">离线轻量包未内嵌原视频，可对照右侧逐镜缩略图与时间码。</div>`}
+        : `<div class="muted" style="padding:12px;border:1px solid var(--line);border-radius:8px">当前视频不可播，可对照右侧逐镜拉片记录。</div>`}
       <div class="muted" style="font-size:12px">${esc(activeVid.name)} ${activeVid.size_bytes ? '· ' + formatBytes(activeVid.size_bytes) : ''} · ${esc(tsLabel)}</div>
       ${!isOffline() ? `
-        <div class="ws-field">
-          <label for="bdFocusInput">拆解侧重点（可选，重拆时生效）</label>
-          <input id="bdFocusInput" type="text" placeholder="例如：重点看前 5 秒情绪钩子、景别递进与反转物证" value="${esc(bd?.focus_note || evidence?.focus_note || '')}">
-        </div>
-        <div class="ws-field">
-          <div style="display:flex;justify-content:space-between;align-items:center">
-            <label for="bdTranscriptInput">补充原片逐字稿或 SRT 字幕（可选）</label>
-            <label class="muted" style="cursor:pointer;text-decoration:underline;font-size:12px">导入 .srt/.txt<input type="file" accept=".srt,.vtt,.txt" style="display:none" onchange="handleSrtFileInput(this)"></label>
-          </div>
-          <textarea id="bdTranscriptInput" rows="3" placeholder="若原片无内嵌字幕，可粘贴对白或导入 SRT，模型将精准对齐到每个镜头…">${esc(evidence?.transcript_text || '')}</textarea>
-        </div>
         <div class="toolbar">
-          <button type="button" onclick="extractReferenceEvidence(selectedRefFile)" ${isBusy || !state.capabilities?.ffmpeg ? 'disabled title="抽帧需要本机 FFmpeg"' : ''}>${evidence ? '重新抽取镜头证据' : '抽取镜头证据'}</button>
-          ${isCodex
-            ? `<button type="button" class="btn-accent" onclick="triggerReferenceAnalysis(selectedRefFile, ${Boolean(bd || analysis?.legacy_report)})" ${isBusy ? 'disabled' : ''}>${isBusy ? '后台拆解中…' : (bd ? '重新结构化拆解' : '开始 2.0 拆解')}</button>`
-            : `<button type="button" onclick="showHandoff(getCachedAnalysis(selectedRefFile)?.handoff_prompt || computeNextStep().prompt)">交给 AI 助手拆解</button>`}
+          <button type="button" class="btn-accent" onclick="showHandoff(getCachedAnalysis(selectedRefFile)?.handoff_prompt || computeNextStep().prompt)">交给 AI 助手拆解</button>
         </div>
-        ${isCodex && analysis?.handoff_prompt ? `<button type="button" class="quiet" style="text-align:left;font-size:12px" onclick="copyText(getCachedAnalysis(selectedRefFile)?.handoff_prompt || '', '已复制对话 Agent 接力指令')">也可复制指令给对话中的 AI 助手 接力</button>` : ''}
-        <p class="muted" style="font-size:12.5px;margin:0" role="status">${esc(analysis?.message || (status === 'loading' ? '正在读取拆解状态…' : '准备就绪'))}</p>
+        <p class="muted" style="font-size:12.5px;margin:0" role="status">${esc(bd ? '已同步对话 AI 落盘的拆解报告，可直接行内微调或选方向复刻。' : status === 'loading' ? '正在读取拆解记录…' : '请在对话中发给 AI 直接观看听审并落盘拆解报告，暗房会自动刷新。')}</p>
       ` : ''}
     </div>
   </aside>`;
@@ -1947,7 +1753,7 @@ function renderBreakdownRoom() {
   } else {
     rightMain = `<div class="card" style="display:grid;gap:10px">
       <h3><span>尚未拆解这条对标原片</span></h3>
-      <p class="muted">下载好的参考片可以在这里逐镜拆解。${state.capabilities?.ffmpeg ? '先抽取镜头画面，再交给 AI 助手整理。' : '本机暂时无法抽帧，可以通过顶部交接卡交给 AI 助手。'}</p>
+      <p class="muted">参考片已入库。点击左侧「交给 AI 助手拆解」复制指令，由对话 AI 直接观看听审并落盘拆解报告，暗房会自动刷新展示。</p>
       ${(state.contact_sheets || []).length ? `<div><strong>已有接触表参考：</strong><div class="mood-strip" style="margin-top:8px">${state.contact_sheets.map(x => `<div class="mood-item" style="min-width:140px"><img src="${fileUrl(x.file)}" alt="${esc(x.name)}" data-zoom-src="${esc(fileUrl(x.file))}" data-zoom-caption="接触表 · ${esc(x.name)}" onclick="openZoomEl(this)"><div class="muted">${esc(x.name)}</div></div>`).join('')}</div></div>` : ''}
     </div>`;
   }
@@ -1961,7 +1767,7 @@ function renderReferenceQuickDrawer() {
   const refFile = ws.brief?.reference_file || selectedRefFile || refVids[0]?.file || '';
   if (!refFile) return '<aside class="ws-drawer"><div class="card"><p class="muted">本剧目暂未上传对标原片。</p></div></aside>';
   const cached = getCachedAnalysis(refFile);
-  if (!cached && !isOffline()) fetchReferenceAnalysis(refFile);
+  if (!cached && !isOffline()) fetchReferenceBreakdown(refFile);
   const bd = cached?.breakdown;
   if (!bd) {
     return `<aside class="ws-drawer"><div class="card">
@@ -1998,7 +1804,7 @@ function renderWorkshopStep1(ws) {
   const refVids = state.reference_videos || [];
   const refFile = brief.reference_file || '';
   const refAnalysis = refFile ? getCachedAnalysis(refFile) : null;
-  if (refFile && !refAnalysis && !isOffline()) fetchReferenceAnalysis(refFile);
+  if (refFile && !refAnalysis && !isOffline()) fetchReferenceBreakdown(refFile);
   const refBd = refAnalysis?.breakdown || null;
   const keepPool = [...new Set([
     ...((refBd?.adaptation_blueprint?.keep_skeleton) || []),
@@ -2006,8 +1812,7 @@ function renderWorkshopStep1(ws) {
   ])];
   const checkedSet = new Set(brief.keep_items || []);
   const swap = brief.swap_items || {};
-  const isRunning = ws.active_job?.status === 'running';
-  const isCodex = state.capabilities?.codex && ws.execution_mode === 'codex';
+
 
   return `<div class="card" style="display:grid;gap:14px">
     <h3><span>创作简报</span>${locked ? `<span class="pill">续写第 ${esc(ws.next_act_id)} 幕</span>` : ''}</h3>
@@ -2067,10 +1872,7 @@ function renderWorkshopStep1(ws) {
     </div>` : ''}
     <div class="toolbar">
       <button type="button" onclick="postWorkshop({action:'save_brief',brief:collectBriefFromDom()},'创作简报已保存')">保存简报</button>
-      ${isCodex
-        ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'generate_outline',brief:collectBriefFromDom()},'正在构思故事蓝图与节拍大纲…')">${isRunning ? '正在生成蓝图…' : '起草故事蓝图'}</button>`
-        : `<button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_brief',brief:collectBriefFromDom()});if(r)copyText(r.handoff_prompts.outline,'已保存简报并复制指令，粘贴给对话中的 AI 助手 即可生成大纲');})()">交给 AI 助手起草大纲</button>`}
-      ${isCodex ? `<button type="button" class="quiet" onclick="(async()=>{const r=await postWorkshop({action:'save_brief',brief:collectBriefFromDom()});if(r)copyText(r.handoff_prompts.outline,'已复制大纲接力指令');})()">也可交给对话中的 AI 助手</button>` : ''}
+      <button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_brief',brief:collectBriefFromDom()});if(r)copyText(r.handoff_prompts.outline,'已保存简报并复制指令，粘贴给对话中的 AI 助手 即可生成大纲');})()">交给 AI 助手起草大纲</button>
       <button type="button" style="margin-left:auto" onclick="postWorkshop({action:'set_step',step:2})">查看故事蓝图</button>
     </div>
     ${ws.active_job?.message && ws.active_job.kind === 'outline' ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(ws.active_job.message)}</p>` : ''}
@@ -2095,8 +1897,7 @@ function createBlankOutline() {
 }
 function renderWorkshopStep2(ws) {
   const ol = ws.outline;
-  const isRunning = ws.active_job?.status === 'running';
-  const isCodex = state.capabilities?.codex && ws.execution_mode === 'codex';
+
   if (!ol) {
     return `<div class="card" style="display:grid;gap:12px">
       <h3><span>故事蓝图</span></h3>
@@ -2190,10 +1991,7 @@ function renderWorkshopStep2(ws) {
     </div>
     <div class="toolbar">
       <button type="button" onclick="postWorkshop({action:'save_outline',outline:collectOutlineFromDom()},'故事蓝图已保存')">保存蓝图修改</button>
-      ${isCodex ? `<button type="button" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'generate_outline',outline:collectOutlineFromDom(),feedback:byId('olFeedback')?.value||''},'正在按意见迭代故事蓝图…')">按意见迭代蓝图</button>` : ''}
-      ${isCodex
-        ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'generate_script',outline:collectOutlineFromDom(),feedback:byId('olFeedback')?.value||''},'正在按确认蓝图展开完整拍摄剧本…')">${isRunning ? '正在生成剧本…' : '按确认蓝图生成拍摄剧本'}</button>`
-        : `<button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_outline',outline:collectOutlineFromDom()});if(r)copyText(r.handoff_prompts.script,'已保存蓝图并复制指令，发给对话中的 AI 助手 即可生成完整拍摄剧本');})()">交给 AI 助手写剧本</button>`}
+      <button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_outline',outline:collectOutlineFromDom()});if(r)copyText(r.handoff_prompts.script,'已保存蓝图并复制指令，发给对话中的 AI 助手 即可生成完整拍摄剧本');})()">交给 AI 助手写剧本</button>
       <button type="button" style="margin-left:auto" onclick="postWorkshop({action:'set_step',step:3})">查看拍摄剧本</button>
     </div>
     ${ws.active_job?.message ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(ws.active_job.message)}</p>` : ''}
@@ -2208,7 +2006,6 @@ function renderWorkshopStep3(ws) {
   const saved = ws.saved_draft;
   const draftContent = hasCandidate ? job.content : saved?.content;
   const isRunning = job.status === 'running';
-  const isCodex = state.capabilities?.codex && ws.execution_mode === 'codex';
   const versions = ws.versions || [];
   const existingActs = ws.existing_acts || ['01'];
 
@@ -2256,10 +2053,7 @@ function renderWorkshopStep3(ws) {
           </div>
         </div>
         <div class="toolbar">
-          ${isCodex
-            ? `<button type="button" class="btn-accent" ${isRunning ? 'disabled' : ''} onclick="postWorkshop({action:'revise_script',scope:byId('wsReviseScope').value,feedback:byId('wsReviseNote').value},'正在按选定范围定向精修…')">${isRunning ? '定向改稿中…' : '定向生成修改稿'}</button>`
-            : `<button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.script + '\\n本次局部修改范围：' + (byId('wsReviseScope')?.value||'full') + '\\n修改意见：' + (byId('wsReviseNote')?.value||''),'已复制定向改稿指令给对话中的 AI 助手')">复制定向改稿指令给对话中的 AI 助手</button>`}
-          ${isCodex ? `<button type="button" class="quiet" onclick="copyText(state.script_workshop.handoff_prompts.script,'已复制剧本接力指令')">也可交给对话中的 AI 助手</button>` : ''}
+          <button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.script + '\\n本次局部修改范围：' + (byId('wsReviseScope')?.value||'full') + '\\n修改意见：' + (byId('wsReviseNote')?.value||''),'已复制定向改稿指令给对话中的 AI 助手')">复制定向改稿指令给对话中的 AI 助手</button>
         </div>
         ${job.message && job.kind === 'script' ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(job.message)}</p>` : ''}`}
   </div>` : '';
@@ -2379,7 +2173,6 @@ function renderScriptRoom() {
   if (page !== lastScriptPage) topOfWork();
   lastScriptPage = page;
   renderNextActionBar();
-  refreshReferenceAnalyses();
 }
 
 function videoStatusMeta(status) {
@@ -2512,7 +2305,6 @@ function renderVideos() {
           ${refShot ? renderCompactReplicaCompare(refShot, '原片镜对照') : ''}
           ${c.dialogue && c.dialogue !== '无' ? `<div style="font-size:12.5px;color:var(--text)">${esc(c.dialogue)}</div>` : ''}
           ${c.camera_move ? `<div class="muted">运镜 · ${esc(workLabel(c.camera_move))}</div>` : ''}
-          ${isOffline() ? '' : visualReviewControl('video',cid,'')}
           <textarea class="vnote-input" style="min-height:46px" placeholder="写下本镜具体秒位问题（如：00:02.1 咬字略轻 / 手部轻微穿模）…">${esc(c.review?.note || '')}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:6px">
             <button class="btn-ok" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'approved')">通过</button>
@@ -2725,8 +2517,7 @@ async function uploadReferenceVideo(file) {
   selectedRefFile = data.file;
   replicaDraft = null;
   scriptSubView = 'breakdown';
-  const frames = data.intake?.frames ? `，已自动拆出 ${data.intake.frames} 帧拉片接触表` : '';
-  toast(`对标视频已上传：${data.name}${frames}`);
+  toast(`对标视频已上传：${data.name}`);
   await load();
   if (byId('readerDialog').open) readerReferences();
 }
@@ -3148,9 +2939,6 @@ function resetWorkbench() {
   clearTimeout(notice._t);
   notice.style.display = 'none';
   lastManualToastAt = -Infinity;
-  productionView = null;
-  byId('roughResult').replaceChildren();
-  byId('roughAct').value = byId('productionAct').value = 1;
   selectedAct = directorUnit = directorVersion = null;
   activeShots = [];
   scriptEditMode = false;
@@ -3283,7 +3071,6 @@ function renderInspector() {
       </div><label class="file-button">挂载本地涂鸦<input type="file" accept=".png,.jpg,.jpeg,.webp" onchange="uploadMarkup(this.closest('[data-unit]').dataset.unit,this.files[0])"></label>
     </div>`}
     <div class="inspector-block"><h3>挑片意见</h3>
-      ${version && !isOffline() ? visualReviewControl('image',unit.id,version.version) : ''}
       <textarea id="note-${uid}" aria-label="挑片意见" placeholder="写下需要调整的画面和位置">${esc(unit.review_note || '')}</textarea>
       <div class="toolbar"><button class="btn-accent" data-action="approve" ${version ? '' : 'disabled'}>锁定 ${esc(version?.version || '当前版')}</button><button data-action="revise">退回微调</button></div>
       <div class="toolbar"><select id="fb-${uid}" aria-label="换法路线"><option value="scribble">涂鸦定框</option><option value="nano-banana-2.1">Nano Banana 2.1</option><option value="chatgpt-image">ChatGPT Image</option><option value="bridge-to-seedream">跨模桥接回 Seedream</option></select><button data-action="fallback">提交换法</button></div>
@@ -3323,7 +3110,6 @@ function renderDirector() {
   const acts = [...new Set([...actEntries.map(([key]) => workAct(key)), ...shots.map(s => workAct(s.act || '01'))])].sort();
   if (!selectedAct) selectedAct = acts[0] || '01';
   if (!acts.includes(selectedAct)) acts.push(selectedAct);
-  byId('productionAct').value = Number(selectedAct);
   const actPicker = document.getElementById('actSelect');
   actPicker.innerHTML = acts.map(a => `<option value="${esc(a)}">第 ${esc(a)} 幕</option>`).join('');
   actPicker.value = selectedAct;
@@ -3403,14 +3189,12 @@ function changeAct(act) {
   selectedAct = workAct(act);
   directorUnit = directorVersion = null;
   directorReplicaRefId = '';
-  productionView = null;
   renderDirector();
   if (inspectedUnit) {
     if (directorUnit) openUnitInspector(directorUnit);
     else closeUnitInspector(false);
   }
   renderNextActionBar();
-  renderProductionDesk();
 }
 byId('actSelect').onchange = event => changeAct(event.target.value);
 
@@ -3460,7 +3244,7 @@ function renderAssetLibrary() {
   document.getElementById('moodboardBox').innerHTML = stills.map(([item,kind]) => `<figure class="asset-thumb">
     <button class="asset-preview" data-zoom-src="${esc(fileUrl(item.file))}" data-zoom-caption="${esc(item.name)}" onclick="openZoomEl(this)"><img loading="lazy" src="${esc(fileUrl(item.file))}" alt="${esc(item.name)}"></button>
     <figcaption><div><strong>${esc(item.name)}</strong><small>${kind}</small></div>${deleteButton(item.file)}</figcaption></figure>`).join('')
-    || '<p class="muted">上传情绪板，或在剧本页上传对标片生成接触表。</p>';
+    || '<p class="muted">上传情绪板图片，用于定调参考。</p>';
   document.getElementById('audioLibrary').innerHTML = audio.map(item => {
     const names = Object.entries(actors).filter(([,a]) => a.voice_profile?.ref_audio_path === item.file).map(([id,a]) => a.name || id);
     return `<div class="audio-row"><div><strong>${esc(item.name || item.file.split('/').pop())}</strong><small>${esc(names.join('、') || '未绑定角色')}</small></div>
@@ -3510,7 +3294,6 @@ function renderScreeningRoom() {
   picker.value = groups.has(selected) || selected === ':new' ? selected : '';
   document.getElementById('groupNameLabel').hidden = picker.value !== ':new';
   renderVideos();
-  updateRoughControls();
 }
 document.getElementById('videoGroup').onchange = event => {
   const label = document.getElementById('groupNameLabel');
@@ -3575,208 +3358,4 @@ function recomputePhase4Local() {
   for (const act of Object.keys(state.phase4_by_act || {})) state.phase4_by_act[act] = check(act);
 }
 
-let productionView = null;
-function visualReviewControl(kind,target,version) {
-  if (!state.capabilities?.codex || (kind === 'video' && !state.capabilities.ffmpeg)) return '';
-  return `<div class="visual-review" data-kind="${esc(kind)}" data-target="${esc(target)}" data-version="${esc(version)}">
-    <button type="button" onclick="runVisualReview(this)">${kind==='image'?'五项几何复核':'复核片段画面'}</button>
-    <span role="status"></span></div>`;
-}
-async function runVisualReview(button) {
-  const box=button.parentElement, output=box.querySelector('[role=status]');
-  const payload={project:currentSlug,...box.dataset};
-  button.disabled=true;
-  output.textContent='正在独立复核画面…';
-  try {
-    let check=await productionPost('artifact-review',payload);
-    while (check.status==='running' || check.status==='queued') {
-      await new Promise(resolve=>setTimeout(resolve,3000));
-      if (!box.isConnected || currentSlug!==payload.project) return;
-      check=await readApi('/api/artifact-review?'+new URLSearchParams(payload),{cache:'no-store'});
-    }
-    output.textContent=[check.verdict,check.report || check.message].filter(Boolean).join(' · ');
-  } catch(e) {output.textContent=e.message;}
-  finally {button.disabled=false;}
-}
-const prepLabels = {bases:'准备角色和场景', hero:'准备定调图', shots:'编排本幕分镜', video:'编排视频片段'};
-const genLabels = {idle:'待报价',quoted:'已报价',submitting:'正在提交',running:'正在生成',uncertain:'等待即梦确认',done:'已入库',failed:'未完成'};
-function productionPost(path, payload) {
-  return readApi('/api/' + path, {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
-}
-function productionAct(id) {
-  const n = Number(byId(id).value);
-  return Number.isInteger(n) && n >= 1 && n <= 99999 ? String(n).padStart(2,'0') : '';
-}
-function activeDesk(p) {
-  return productionView === p && currentSlug === p.slug && byId('autoProductionDialog').open && !isOffline();
-}
-function renderProductionDesk() {
-  if (isOffline() || !byId('autoProductionDialog').open || !currentSlug) return;
-  const body = byId('productionBody');
-  if (!state.manifest.project.script_locked) {
-    productionView = null;
-    body.innerHTML = '<p>先在剧本页起草并确认剧本，再准备角色和场景。</p><button type="button">打开剧本页</button>';
-    body.querySelector('button').onclick = () => activateTab('script');
-    return;
-  }
-  const act = productionAct('productionAct');
-  if (!act) { productionView = null; body.textContent = '请输入 1 至 99999 的幕号。'; return; }
-  if (productionView?.slug !== currentSlug || productionView.act !== act) {
-    productionView = {slug:currentSlug, act, selected:'', job:{}, revision:null, message:''};
-  }
-  const p = productionView;
-  if (p.revision !== state.revision && !p.working) {
-    p.revision = state.revision;
-    refreshDesk(p);
-  } else if (!p.working) drawDesk(p);
-}
-async function fetchProduction(p,path,extra={}) {
-  const query = new URLSearchParams({project:p.slug,act:p.act,...extra});
-  return readApi('/api/' + path + '?' + query,{cache:'no-store'});
-}
-function deskTargets(p) {
-  const items = Object.values(state.manifest.units || {}).filter(u=>['entity','hero','shot'].includes(u.layer) && (u.layer !== 'shot' || workAct(u.act) === p.act));
-  return items.map(u=>({kind:'image',id:u.id,label:unitDisplayName(u,state.manifest.entities) + (u.review_status === 'approved' ? ' · 已定稿' : ''),unit:u}))
-    .concat((p.episode?.segments || []).map(s=>({kind:'video',id:'E'+p.act+'/'+s,label:'视频片段 '+s})));
-}
-function targetOf(p, targets) {
-  return targets.find(t=>t.id===p.selected) || targets.find(t=>!t.unit || t.unit.review_status !== 'approved') || targets[0];
-}
-async function refreshDesk(p) {
-  if (p.working || !activeDesk(p)) return;
-  p.working = true;
-  drawDesk(p);
-  try {
-    [p.prep,p.episode] = await Promise.all([fetchProduction(p,'production-prepare'),fetchProduction(p,'production-episode')]);
-    if (!activeDesk(p)) return;
-    const t = targetOf(p,deskTargets(p));
-    if (t) {
-      p.selected = t.id;
-      p.job = await fetchProduction(p,'generation-status',{kind:t.kind,target:t.id});
-    } else p.job = {};
-    p.message='';
-  } catch(e) { p.message=e.message; }
-  finally { p.working=false; if (activeDesk(p)) drawDesk(p); }
-}
-function drawDesk(p) {
-  if (!activeDesk(p)) return;
-  const body=byId('productionBody');
-  body.replaceChildren();
-  const row=(parent=body)=>{ const el=document.createElement('div'); el.className='production-line'; parent.append(el); return el; };
-  const say=(parent,text)=>{ const el=document.createElement('span'); el.textContent=text; parent.append(el); return el; };
-  function button(parent,label,action,disabled=false) {
-    const b=document.createElement('button'); b.type='button'; b.textContent=label; b.disabled=disabled || !!p.working;
-    b.onclick=action; parent.append(b); return b;
-  }
-  const run=async (path,params,job=false)=>{
-    if (p.working || !activeDesk(p)) return;
-    p.working=true; p.message='正在处理…'; drawDesk(p);
-    try {
-      const result=await productionPost(path,{...params,project:p.slug});
-      if (!activeDesk(p)) return;
-      if (job) p.job=result;
-      else if (path==='production-prepare') p.prep=result;
-      else p.episode={...p.episode,canvas:result};
-      p.message=result.message || '';
-      if (result.status==='done') {
-        await load(p.slug);
-        if (activeDesk(p)) p.prep=await fetchProduction(p,'production-prepare');
-      }
-    } catch(e) { p.message=e.message; }
-    finally { p.working=false; if (activeDesk(p)) drawDesk(p); }
-  };
-  const rep = activeReplica();
-  if (rep) {
-    say(row(), `原片复刻基准已启用（${rep.profile === 'reskin' ? '换设定复刻' : '原味高保真'} · 参考原片 ${rep.shot_map?.length || 0} 个拉片切点 · 有机归并 · 纯文本护栏）`);
-  }
-  const nextStage=p.prep?.steps.find(step=>!step.done);
-  if (nextStage?.reason && !nextStage.enabled) say(row(),nextStage.reason);
-  const planning=row();
-  for (const step of p.prep?.steps || []) {
-    const label=prepLabels[step.stage] || step.stage;
-    const b=button(planning,step.done ? label+' ✓' : label,()=>run('production-prepare',{stage:step.stage,act:p.act}),!state.capabilities?.codex || !step.enabled || p.prep.status==='running');
-    if (!state.capabilities?.codex) b.title='可用顶部 AI 助手交接继续制作';
-    if (step.reason) b.title=step.reason;
-  }
-  if (!state.capabilities?.codex) say(row(),'本机暂未连接写作助手，可用顶部交接卡继续。');
-  if (!state.capabilities?.jimeng_cli) say(row(),'本机暂未连接即梦，仍可手动上传素材。');
-  if (p.prep?.message) say(row(),p.prep.message);
-  if (state.capabilities?.jimeng_cli && p.episode?.canvas?.status === 'unbound') {
-    const cloud=row();
-    button(cloud,'新建本剧即梦个人画布',()=>run('production-canvas',{canvas_id:''}));
-    button(cloud,'绑定已有个人画布',()=>{
-      const id=window.prompt('输入即梦画布网址中的 projectId 数字编号');
-      if (id?.trim()) run('production-canvas',{canvas_id:id.trim()});
-    });
-  }
-  const targets=deskTargets(p);
-  const t=targetOf(p,targets);
-  if (t) {
-    const media=row();
-    const selector=document.createElement('select');
-    selector.setAttribute('aria-label','要制作的素材或片段'); media.append(selector);
-    for (const item of targets) selector.add(new Option(item.label,item.id));
-    selector.value=t.id; selector.disabled=!!p.working;
-    selector.onchange=()=>{p.selected=selector.value; p.job={}; refreshDesk(p);};
-    if (state.capabilities?.jimeng_cli && p.episode?.canvas?.status==='bound') {
-      const args={kind:t.kind,target:t.id};
-      const j=p.job || {};
-      const status=j.status || 'idle';
-      if (['idle','done','failed'].includes(status)) {
-        button(media,status==='done'?'重新报价':'获取即梦报价',()=>run('generation-quote',args,true));
-      } else if (status==='quoted') {
-        say(media,`预计 ${j.credits} 积分 · 余额 ${j.balance} 积分`);
-        button(media,`确认花费 ${j.credits} 积分并生成`,()=>run('generation-confirm',{...args,quote_id:j.quote_id},true));
-      } else {
-        button(media,'查询生成结果',()=>run('generation-poll',args,true));
-      }
-      say(media,j.message || genLabels[status] || status);
-    }
-    if (t.kind==='image' && t.unit.versions?.length) button(media,'查看并挑片',()=>{byId('autoProductionDialog').close(); activateTab(t.unit.layer==='shot'?'create':'assets'); openUnitInspector(t.id);});
-    if (t.kind==='video') button(media,'到放映厅听审',()=>{byId('autoProductionDialog').close(); activateTab('videos');});
-  }
-  if (p.episode?.segments?.length) button(row(),'前往放映厅合成粗剪',()=>{ byId('autoProductionDialog').close(); byId('roughAct').value=Number(p.act); activateTab('videos'); });
-  if (p.message) say(row(),p.message).setAttribute('role','status');
-  if (!p.prep && !p.working) button(row(),'重新读取制作状态',()=>refreshDesk(p));
-}
-setInterval(async ()=>{
-  const p=productionView;
-  if (!p || document.hidden || !activeDesk(p) || p.working) return;
-  if (p.prep?.status==='running' || p.prep?.status==='queued') {
-    await refreshDesk(p);
-    if (activeDesk(p) && p.prep?.status==='done') await load(p.slug);
-  } else if (['running','submitting'].includes(p.job?.status)) {
-    const t=targetOf(p,deskTargets(p)); if (!t) return;
-    p.working=true;
-    drawDesk(p);
-    try {
-      p.job=await productionPost('generation-poll',{project:p.slug,kind:t.kind,target:t.id});
-      if (activeDesk(p) && p.job.status==='done') await load(p.slug);
-    } catch(e) {p.message=e.message;}
-    finally {p.working=false; if (activeDesk(p)) drawDesk(p);}
-  }
-}, 4000);
-function updateRoughControls() {
-  const clips = state.videos?.clips || [];
-  byId('roughCutBox').hidden = isOffline() || !clips.length;
-  const act = productionAct('roughAct');
-  const ready = (state.rough_cut_ready_acts || []).includes(act);
-  const available = state.capabilities?.jimeng_cli && state.capabilities?.ffmpeg;
-  byId('composeRough').disabled = !ready || !available;
-  byId('composeRough').title = !available ? '本机合成需要即梦与 FFmpeg' : !ready ? '先完成本幕片段听审' : '';
-}
-async function composeCurrentAct() {
-  const slug=currentSlug, act=productionAct('roughAct'), b=byId('composeRough'), result=byId('roughResult');
-  if (!act) {result.textContent='请输入 1 至 99999 的幕号。'; return;}
-  b.disabled=true; result.textContent='正在检查已通过的片段并拼接…';
-  try {
-    const data=await productionPost('rough-cut',{project:slug,act});
-    if (currentSlug!==slug || productionAct('roughAct')!==act) return;
-    await load(slug);
-    if (currentSlug!==slug || productionAct('roughAct')!==act) return;
-    const link=document.createElement('a'); link.className='btn-link-secondary'; link.href=fileUrl(data.file); link.download=data.file.split('/').pop(); link.textContent='下载本幕粗剪';
-    result.replaceChildren(link);
-  } catch(e) { if (currentSlug===slug && productionAct('roughAct')===act) result.textContent=e.message; }
-  finally {if (currentSlug === slug) updateRoughControls();}
-}
 bindShell();

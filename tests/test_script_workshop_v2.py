@@ -1,14 +1,8 @@
 from __future__ import annotations
 
-import json
-import os
 import tempfile
-import time
 import unittest
-import uuid
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch
 
 from engine import script_workshop as ws
 from engine.manifest import ManifestError, init_project, load_manifest, lock_script
@@ -28,7 +22,7 @@ VALID_FULL_SCRIPT = """# 《深夜老面馆》拍摄定稿剧本包（`01_script
 
 ## 2. 人物、声线、独立单空间与核心道具预备单
 ### 人物与声线锚
-| 实体 ID | 角色名 | 常态基准气质与生活化服化 | 固定声线锚点 | 参考干声路径 |
+| 实体 ID | 角色名 | 常态基准气质���生活化服化 | 固定声线锚点 | 参考干声路径 |
 | :--- | :--- | :--- | :--- | :--- |
 | `ACT-FATHER` | 老陈 | 55岁老面馆师傅，旧灰布衫 | 沙哑低缓、句尾轻停 | |
 | `ACT-DAUGHTER` | 陈宁 | 24岁女儿，素色针织衫 | 清亮偏快、略带急切 | |
@@ -91,17 +85,16 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         save_breakdown("noodle", self.ref_video, SAMPLE_BREAKDOWN_JSON, projects_root=self.projects, model="antigravity")
 
     def test_prefill_from_breakdown_populates_keep_swap_without_auto_generating(self):
-        with patch.object(ws, "generate_text") as gen:
-            state = ws.workshop_action(
-                {"project": "noodle", "action": "prefill_from_ref", "reference": self.ref_video, "direction_id": "DIR-01"},
-                self.projects,
-            )
-            gen.assert_not_called()
+        state = ws.workshop_action(
+            {"project": "noodle", "action": "prefill_from_ref", "reference": self.ref_video, "direction_id": "DIR-01"},
+            self.projects,
+        )
         self.assertEqual(1, state["step"])
         self.assertEqual("adaptation", state["brief"]["mode"])
         self.assertEqual(self.ref_video, state["brief"]["reference_file"])
         self.assertIn("3秒构图错位钩子", state["brief"]["keep_items"])
         self.assertIn("深夜老面馆", state["brief"]["swap_items"]["space"])
+        self.assertNotEqual("running", (state.get("active_job") or {}).get("status"))
 
     def test_p0_hard_checks_and_p1_advisories(self):
         bad = ws.validate_script_pack("# 空壳剧本\n只有一句随笔。")
@@ -127,8 +120,10 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         stored = ws._read_state(self.root, load_manifest("noodle", self.projects), ws._read_script(self.root))
         stored["active_job"]["source"] = "replica"
         ws._save_state(self.root, stored)
+
         def action(name, **kwargs):
             return ws.workshop_action({"project": "noodle", "action": name, **kwargs}, self.projects)
+
         left = action("save_brief", brief={"mode": "original"}, disable_replica=True)
         self.assertEqual(VALID_FULL_SCRIPT.strip(), left["saved_draft"]["content"].strip())
         base = ws._read_script(self.root)
@@ -145,8 +140,11 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
 
     def test_reader_confirms_only_the_displayed_snapshot(self):
         def confirm(snapshot):
-            return ws.workshop_action({"project": "noodle", "action": "confirm_reader_version",
-                                       "key": snapshot["key"], "digest": snapshot["candidate"]["digest"]}, self.projects)
+            return ws.workshop_action(
+                {"project": "noodle", "action": "confirm_reader_version",
+                 "key": snapshot["key"], "digest": snapshot["candidate"]["digest"]},
+                self.projects,
+            )
 
         first = ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, projects_root=self.projects)["reader"]
         new_text = VALID_FULL_SCRIPT.replace("沉默一秒", "收起了手机")
@@ -162,8 +160,10 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         self.assertTrue(confirm(second)["changed"])
 
     def test_reference_routes_are_mutually_exclusive(self):
-        for action in ({"action": "prefill_from_ref", "reference": self.ref_video},
-                       {"action": "save_brief", "brief": {"mode": "original"}, "disable_replica": True}):
+        for action in (
+            {"action": "prefill_from_ref", "reference": self.ref_video},
+            {"action": "save_brief", "brief": {"mode": "original"}, "disable_replica": True},
+        ):
             with self.subTest(action=action["action"]):
                 replica_action({"project": "noodle", "action": "save_config", "reference": self.ref_video}, self.projects)
                 self.assertTrue(get_replica("noodle", self.projects)["enabled"])
@@ -178,90 +178,64 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         ws.workshop_action({"project": "noodle", "action": "set_step", "step": 1}, self.projects)
         self.assertEqual(1, ws.get_workshop("noodle", self.projects)["step"])
 
-    def test_three_step_codex_flow_scoped_revision_diff_and_restore(self):
-        thread = str(uuid.uuid4())
-        pool = ThreadPoolExecutor(max_workers=2)
-        self.addCleanup(pool.shutdown, wait=True)
+    def test_three_step_handoff_accept_diff_and_restore(self):
+        # Step 1 -> handoff for outline generation.
+        handoff_outline = ws.workshop_action(
+            {"project": "noodle", "action": "generate_outline", "brief": {"mode": "original", "premise": "父女老面馆"}},
+            self.projects,
+        )
+        self.assertTrue(handoff_outline["needs_agent_handoff"])
 
-        with (
-            patch.dict(os.environ, {"CODEX_THREAD_ID": thread}),
-            patch.object(ws, "_bound_thread", return_value=thread),
-            patch.object(ws, "_codex_cli", return_value=Path("/trusted/codex")),
-            patch.object(ws, "read_chat_model", return_value="gpt-5"),
-            patch.object(ws, "WORKERS", new=pool),
-        ):
-            # Step 2: generate outline.
-            with patch.object(ws, "generate_text", return_value=json.dumps(VALID_OUTLINE_JSON, ensure_ascii=False)):
-                ws.workshop_action(
-                    {"project": "noodle", "action": "generate_outline", "brief": {"mode": "original", "premise": "父女老面馆"}},
-                    self.projects,
-                )
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    cur = ws.get_workshop("noodle", self.projects)
-                    if cur["active_job"]["status"] != "running":
-                        break
-                    time.sleep(0.02)
-            self.assertEqual(2, cur["step"])
-            self.assertEqual("老陈", cur["outline"]["actors"][0]["name"])
+        # Step 2 -> save outline via dialog AI / workshop action.
+        cur = ws.workshop_action(
+            {"project": "noodle", "action": "save_outline", "outline": VALID_OUTLINE_JSON},
+            self.projects,
+        )
+        self.assertEqual(2, cur["step"])
+        self.assertEqual("老陈", cur["outline"]["actors"][0]["name"])
 
-            # Step 3: generate full script and accept.
-            with patch.object(ws, "generate_text", return_value=VALID_FULL_SCRIPT):
-                ws.workshop_action({"project": "noodle", "action": "generate_script"}, self.projects)
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    cur = ws.get_workshop("noodle", self.projects)
-                    if cur["active_job"]["status"] != "running":
-                        break
-                    time.sleep(0.02)
-            self.assertEqual("ready", cur["active_job"]["status"])
-            self.assertTrue(cur["candidate_validation"]["ok"])
-            self.assertTrue(len(cur["candidate_diff"]) > 0)
+        # Step 2 -> handoff for full script generation.
+        handoff_script = ws.workshop_action({"project": "noodle", "action": "generate_script"}, self.projects)
+        self.assertTrue(handoff_script["needs_agent_handoff"])
 
-            accepted = ws.workshop_action(
-                {"project": "noodle", "action": "accept_candidate", "job_id": cur["active_job"]["job_id"]},
-                self.projects,
-            )
-            self.assertEqual("accepted", accepted["active_job"]["status"])
-            self.assertIn("油烟帘后", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
+        # Step 3 -> dialog AI submits candidate draft, director reviews diff and accepts.
+        drafted = ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, summary="初稿", projects_root=self.projects)
+        self.assertEqual("ready", drafted["active_job"]["status"])
+        self.assertTrue(drafted["candidate_validation"]["ok"])
+        self.assertTrue(len(drafted["candidate_diff"]) > 0)
 
-            # Scoped local revision: ONLY modify act:01 while preserving Chapter 1 & Chapter 2 & Chapter 4 verbatim!
-            revised_act01 = (
-                "### 第 01 幕：油烟帘后\n"
-                "- **黄金 3 秒钩子（视觉 + 听觉）**：手机补光灯啪地亮起，老陈迅速把贴着创可贴的食指藏到油烟帘后。\n"
-                "- **节拍 1（起势）**：陈宁喊三二一，老陈往右半步退出取景框。\n"
-                "- **节拍 2（结尾收束）**：陈宁关掉灯，静默 2 秒。\n"
-            )
-            with patch.object(ws, "generate_text", return_value=revised_act01):
-                ws.workshop_action(
-                    {"project": "noodle", "action": "revise_script", "scope": "act:01", "feedback": "改成创可贴食指"},
-                    self.projects,
-                )
-                deadline = time.monotonic() + 5
-                while time.monotonic() < deadline:
-                    cur = ws.get_workshop("noodle", self.projects)
-                    if cur["active_job"]["status"] != "running":
-                        break
-                    time.sleep(0.02)
-            self.assertEqual("ready", cur["active_job"]["status"])
-            cand = cur["active_job"]["content"]
-            self.assertIn("贴着创可贴的食指", cand)
-            self.assertIn("## 2. 人物、声线、独立单空间与核心道具预备单", cand)
-            self.assertIn("## 4. 参考视频改编对照简表", cand)
+        accepted = ws.workshop_action(
+            {"project": "noodle", "action": "accept_candidate", "job_id": drafted["active_job"]["job_id"]},
+            self.projects,
+        )
+        self.assertEqual("accepted", accepted["active_job"]["status"])
+        self.assertIn("油烟帘后", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
 
-            ws.workshop_action({"project": "noodle", "action": "accept_candidate", "job_id": cur["active_job"]["job_id"]}, self.projects)
-            self.assertIn("贴着创可贴的食指", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
+        # Request scoped revision handoff, then submit revised draft and accept.
+        handoff_rev = ws.workshop_action(
+            {"project": "noodle", "action": "revise_script", "scope": "act:01", "feedback": "改成创可贴食指"},
+            self.projects,
+        )
+        self.assertTrue(handoff_rev["needs_agent_handoff"])
 
-            # Diff and restore previous version.
-            versions = ws.get_workshop("noodle", self.projects)["versions"]
-            self.assertGreaterEqual(len(versions), 2)
-            diff_res = ws.workshop_action(
-                {"project": "noodle", "action": "diff_versions", "left_version": versions[0]["version_id"], "right_version": "current"},
-                self.projects,
-            )
-            self.assertTrue(any(row["kind"] == "add" for row in diff_res["diff"]))
-            ws.workshop_action({"project": "noodle", "action": "restore_version", "version_id": versions[0]["version_id"]}, self.projects)
-            self.assertIn("烫红的手背", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
+        revised_text = VALID_FULL_SCRIPT.replace("烫红的手背", "贴着创可贴的食指")
+        drafted2 = ws.save_script_draft_direct("noodle", revised_text, summary="改创可贴食指", scope="act:01", projects_root=self.projects)
+        ws.workshop_action(
+            {"project": "noodle", "action": "accept_candidate", "job_id": drafted2["active_job"]["job_id"]},
+            self.projects,
+        )
+        self.assertIn("贴着创可贴的食指", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
+
+        # Diff and restore previous version.
+        versions = ws.get_workshop("noodle", self.projects)["versions"]
+        self.assertGreaterEqual(len(versions), 2)
+        diff_res = ws.workshop_action(
+            {"project": "noodle", "action": "diff_versions", "left_version": versions[0]["version_id"], "right_version": "current"},
+            self.projects,
+        )
+        self.assertTrue(any(row["kind"] == "add" for row in diff_res["diff"]))
+        ws.workshop_action({"project": "noodle", "action": "restore_version", "version_id": versions[0]["version_id"]}, self.projects)
+        self.assertIn("烫红的手背", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
 
     def test_locked_script_protects_prior_acts_and_allows_rolling_append_act02(self):
         ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, accept=True, projects_root=self.projects)
@@ -305,3 +279,7 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         self.assertIn("### 第 02 幕：打烊之后", final_text)
         self.assertEqual("03", ws.get_workshop("noodle", self.projects)["next_act_id"])
         self.assertTrue(load_manifest("noodle", self.projects)["project"]["script_locked"])
+
+
+if __name__ == "__main__":
+    unittest.main()

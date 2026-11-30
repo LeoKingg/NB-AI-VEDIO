@@ -644,7 +644,7 @@ def build_agent_breakdown_handoff(
         if sheets:
             lines.append("   请先查看接触表与关键帧：" + "、".join(f"`{s}`" for s in sheets[:6]))
     else:
-        lines.append(f"1. 请先后台运行 `python3 studio.py prepare-ref {slug} \"{relative_video}\"` 抽取真实切镜帧、字幕与音轨节拍证据包。")
+        lines.append(f"1. 请在当前对话中直接观看并听审原片 `{relative_video}`（可结合补充字幕或逐字稿），按镜头与情绪转折逐段拆解。")
     if focus_note.strip():
         lines.append(f"2. 本次拆解侧重点：{focus_note.strip()}")
     lines.append(

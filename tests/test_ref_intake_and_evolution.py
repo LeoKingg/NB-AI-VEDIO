@@ -2,8 +2,6 @@ from __future__ import annotations
 
 import io
 import json
-import shutil
-import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -13,7 +11,6 @@ from unittest import mock
 
 import studio
 from engine.manifest import init_project
-from engine.ref_intake import intake_reference
 from engine.registry import freshness_issues
 
 
@@ -25,73 +22,6 @@ class ReferenceAndEvolutionTests(unittest.TestCase):
 
     def tearDown(self):
         self.temp.cleanup()
-
-    def test_missing_ffmpeg_degrades_gracefully(self):
-        with mock.patch("engine.ref_intake.shutil.which", return_value=None):
-            result = intake_reference("demo", Path("missing.mp4"), projects_root=self.projects)
-        self.assertEqual("unavailable", result["status"])
-
-    def test_mocked_ffmpeg_cleans_stale_avoids_glob_and_paginates_over_16_frames(self):
-        video = Path(self.temp.name) / "ref.mp4"
-        video.write_bytes(b"fake-mp4")
-        frames_dir = self.projects / "demo" / "reference" / "contact" / "frames"
-        frames_dir.mkdir(parents=True)
-        stale = frames_dir / "frame_9999.jpg"
-        stale.write_bytes(b"old-stale")
-
-        calls: list[list[str]] = []
-
-        def fake_run(cmd, *args, **kwargs):
-            calls.append(cmd)
-            self.assertNotIn("-pattern_type", cmd)
-            out_arg = Path(cmd[-1])
-            if out_arg.name == "frame_%04d.jpg":
-                # Simulate 20 extracted scene-cut frames with showinfo timestamps.
-                stderr_lines = []
-                for idx in range(1, 21):
-                    (out_arg.parent / f"frame_{idx:04d}.jpg").write_bytes(f"f{idx}".encode())
-                    stderr_lines.append(f"[Parsed_showinfo] n:{idx-1} pts_time:{idx * 1.5:.2f}")
-                return subprocess.CompletedProcess(cmd, 0, "", "\n".join(stderr_lines))
-            out_arg.write_bytes(b"sheet-jpg")
-            return subprocess.CompletedProcess(cmd, 0, "", "")
-
-        with mock.patch("engine.ref_intake.shutil.which", return_value="/usr/bin/ffmpeg"), mock.patch(
-            "engine.ref_intake.subprocess.run", side_effect=fake_run
-        ):
-            result = intake_reference("demo", video, threshold=0.35, interval=2.0, projects_root=self.projects)
-
-        self.assertFalse(stale.exists())
-        self.assertEqual("ok", result["status"])
-        self.assertEqual("scene-cut", result["mode"])
-        self.assertEqual(20, result["frames"])
-        self.assertEqual(2, len(result["contact_sheets"]))
-        meta = json.loads((self.projects / "demo" / result["meta_file"]).read_text(encoding="utf-8"))
-        self.assertEqual(20, len(meta["frames"]))
-        self.assertEqual(1.5, meta["frames"][0]["timestamp_sec"])
-
-    @unittest.skipUnless(shutil.which("ffmpeg"), "ffmpeg is optional")
-    def test_real_ffmpeg_contact_sheet(self):
-        video = Path(self.temp.name) / "sample.mp4"
-        subprocess.run(
-            [
-                shutil.which("ffmpeg"),
-                "-hide_banner",
-                "-loglevel",
-                "error",
-                "-y",
-                "-f",
-                "lavfi",
-                "-i",
-                "color=c=blue:s=160x120:d=1",
-                "-pix_fmt",
-                "yuv420p",
-                str(video),
-            ],
-            check=True,
-        )
-        result = intake_reference("demo", video, interval=0.25, projects_root=self.projects)
-        self.assertEqual("ok", result["status"])
-        self.assertTrue((self.projects / "demo" / result["contact_sheet"]).is_file())
 
     def test_freshness_warning(self):
         registry = Path(self.temp.name) / "registry"

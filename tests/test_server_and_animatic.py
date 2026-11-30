@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import io
 import json
 import re
 import shutil
@@ -11,11 +10,10 @@ import unittest
 import urllib.error
 import urllib.parse
 import urllib.request
-import zipfile
 from pathlib import Path
 
 from engine.manifest import init_project, lock_script, sync_units, upsert_entity
-from engine.server import export_artifact, export_bundle, export_html, make_server
+from engine.server import make_server
 from engine.ui_template import render_workbench
 
 
@@ -43,6 +41,7 @@ class ServerTests(unittest.TestCase):
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
+        self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
     def tearDown(self):
         self.server.shutdown()
@@ -51,7 +50,7 @@ class ServerTests(unittest.TestCase):
         self.temp.cleanup()
 
     def request(self, path, data=None, headers=None, method=None):
-        return urllib.request.urlopen(
+        return self.opener.open(
             urllib.request.Request(self.base + path, data=data, headers=headers or {}, method=method),
             timeout=3,
         )
@@ -70,14 +69,7 @@ class ServerTests(unittest.TestCase):
             self.assertEqual(str(len(icon)), response.headers["Content-Length"])
             self.assertEqual(b"", response.read())
 
-    def test_local_capabilities_and_gallery_milestones(self):
-        from engine.server import build_empty_state
-
-        for state in (build_empty_state(self.projects), json.load(self.request("/api/projects")),
-                      json.load(self.request("/api/state?project=demo"))):
-            for name in ("ffmpeg", "codex", "jimeng_cli"):
-                self.assertIs(type(state["capabilities"][name]), bool)
-
+    def test_gallery_milestones_and_script_body_detection(self):
         def card():
             return json.load(self.request("/api/projects"))["projects"][0]
 
@@ -108,7 +100,7 @@ class ServerTests(unittest.TestCase):
         self.assertTrue(state["script_pack"]["has_body"])
         self.assertEqual(3, state["script_workshop"]["step"])
 
-    def test_director_exports_the_same_available_reference_frames_as_the_live_view(self):
+    def test_live_view_exposes_only_existing_reference_frames(self):
         from copy import deepcopy
         from engine.reference_breakdown import save_breakdown
         from engine.reference_replica import create_replica
@@ -131,59 +123,29 @@ class ServerTests(unittest.TestCase):
         shots = state["reference_replica"]["shot_map"]
         self.assertEqual(frame, shots[0]["frame_file"])
         self.assertFalse(shots[1]["frame_file"])
-        with zipfile.ZipFile(export_bundle("cut", self.projects)) as bundle:
-            self.assertEqual(b"frame", bundle.read(frame))
-        result = export_artifact("cut", projects_root=self.projects)
-        html = Path(result["file"]).read_text(encoding="utf-8")
-        data_line = next(line for line in html.splitlines() if line.startswith("const EMBEDDED_ASSETS="))
-        assets = json.loads(data_line.removeprefix("const EMBEDDED_ASSETS=").removesuffix(";"))
-        self.assertTrue(assets[frame].startswith("data:image/png;"))
 
     def upload(self, kind, filename, body=b"media", **query):
         params = urllib.parse.urlencode({"project": "demo", "filename": filename, **query})
         with self.request(f"/api/{kind}?{params}", body, method="POST") as response:
             return json.load(response)
 
-    def test_jimeng_status_is_local_and_accepts_no_command(self):
-        from unittest.mock import patch
+    def test_reference_breakdown_read_endpoint_is_local_only_and_deleted_routes_return_404(self):
+        q = urllib.parse.urlencode({"project": "demo", "file": "reference/原片.mp4"})
+        data = json.load(self.request(f"/api/reference-breakdown?{q}"))
+        self.assertEqual("idle", data["status"])
+        self.assertIsNone(data["breakdown"])
+        self.assertIn("save-breakdown", data["handoff_prompt"])
 
-        route = "/api/jimeng-status"
-        result = {"version": "1.0.12", "status": "logged_in"}
-        with patch("engine.server.jimeng_connection", return_value=result) as check:
-            self.assertEqual(result, self.post_json(route))
-            for extra, data, code in (({"Host": "outside.invalid"}, {}, 403),
-                                      ({"Sec-Fetch-Site": "cross-site"}, {}, 403),
-                                      ({}, {"command": "login"}, 400)):
-                with self.subTest(extra=extra, data=data), self.assertRaises(urllib.error.HTTPError) as error:
-                    self.request(route, json.dumps(data).encode(), {"Content-Type": "application/json", **extra}, "POST")
-                self.assertEqual(code, error.exception.code)
-            check.assert_called_once_with()
+        for headers in ({"Host": "example.invalid"}, {"Host": "evil.local:8765"}):
+            with self.subTest(headers=headers):
+                with self.assertRaises(urllib.error.HTTPError) as err:
+                    self.request(f"/api/reference-breakdown?{q}", headers=headers)
+                self.assertEqual(403, err.exception.code)
 
-    def test_reference_analysis_only_accepts_a_local_scoped_media_request(self):
-        from unittest.mock import patch
-
-        route = "/api/reference-analysis"
-        fields = {"project": "demo", "file": "reference/原片.mp4"}
-        with patch("engine.server.request_analysis", return_value={"status": "queued"}) as submit:
-            self.assertEqual("queued", self.post_json(route, **fields)["status"])
-            submit.assert_called_once_with("demo", fields["file"], self.projects)
-            for headers, payload, code in (
-                ({"Content-Type": "text/plain"}, fields, 415),
-                ({"Content-Type": "application/json", "Host": "example.invalid"}, fields, 403),
-                ({"Content-Type": "application/json", "Origin": "https://example.invalid"}, fields, 403),
-                ({"Content-Type": "application/json"}, {**fields, "prompt": "自定义文本"}, 400),
-            ):
-                with self.subTest(code=code, headers=headers), self.assertRaises(urllib.error.HTTPError) as error:
-                    self.request(route, json.dumps(payload).encode(), headers, "POST")
-                self.assertEqual(code, error.exception.code)
-            self.assertEqual(1, submit.call_count)
-        record = {"status": "done", "report": "# 参考片分析"}
-        with patch("engine.server.get_analysis", return_value=record) as read:
-            self.assertEqual(record, json.load(self.request(route + "?" + urllib.parse.urlencode(fields))))
-            read.assert_called_once_with("demo", fields["file"], self.projects)
-        with self.assertRaises(urllib.error.HTTPError) as error:
-            self.request("/p/demo/files/.reference-analysis/job/draft.md")
-        self.assertEqual(403, error.exception.code)
+        for dead_route in ("/api/export-bundle", "/api/export-html", "/api/rough-cut", "/api/jimeng-status", "/api/reference-analysis"):
+            with self.subTest(route=dead_route), self.assertRaises(urllib.error.HTTPError) as err:
+                self.request(dead_route)
+            self.assertEqual(404, err.exception.code)
 
     def test_gallery_progress_and_cover_priority(self):
         def card():
@@ -254,7 +216,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual({}, self.post_json("/api/canvas-layout", project="demo", layout={})["canvas_layout"])
         self.assertEqual(before, manifest.read_bytes())
 
-    def test_media_uploads_cleanup_bindings_and_offline_audio(self):
+    def test_media_uploads_cleanup_and_bindings(self):
         upsert_entity("demo", "actors", "lead", {"name": "主角"}, self.projects)
         root = self.projects / "demo"
         original = self.upload("upload-audio", "对白.wav", b"dry-voice", actor_id="lead")["file"]
@@ -281,11 +243,6 @@ class ServerTests(unittest.TestCase):
         self.assertEqual([mood], [r["file"] for r in state["moodboard"]])
         self.assertEqual(3, state["projects"][0]["video_count"])
         self.assertEqual(1, state["projects"][0]["ref_video_count"])
-        with zipfile.ZipFile(export_bundle("demo", self.projects)) as bundle:
-            self.assertEqual(b"dry-voice", bundle.read(original))
-        artifact = Path(self.temp.name) / "darkroom.html"
-        export_artifact("demo", out_path=artifact, projects_root=self.projects)
-        self.assertIn("ZHJ5LXZvaWNl", artifact.read_text(encoding="utf-8"))
         for file in (original, mood, reference, clip):
             self.assertTrue(self.post_json("/api/delete-asset", project="demo", file=file)["deleted"])
             self.assertFalse((root / file).exists())
@@ -401,66 +358,6 @@ class ServerTests(unittest.TestCase):
         names = [v["name"] for v in state["reference_videos"]]
         self.assertIn("对标_参考片.mp4", names)
 
-    def test_contact_intake_keeps_manual_files_and_discards_stale_jobs(self):
-        from concurrent.futures import ThreadPoolExecutor
-        from unittest.mock import patch
-
-        root = self.projects / "demo"
-        contact = root / "reference/contact"
-        contact.mkdir()
-        (contact / "contact_sheet.jpg").write_bytes(b"hand-made")
-        (contact / "notes.md").write_text("manual notes", encoding="utf-8")
-        entered, release = threading.Event(), threading.Event()
-
-        def decode(slug, source, *, projects_root):
-            content = source.read_bytes()
-            if content == b"slow":
-                entered.set()
-                if not release.wait(4):
-                    raise AssertionError("unrelated requests blocked during extraction")
-            if content == b"bad":
-                raise ValueError("decode failed")
-            directory = projects_root / slug / "reference/contact"
-            directory.mkdir(parents=True)
-            rel = "reference/contact/contact_sheet.jpg"
-            (directory / "contact_sheet.jpg").write_bytes(content)
-            (directory / "frames_meta.json").write_text(json.dumps({
-                "source_video": source.name, "frames": [], "contact_sheets": [rel]
-            }), encoding="utf-8")
-            return {"status": "ok", "contact_sheets": [rel], "contact_sheet": rel}
-
-        with patch("engine.server.intake_reference", side_effect=decode), ThreadPoolExecutor(1) as pool:
-            slow = pool.submit(self.upload, "upload-reference", "old.mp4", b"slow")
-            try:
-                self.assertTrue(entered.wait(2))
-                self.assertTrue(json.load(self.request("/api/revision?project=demo"))["project_exists"])
-                newer = self.upload("upload-reference", "latest.mp4", b"current")["intake"]
-                self.assertEqual("ok", newer["status"])
-            finally:
-                release.set()
-            self.assertEqual("error", slow.result()["intake"]["status"])
-            self.assertEqual("error", self.upload("upload-reference", "bad.mp4", b"bad")["intake"]["status"])
-            self.assertNotEqual("reference/contact/contact_sheet.jpg", newer["contact_sheet"])
-            self.assertEqual(b"current", (root / newer["contact_sheet"]).read_bytes())
-            self.assertEqual(b"hand-made", (contact / "contact_sheet.jpg").read_bytes())
-            self.assertEqual("manual notes", (contact / "notes.md").read_text(encoding="utf-8"))
-            self.post_json("/api/delete-asset", project="demo", file="reference/latest.mp4")
-            self.post_json("/api/delete-asset", project="demo", file=newer["contact_sheet"])
-            ledger = json.loads((contact / "frames_meta.json").read_text(encoding="utf-8"))
-            self.assertIsNone(ledger["source_video"])
-            self.assertEqual([], ledger["contact_sheets"])
-            entered.clear()
-            release.clear()
-            stale = pool.submit(self.upload, "upload-reference", "stale.mp4", b"slow")
-            try:
-                self.assertTrue(entered.wait(2))
-                self.post_json("/api/projects/delete", project="demo")
-                self.post_json("/api/projects", slug="demo", title="重建")
-            finally:
-                release.set()
-            self.assertEqual("error", stale.result()["intake"]["status"])
-            self.assertFalse(contact.exists())
-
     def test_nested_voice_and_real_version_paths_round_trip(self):
         root = self.projects / "demo"
         rel = "assets/audio/lead/take.wav"
@@ -471,12 +368,10 @@ class ServerTests(unittest.TestCase):
         state = json.load(self.request("/api/state"))
         self.assertIn(rel, [voice["file"] for voice in state["audio_assets"]])
         self.assertIn(version, state["available_version_files"])
-        with zipfile.ZipFile(export_bundle("demo", self.projects)) as archive:
-            self.assertEqual(b"legacy-voice", archive.read(rel))
         (root / version).unlink()
         self.assertNotIn(version, json.load(self.request("/api/state"))["available_version_files"])
 
-    def test_ui_and_offline_export_have_animatic_and_safe_zone(self):
+    def test_ui_has_animatic_and_safe_zone(self):
         html = self.request("/").read().decode("utf-8")
         for token in (
             "Animatic",
@@ -491,14 +386,8 @@ class ServerTests(unittest.TestCase):
             "openScribble",
         ):
             self.assertIn(token, html)
-        target = export_html("demo", self.projects)
-        offline = target.read_text(encoding="utf-8")
-        self.assertIn("EMBEDDED_STATE={", offline)
-        self.assertIn("0积分预演", offline)
-        self.assertIn('"right": 16', offline)
-        self.assertIn('"bottom": 28', offline)
 
-    def test_offline_embedded_values_remain_data_in_a_single_script(self):
+    def test_embedded_values_remain_data_in_a_single_script(self):
         marker = "</sCrIpT><p>剧本原文</p>"
         state = {"script_pack": {"content": marker}}
         html = render_workbench(state, marker, {marker: marker})
@@ -513,16 +402,14 @@ class ServerTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is optional")
     def test_rendered_javascript_syntax_is_valid(self):
         live_html = self.request("/").read().decode("utf-8")
-        offline_html = export_html("demo", self.projects).read_text(encoding="utf-8")
-        for label, html in (("live", live_html), ("offline", offline_html)):
-            self.assertEqual(1, html.count("<script>"), label)
-            self.assertEqual(1, html.count("</script>"), label)
-            match = re.search(r"<script>(.*)</script>", html, re.DOTALL)
-            self.assertIsNotNone(match, f"Missing script block in {label}")
-            js_file = Path(self.temp.name) / f"{label}.js"
-            js_file.write_text(match.group(1), encoding="utf-8")
-            proc = subprocess.run([shutil.which("node"), "--check", str(js_file)], text=True, capture_output=True, check=False)
-            self.assertEqual(0, proc.returncode, f"JS syntax error in {label}: {proc.stderr}")
+        self.assertEqual(1, live_html.count("<script>"))
+        self.assertEqual(1, live_html.count("</script>"))
+        match = re.search(r"<script>(.*)</script>", live_html, re.DOTALL)
+        self.assertIsNotNone(match, "Missing script block in live HTML")
+        js_file = Path(self.temp.name) / "live.js"
+        js_file.write_text(match.group(1), encoding="utf-8")
+        proc = subprocess.run([shutil.which("node"), "--check", str(js_file)], text=True, capture_output=True, check=False)
+        self.assertEqual(0, proc.returncode, f"JS syntax error in live HTML: {proc.stderr}")
 
     def test_multi_project_hub_empty_create_switch_and_scoped_files(self):
         empty_projects = Path(self.temp.name) / "empty_projects"
@@ -531,8 +418,9 @@ class ServerTests(unittest.TestCase):
         t = threading.Thread(target=hub.serve_forever, daemon=True)
         t.start()
         base = f"http://127.0.0.1:{hub.server_address[1]}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
         try:
-            empty_state = json.load(urllib.request.urlopen(base + "/api/state", timeout=3))
+            empty_state = json.load(opener.open(base + "/api/state", timeout=3))
             self.assertTrue(empty_state["empty"])
             self.assertEqual([], empty_state["projects"])
 
@@ -543,7 +431,7 @@ class ServerTests(unittest.TestCase):
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            created = json.load(urllib.request.urlopen(req, timeout=3))
+            created = json.load(opener.open(req, timeout=3))
             slug = created["slug"]
             self.assertTrue(slug.startswith("film_"))
             self.assertEqual("夜雨出租车", created["project"]["title"])
@@ -557,27 +445,27 @@ class ServerTests(unittest.TestCase):
             contact_file.write_bytes(b"sheet-jpg")
 
             # Query switched state and scoped project file route.
-            loaded = json.load(urllib.request.urlopen(f"{base}/api/state?project={urllib.parse.quote(slug)}", timeout=3))
+            loaded = json.load(opener.open(f"{base}/api/state?project={urllib.parse.quote(slug)}", timeout=3))
             self.assertFalse(loaded["empty"])
             self.assertEqual("夜雨出租车", loaded["manifest"]["project"]["title"])
             self.assertEqual(["reference/moodboard/mood01.png"], [m["file"] for m in loaded["moodboard"]])
             self.assertEqual(["reference/contact/contact_sheet_01.jpg"], [c["file"] for c in loaded["contact_sheets"]])
 
-            fetched_mood = urllib.request.urlopen(
+            fetched_mood = opener.open(
                 f"{base}/p/{urllib.parse.quote(slug)}/files/reference/moodboard/mood01.png", timeout=3
             ).read()
             self.assertEqual(b"mood-png", fetched_mood)
-            fetched_sheet = urllib.request.urlopen(
+            fetched_sheet = opener.open(
                 f"{base}/p/{urllib.parse.quote(slug)}/files/reference/contact/contact_sheet_01.jpg", timeout=3
             ).read()
             self.assertEqual(b"sheet-jpg", fetched_sheet)
 
             sample_file = empty_projects / slug / "assets" / "generated" / "sample.png"
             sample_file.write_bytes(b"png-data")
-            fetched = urllib.request.urlopen(f"{base}/p/{urllib.parse.quote(slug)}/files/assets/generated/sample.png", timeout=3).read()
+            fetched = opener.open(f"{base}/p/{urllib.parse.quote(slug)}/files/assets/generated/sample.png", timeout=3).read()
             self.assertEqual(b"png-data", fetched)
             with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(f"{base}/p/{urllib.parse.quote(slug)}/files/%2e%2e/%2e%2e/etc/passwd", timeout=3)
+                opener.open(f"{base}/p/{urllib.parse.quote(slug)}/files/%2e%2e/%2e%2e/etc/passwd", timeout=3)
             self.assertEqual(403, caught.exception.code)
         finally:
             hub.shutdown()
@@ -702,7 +590,7 @@ class ServerTests(unittest.TestCase):
 
         # Verify HTTP HEAD support and HTTP 206 Partial Content Range streaming.
         head_req = urllib.request.Request(f"{self.base}/p/yuanque_test/files/reference/ref_demo.mp4", method="HEAD")
-        with urllib.request.urlopen(head_req, timeout=3) as hresp:
+        with self.opener.open(head_req, timeout=3) as hresp:
             self.assertEqual(200, hresp.status)
             self.assertEqual("bytes", hresp.headers.get("Accept-Ranges"))
             self.assertEqual("16", hresp.headers.get("Content-Length"))
@@ -712,13 +600,13 @@ class ServerTests(unittest.TestCase):
             f"{self.base}/p/yuanque_test/files/reference/ref_demo.mp4",
             headers={"Range": "bytes=2-7"},
         )
-        with urllib.request.urlopen(req, timeout=3) as resp:
+        with self.opener.open(req, timeout=3) as resp:
             self.assertEqual(206, resp.status)
             self.assertEqual("bytes", resp.headers.get("Accept-Ranges"))
             self.assertEqual("bytes 2-7/16", resp.headers.get("Content-Range"))
             self.assertEqual(b"234567", resp.read())
 
-        # Verify Darkroom V1.0 UI controls (compare slider, keyboard fast-review, video safe-zone, bundle download).
+        # Verify Darkroom UI controls (compare slider, keyboard fast-review, video safe-zone).
         for token in (
             "compareModal",
             "openCompareModal",
@@ -728,49 +616,8 @@ class ServerTests(unittest.TestCase):
             "fastReviewAction",
             "video-safe-overlay",
             "toggleSafeZone",
-            "downloadOfflineBundle",
-            "exportBundleBtn",
         ):
             self.assertIn(token, html)
-
-        # Verify self-contained portable offline review ZIP bundle via HTTP GET & HEAD.
-        (proj / "out" / "E01.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\n你好\n", encoding="utf-8")
-        bhead = urllib.request.Request(f"{self.base}/api/export-bundle?project=yuanque_test", method="HEAD")
-        with urllib.request.urlopen(bhead, timeout=5) as hresp:
-            self.assertEqual(200, hresp.status)
-            self.assertEqual("application/zip", hresp.headers.get("Content-Type"))
-            self.assertEqual(b"", hresp.read())
-
-        with urllib.request.urlopen(f"{self.base}/api/export-bundle?project=yuanque_test", timeout=5) as bresp:
-            self.assertEqual(200, bresp.status)
-            zip_bytes = bresp.read()
-        with zipfile.ZipFile(io.BytesIO(zip_bytes), "r") as zf:
-            names = set(zf.namelist())
-            self.assertIn("index.html", names)
-            self.assertIn("README.txt", names)
-            self.assertIn("out/E01.mp4", names)
-            self.assertIn("out/E01/S01.mp4", names)
-            self.assertIn("out/E01.seams.png", names)
-            self.assertIn("out/E01.srt", names)
-            self.assertIn("reference/ref_demo.mp4", names)
-            self.assertNotIn("out/old/E01.1.mp4", names)
-            bundled_html = zf.read("index.html").decode("utf-8")
-            self.assertIn('OFFLINE_ASSET_PREFIX="./"', bundled_html)
-            self.assertIn("EMBEDDED_STATE={", bundled_html)
-        bundle_disk = export_bundle("yuanque_test", self.projects)
-        self.assertTrue(bundle_disk.is_file())
-
-        # Verify self-contained standalone HTML artifact (zero localhost).
-        art_out = Path(self.temp.name) / "standalone_darkroom.html"
-        art_info = export_artifact("yuanque_test", out_path=art_out, projects_root=self.projects)
-        self.assertEqual("exported", art_info["status"])
-        self.assertTrue(art_out.is_file())
-        self.assertGreaterEqual(art_info["embedded_images"], 1)
-        art_html = art_out.read_text(encoding="utf-8")
-        self.assertIn("EMBEDDED_ASSETS={", art_html)
-        self.assertIn("data:image/png;base64,", art_html)
-        self.assertIn("hasPlayableVideo", art_html)
-        self.assertIn("saveOfflineDraft", art_html)
 
 
 if __name__ == "__main__":
