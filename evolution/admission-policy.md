@@ -2,10 +2,10 @@
 
 > 目的：确保系统随模型与影视工业演进持续变强，同时**铁腕阻断“民间玄学、一次性偶发技巧、只增不减文档膨胀”**污染知识库。
 
-## 零、三阶晋升漏斗（解法 → 经验 → 规范）
-1. **L1 实战观察本（[`evolution/observations.md`](observations.md)）**：单次踩坑找到的临时解法先落入此表记为 `hypothesis / observing`，**严禁直接修改 `skills/` 或 `registry/`**。
-2. **L2 待审候选池（[`evolution/candidates.md`](candidates.md)）**：同一观察必须在**不同镜头或不同项目稳定复现有效 ≥ 3 次**，并满足下方四维准入门槛后，才可晋升为 `CAND-XXX` 等待创作者审批。
-3. **L3 正式规范与淘汰（`skills/` & `registry/`）**：经创作者明确拍板后合并并写入 `evolution/CHANGELOG.md`；满足下方淘汰条件时及时清理。
+## 零、双轨分流与三阶晋升漏斗（权威外采 vs. 实操排障）
+1. **通道 A｜权威调研外采（豁免 L1，直进 L2）**：来自 `evolution/sources.json` 官方文档、模型发布说明或业内公认权威渠道的系统性知识扩充，**可豁免 L1 观察期**；核对满足下方四维准入门槛后，直接起草 `CAND-XXX` 写入 L2 待审候选池（[`evolution/candidates.md`](candidates.md)），等待创作者审批。
+2. **通道 B｜实操排障解法（必经 L1 → L2 → L3）**：在真实拍片现场踩坑后临时摸索出的解法或避坑补丁，**严禁直接修改 `skills/` 或 `registry/`**，必须先记入 L1 实战观察本（[`evolution/observations.md`](observations.md)）标记为 `hypothesis / observing`；须在不同镜头或不同项目**稳定复现有效 ≥ 3 次（`hits >= 3/3`）**且满足下方四维准入门槛后，才允许晋升为 L2 `CAND-XXX` 等待审批。
+3. **L3｜正式规范与淘汰（`skills/` & `registry/`）**：两条通道的候选提案均须经创作者明确拍板后，方可合并入正式规范并登记至 `evolution/CHANGELOG.md`；满足下方淘汰条件时及时清理。
 
 ## 一、四维准入门槛（必须全部满足，缺一不可）
 1. **信源可追溯**：来自 `evolution/sources.json` 官方发布说明，或带有明确参数、输入图/输出图对比的可验证开源/创作者实测。
