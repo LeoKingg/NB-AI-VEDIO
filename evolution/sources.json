@@ -34,7 +34,13 @@
       "scope": ["nano-banana-2.1"]
     },
     {
-      "name": "Google DeepMind / Cloud Official Prompting Guides",
+      "name": "Google Cloud Official AI Prompting Guides & Notebooks",
+      "host": "cloud.google.com",
+      "authority": "official",
+      "scope": ["nano-banana-2.1"]
+    },
+    {
+      "name": "Google DeepMind / Official Model Cards & Research",
       "host": "deepmind.google",
       "authority": "official",
       "scope": ["nano-banana-2.1"]

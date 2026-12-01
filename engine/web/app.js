@@ -358,7 +358,7 @@ function busyForRefresh() {
   return document.hidden || pointerBusy || dropping || projectSaving || StudioCanvas.busy() ||
     document.querySelector('dialog[open], .card-menu:not([hidden])') ||
     isTypingTarget(document.activeElement) || (view === 'script' && (scriptEditMode || breakdownEditMode ||
-      breakdownMdMode || outlineDraftDirty || replicaDraft?.dirty || routeSaving)) ||
+      breakdownMdMode || bdFactDirty || outlineDraftDirty || replicaDraft?.dirty || routeSaving)) ||
     [...document.querySelectorAll('#workContent input, #workContent select, #workContent textarea')].some(hasEditedField) ||
     [...document.querySelectorAll('video, audio')].some(el=>!el.paused && !el.ended);
 }
@@ -1064,6 +1064,10 @@ let referenceRenderPending = false;
 let routeSaving = false;
 let breakdownEditMode = false;
 let breakdownMdMode = false;
+let bdFactFormOpen = false;
+let bdFactDirty = false;
+let bdSectionOpen = { t1: true, t2: false, t3: false, t4: false };
+let preservedCustomNotice = null;
 let refDrawerOpen = false;
 let workshopCandidateTab = 'preview';
 let workshopVersionDiff = null;
@@ -1123,24 +1127,97 @@ async function fetchReferenceBreakdown(file, { forceRefresh = false } = {}) {
   }
 }
 
+function toggleBdSection(key, open) {
+  bdSectionOpen[key] = Boolean(open);
+}
+
+function jumpToShotInBreakdown(shotId) {
+  const sid = String(shotId || '').trim().toUpperCase();
+  if (!sid) return;
+  bdSectionOpen.t2 = true;
+  const sec = document.querySelector('[data-bd-sec="t2"]');
+  if (sec && !sec.open) sec.open = true;
+  const cached = getCachedAnalysis(selectedRefFile);
+  const shot = (cached?.breakdown?.shots || []).find(s => String(s.shot_id || '').toUpperCase() === sid);
+  if (shot && shot.start_sec != null) seekReferenceVideo(Number(shot.start_sec) || 0);
+  const row = [...document.querySelectorAll('[data-bd-shot-id]')].find(el => String(el.dataset.bdShotId || '').toUpperCase() === sid);
+  if (row) {
+    document.querySelectorAll('.bd-shot-highlight').forEach(el => el.classList.remove('bd-shot-highlight'));
+    row.classList.add('bd-shot-highlight');
+    row.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  } else {
+    toast(`已定位镜号 ${sid}`);
+  }
+}
+
+async function confirmBreakdownFactsUi(file) {
+  if (!currentSlug || !file || isOffline()) return;
+  const note = byId('bdFactSupplementNote')?.value?.trim() || '';
+  if (!note) return toast('人工确认原片事实时必须填写具体补充事实说明');
+  const resolveConflict = Boolean(byId('bdFactResolveConflict')?.checked);
+  const markConfirmed = byId('bdFactMarkConfirmed') ? Boolean(byId('bdFactMarkConfirmed').checked) : true;
+  try {
+    const res = await readApi('/api/reference-breakdown-save', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project: currentSlug,
+        file,
+        action: 'confirm_facts',
+        supplement_note: note,
+        resolve_plot_conflict: resolveConflict,
+        mark_confirmed: markConfirmed,
+      }),
+    });
+    const cached = getCachedAnalysis(file) || {};
+    refAnalysisCache.set(analysisCacheKey(currentSlug, file), {
+      ...cached,
+      status: 'done',
+      breakdown: res.breakdown,
+      report: res.markdown,
+      markdown_diverged: false,
+      warning: '',
+      files: res.files,
+    });
+    bdFactDirty = false;
+    bdFactFormOpen = false;
+    toast('已记录人工补充事实并重新审计拆解报告');
+    await load(currentSlug);
+  } catch (err) {
+    toast(err.message || '人工事实确认失败');
+  }
+}
+
 async function saveBreakdownInlineEdits(file) {
   const cached = getCachedAnalysis(file);
   if (!cached?.breakdown) return;
   const next = JSON.parse(JSON.stringify(cached.breakdown));
-  const oneLiner = byId('bdEditOneLiner');
-  if (oneLiner) next.core_diagnosis.one_liner = oneLiner.value.trim();
-  const hook3s = byId('bdEditHook3s');
-  if (hook3s) next.core_diagnosis.hook_3s = hook3s.value.trim();
-  const ending = byId('bdEditEnding');
-  if (ending) next.core_diagnosis.ending_hook = ending.value.trim();
+  const coreFieldMap = {
+    bdEditOneLiner: 'one_liner',
+    bdEditDesire: 'protagonist_desire_obstacle',
+    bdEditPain: 'core_pain_point',
+    bdEditEmotionArc: 'emotion_arc',
+    bdEditConflict: 'core_conflict_mechanism',
+    bdEditHook3s: 'hook_3s',
+    bdEditClimax: 'climax_release_mechanism',
+    bdEditEnding: 'ending_hook',
+    bdEditAvStyle: 'overall_av_style',
+  };
+  for (const [id, key] of Object.entries(coreFieldMap)) {
+    const el = byId(id);
+    if (el) next.core_diagnosis[key] = el.value.trim();
+  }
   document.querySelectorAll('[data-bd-shot-row]').forEach(row => {
     const idx = Number(row.dataset.bdShotRow);
     if (!next.shots[idx]) return;
-    next.shots[idx].shot_size = row.querySelector('[data-field="shot_size"]')?.value?.trim() || next.shots[idx].shot_size;
-    next.shots[idx].camera_angle_move = row.querySelector('[data-field="camera_angle_move"]')?.value?.trim() || next.shots[idx].camera_angle_move;
-    next.shots[idx].visual_action = row.querySelector('[data-field="visual_action"]')?.value?.trim() || next.shots[idx].visual_action;
-    next.shots[idx].dialogue_or_caption = row.querySelector('[data-field="dialogue_or_caption"]')?.value?.trim() || next.shots[idx].dialogue_or_caption;
-    next.shots[idx].narrative_role = row.querySelector('[data-field="narrative_role"]')?.value?.trim() || next.shots[idx].narrative_role;
+    for (const field of [
+      'shot_size', 'camera_angle', 'composition', 'camera_movement', 'camera_angle_move',
+      'characters_in_frame', 'scene', 'visual_action', 'expression_micro_acting',
+      'dialogue', 'dialogue_or_caption', 'sound_evidence_source', 'narrative_role', 'emotional_effect',
+    ]) {
+      const input = row.querySelector(`[data-field="${field}"]`);
+      if (input && input.value.trim()) next.shots[idx][field] = input.value.trim();
+    }
   });
   try {
     const res = await readApi('/api/reference-breakdown-save', {
@@ -1153,6 +1230,8 @@ async function saveBreakdownInlineEdits(file) {
       status: 'done',
       breakdown: res.breakdown,
       report: res.markdown,
+      markdown_diverged: false,
+      warning: '',
       files: res.files,
     });
     breakdownEditMode = false;
@@ -1176,10 +1255,12 @@ async function saveBreakdownMarkdownEdit(file) {
     refAnalysisCache.set(analysisCacheKey(currentSlug, file), {
       ...cached,
       report: res.markdown,
+      markdown_diverged: Boolean(res.markdown_diverged),
+      warning: res.warning || '',
       files: res.files,
     });
     breakdownMdMode = false;
-    toast('Markdown 拉片报告已保存');
+    toast(res.markdown_diverged ? 'Markdown 已保存（注意：不会自动反向同步回结构化 JSON）' : 'Markdown 拉片报告已保存');
     await load(currentSlug);
   } catch (err) {
     toast(err.message || '保存失败');
@@ -1187,28 +1268,83 @@ async function saveBreakdownMarkdownEdit(file) {
 }
 
 let replicaDraft = null;
+function splitMultilineItems(text) {
+  return String(text || '').split(/\n|；|;/).map(s => s.trim()).filter(Boolean);
+}
 function referenceDraft(file) {
   if (replicaDraft?.file !== file || !replicaDraft?.dirty) {
     const previous = state.reference_replica?.source_file === file ? state.reference_replica : null;
     const free = state.script_workshop?.free_reference === file;
-    replicaDraft = {file, profile:previous?.enabled ? previous.profile : free ? 'free' : 'faithful',
-      note:previous?.note || '', overrides:{...previous?.overrides}, dirty:false};
+    replicaDraft = {
+      file,
+      profile: previous?.enabled ? previous.profile : free ? 'free' : 'faithful',
+      note: previous?.note || '',
+      overrides: { ...(previous?.overrides || {}) },
+      selected_direction_id: previous?.selected_direction_id || '',
+      decision_selections: JSON.parse(JSON.stringify(previous?.decision_selections || {})),
+      retained_functions: [...(previous?.retained_functions || [])],
+      dropped_functions: [...(previous?.dropped_functions || [])],
+      linkage_adjustments: [...(previous?.linkage_adjustments || [])],
+      dirty: false,
+    };
   }
   return replicaDraft;
 }
-const replicaFields = {repStyleOverride:'style_override', repActorSwap:'actor_swap', repSpaceSwap:'space_swap',
-  repPropSwap:'prop_swap', repDialoguePolicy:'dialogue_policy'};
+const replicaFields = {
+  repStyleOverride: 'style_override',
+  repActorSwap: 'actor_swap',
+  repSpaceSwap: 'space_swap',
+  repPropSwap: 'prop_swap',
+  repDialoguePolicy: 'dialogue_policy',
+};
 function captureReplicaDraft() {
   if (!replicaDraft || !byId('replicaPanel')) return;
   if (byId('repDirectorNote')) replicaDraft.note = byId('repDirectorNote').value;
-  for (const [id,key] of Object.entries(replicaFields)) {
+  for (const [id, key] of Object.entries(replicaFields)) {
     const field = byId(id);
     if (field) replicaDraft.overrides[key] = field.value;
   }
+  if (byId('repRetainedFunctions')) replicaDraft.retained_functions = splitMultilineItems(byId('repRetainedFunctions').value);
+  if (byId('repDroppedFunctions')) replicaDraft.dropped_functions = splitMultilineItems(byId('repDroppedFunctions').value);
+  if (byId('repLinkageAdjustments')) replicaDraft.linkage_adjustments = splitMultilineItems(byId('repLinkageAdjustments').value);
+  document.querySelectorAll('[data-decision-card]').forEach(card => {
+    const did = card.dataset.decisionCard;
+    if (!did) return;
+    const cur = replicaDraft.decision_selections[did] || {};
+    const actEl = card.querySelector('[data-dec-field="action"]');
+    const optEl = card.querySelector('[data-dec-field="selected_option_id"]');
+    const customEl = card.querySelector('[data-dec-field="custom_value"]');
+    const noteEl = card.querySelector('[data-dec-field="note"]');
+    replicaDraft.decision_selections[did] = {
+      action: actEl ? actEl.value : (cur.action || 'unconfirmed'),
+      selected_option_id: optEl ? optEl.value : (cur.selected_option_id || ''),
+      custom_value: customEl ? customEl.value : (cur.custom_value || ''),
+      note: noteEl ? noteEl.value : (cur.note || ''),
+    };
+  });
   replicaDraft.dirty = true;
 }
+function updateDecisionField(decisionId, field, value, rerender = false) {
+  const draft = referenceDraft(selectedRefFile);
+  captureReplicaDraft();
+  const cur = draft.decision_selections[decisionId] || { action: 'unconfirmed', selected_option_id: '', custom_value: '', note: '' };
+  cur[field] = value;
+  if (field === 'action' && value === 'option' && !cur.selected_option_id) {
+    const menu = getCachedAnalysis(selectedRefFile)?.breakdown?.adaptation_blueprint?.decision_menu || [];
+    const item = menu.find(m => m.decision_id === decisionId);
+    cur.selected_option_id = item?.options?.[0]?.option_id || '';
+  }
+  draft.decision_selections[decisionId] = cur;
+  draft.dirty = true;
+  if (rerender) renderScriptRoom();
+}
 function selectReferenceFile(file) {
-  if (selectedRefFile !== file) replicaDraft = null;
+  if (selectedRefFile !== file) {
+    replicaDraft = null;
+    preservedCustomNotice = null;
+    bdFactDirty = false;
+    bdFactFormOpen = false;
+  }
   selectedRefFile = file;
   breakdownEditMode = breakdownMdMode = false;
   scriptPage('breakdown');
@@ -1232,22 +1368,58 @@ async function chooseReferenceRoute(profile) {
     state.script_workshop = ws;
     if (state.reference_replica) state.reference_replica.enabled = false;
     replicaDraft = null;
+    preservedCustomNotice = null;
     refDrawerOpen = false;
     scriptPage('workshop',1);
     toast('已进入自由原创，原片可随时打开速查');
   } catch (err) { toast(err.message || '切换创作方式失败'); }
   finally { if (currentSlug === slug) routeSaving = false; }
 }
-function applyReferenceDirection(index) {
-  const direction = getCachedAnalysis(selectedRefFile)?.breakdown?.adaptation_blueprint?.directions?.[index];
-  if (!direction) return;
+async function applyReferenceDirection(indexOrId, overwriteCustom = false) {
+  const dirs = getCachedAnalysis(selectedRefFile)?.breakdown?.adaptation_blueprint?.directions || [];
+  const direction = typeof indexOrId === 'number' ? dirs[indexOrId] : dirs.find(d => d.id === indexOrId);
+  if (!direction || !currentSlug || isOffline()) return;
   captureReplicaDraft();
   const draft = referenceDraft(selectedRefFile);
-  if (direction.target_space) draft.overrides.space_swap = direction.target_space;
-  if (direction.core_prop) draft.overrides.prop_swap = direction.core_prop;
-  const idea = [direction.premise, direction.hook_idea, ...(direction.swap || [])].filter(Boolean).join('。');
-  if (idea && !draft.note.includes(idea)) draft.note = [draft.note,idea].filter(Boolean).join('\n');
-  renderScriptRoom();
+  try {
+    const res = await readApi('/api/reference-replica', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        project: currentSlug,
+        action: 'apply_direction',
+        reference: selectedRefFile,
+        direction_id: direction.id,
+        decision_selections: draft.decision_selections,
+        overwrite_custom: Boolean(overwriteCustom),
+      }),
+    });
+    draft.selected_direction_id = direction.id;
+    draft.decision_selections = res.decision_selections || draft.decision_selections;
+    if (direction.target_space && (overwriteCustom || !draft.overrides.space_swap)) draft.overrides.space_swap = direction.target_space;
+    if (direction.core_prop && (overwriteCustom || !draft.overrides.prop_swap)) draft.overrides.prop_swap = direction.core_prop;
+    if (direction.core_characters_relations && direction.core_characters_relations !== '未确认' && (overwriteCustom || !draft.overrides.actor_swap)) {
+      draft.overrides.actor_swap = direction.core_characters_relations;
+    }
+    if ((direction.inherited_mechanisms || []).length && (overwriteCustom || !draft.retained_functions.length)) {
+      draft.retained_functions = [...direction.inherited_mechanisms];
+    }
+    if ((direction.required_linkages || []).length && (overwriteCustom || !draft.linkage_adjustments.length)) {
+      draft.linkage_adjustments = [...direction.required_linkages];
+    }
+    draft.dirty = true;
+    const preserved = res.preserved_custom_ids || [];
+    if (preserved.length && !overwriteCustom) {
+      preservedCustomNotice = { directionId: direction.id, title: direction.title, ids: preserved };
+      toast(`已应用「${direction.title}」，并保护了 ${preserved.length} 项你的自定义内容`);
+    } else {
+      preservedCustomNotice = null;
+      toast(`已应用整体方向「${direction.title}」（待你审阅后显式确认）`);
+    }
+    renderScriptRoom();
+  } catch (err) {
+    toast(err.message || '应用整体方向失败');
+  }
 }
 let directorReplicaCompare = true;
 let directorReplicaRefId = '';
@@ -1289,54 +1461,82 @@ function findReplicaShot({ shotId = '', unitId = '', clipName = '', shotOrder = 
   return list[0] || null;
 }
 
-async function createReplicaFromBreakdown(file) {
-  if (!currentSlug || !file || isOffline()) return;
-  if (routeSaving || state.script_workshop?.active_job?.status === 'running') return;
+async function saveReplicaConfig(file, { confirm = false, goWorkshop = false } = {}) {
+  if (!currentSlug || !file || isOffline()) return null;
+  if (routeSaving || state.script_workshop?.active_job?.status === 'running') return null;
   const slug = currentSlug;
   captureReplicaDraft();
-  const {profile,note,overrides} = referenceDraft(file);
+  const draft = referenceDraft(file);
+  const { profile, note, overrides, selected_direction_id, decision_selections, retained_functions, dropped_functions, linkage_adjustments } = draft;
   routeSaving = true;
   try {
+    const action = confirm ? (goWorkshop ? 'generate' : 'confirm') : 'save_config';
     const res = await readApi('/api/reference-replica', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         project: currentSlug,
-        action: 'generate',
+        action,
+        confirm,
         reference: file,
         profile,
         note,
-        overrides: profile === 'reskin' ? overrides : {dialogue_policy:overrides.dialogue_policy || 'keep'},
+        selected_direction_id: profile === 'reskin' ? selected_direction_id : '',
+        decision_selections: profile === 'reskin' ? decision_selections : {},
+        retained_functions: profile === 'reskin' ? retained_functions : [],
+        dropped_functions: profile === 'reskin' ? dropped_functions : [],
+        linkage_adjustments: profile === 'reskin' ? linkage_adjustments : [],
+        overrides: profile === 'reskin' ? overrides : { dialogue_policy: overrides.dialogue_policy || 'keep' },
       }),
     });
-    if (currentSlug !== slug) return;
+    if (currentSlug !== slug) return null;
     state.reference_replica = res.replica;
     replicaDraft = null;
-    if (res.needs_agent_handoff) {
-      showHandoff(res.handoff_prompt);
-      toast('复刻要求已保存');
-    } else {
+    preservedCustomNotice = null;
+    if (confirm && profile === 'reskin' && goWorkshop) {
       scriptSubView = 'workshop';
-      toast('AI 助手正在撰写复刻剧本');
+      if (state.script_workshop) state.script_workshop.step = 2;
+      toast(res.message || '改编配置已确认，已进入 Step 2 故事蓝图');
+      await load(slug);
+      if (res.handoff_prompt) showHandoff(res.handoff_prompt);
+    } else if (res.needs_agent_handoff) {
+      toast(res.message || '复刻要求已保存');
+      await load(slug);
+      showHandoff(res.handoff_prompt);
+    } else {
+      toast(res.message || (confirm ? '改编配置已确认' : '改编配置已保存（尚未确认）'));
+      await load(slug);
     }
-    await load(slug);
+    return res;
   } catch (err) {
-    toast(err.message || '启动原片复刻失败');
-  } finally { if (currentSlug === slug) routeSaving = false; }
+    toast(err.message || '保存改编配置失败');
+    return null;
+  } finally {
+    if (currentSlug === slug) routeSaving = false;
+  }
+}
+
+async function createReplicaFromBreakdown(file) {
+  return saveReplicaConfig(file, { confirm: true, goWorkshop: true });
 }
 
 function renderActiveReplicaBanner() {
   const rep = activeReplica();
   if (!rep) return '';
   const locked = Boolean(state?.manifest?.project?.script_locked);
-  const label = rep.profile === 'reskin' ? '换设定复刻' : '原味复刻';
+  const label = rep.profile === 'reskin' ? '换设定与原创二创' : '原味高保真复刻';
+  const confirmedText = rep.is_confirmed_current ? '已确认生效' : '待创作者确认';
+  const dirText = rep.selected_direction_title ? ` · 方向：${rep.selected_direction_title}` : '';
   return `<div class="replica-banner">
     <div>
-      <strong>${esc(label)} · 参考原片 ${rep.shot_map?.length || 0} 镜</strong>
-      <div class="muted" style="font-size:12px">原片画面可在导演台并排对照。</div>
+      <strong>${esc(label)} · 参考原片 ${rep.shot_map?.length || 0} 镜${esc(dirText)}</strong>
+      <span class="pill ${rep.is_confirmed_current ? 'ok' : 'warn'}" style="margin-left:6px">${esc(confirmedText)}</span>
+      ${rep.is_report_stale ? '<span class="pill bad" style="margin-left:6px">拆解报告已更新 · 需复核</span>' : ''}
+      <div class="muted" style="font-size:12px">${rep.profile === 'reskin' ? '原创二创必经 Step 2 故事蓝图确认后再生成 Step 3 完整剧本。' : '原味复刻可直进 Step 3 撰写剧本，原片画面可在导演台并排对照。'}</div>
     </div>
     ${!isOffline() ? `<div class="toolbar">
-      ${!locked ? `<button type="button" onclick="copyText(state.reference_replica?.handoff_prompt || '', '已复制原片复刻撰写指令给对话中的 AI 助手')">复制给对话中的 AI 助手 撰写</button>` : ''}
+      ${!locked ? `<button type="button" onclick="scriptPage('breakdown')">回到改编工作台</button>` : ''}
+      ${!locked ? `<button type="button" onclick="copyText(state.reference_replica?.handoff_prompt || '', '已复制原片改编/复刻指令给对话中的 AI 助手')">复制 AI 交接指令</button>` : ''}
       ${!locked ? `<button type="button" onclick="chooseReferenceRoute('free')">退出复刻模式</button>` : ''}
     </div>` : ''}
   </div>`;
@@ -1357,29 +1557,191 @@ function renderCompactReplicaCompare(shot, label = '原片对照') {
   </div>`;
 }
 
+function renderLinkageCheckPanel(rep) {
+  if (!rep?.linkage_check) return '';
+  const mech = rep.linkage_check.mechanical || {};
+  const sem = rep.linkage_check.semantic_review || {};
+  const conflicts = mech.conflicts || [];
+  const warnings = mech.warnings || [];
+  const semConflicts = sem.conflicts || [];
+  const semDims = sem.dimensions || [];
+  return `<div class="bd-evidence-card" id="replicaLinkageBox">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong>改编联动检查（机械确定性校验 + AI 9 维语义联动审核）</strong>
+      <span class="pills">
+        <span class="pill ${conflicts.length ? 'bad' : 'ok'}">硬冲突 ${conflicts.length}</span>
+        <span class="pill ${warnings.length ? 'warn' : 'ok'}">机械提醒 ${warnings.length}</span>
+        <span class="pill ${sem.status === 'conflicts_found' ? 'bad' : sem.status === 'passed' ? 'ok' : 'info'}">语义联动：${esc(sem.status === 'pending' ? '待审核' : sem.status === 'passed' ? '已通过' : sem.status === 'conflicts_found' ? '发现冲突' : '已审阅')}${sem.stale ? '（已过期）' : ''}</span>
+      </span>
+    </div>
+    ${conflicts.length ? `<div class="bd-warning-bar danger"><strong>以下硬性联动冲突将阻断确认：</strong>${conflicts.map(c => `<div>• [${esc(c.decision_id || c.code)}] ${esc(c.message)}</div>`).join('')}</div>` : ''}
+    ${warnings.length ? `<div class="bd-warning-bar"><strong>机械校验提醒：</strong>${warnings.map(w => `<div>• [${esc(w.decision_id || w.code)}] ${esc(w.message)}</div>`).join('')}</div>` : ''}
+    ${sem.status && sem.status !== 'pending' ? `<div style="display:grid;gap:6px;font-size:12.5px">
+      <div><strong>AI 9 维语义联动摘要：</strong>${esc(sem.summary || '已记录逐项语义检查')}</div>
+      <div class="muted">${esc(sem.context_disclosure || '')}${sem.stale ? ' · 当前配置或报告已变更，建议重新执行语义联动审核。' : ''}</div>
+      ${semConflicts.length ? `<div class="bd-warning-bar">${semConflicts.map(c => `<div>• <b>${esc(c.decision_id || c.dimension)}</b>：${esc(c.issue)}${c.minimal_fix ? ` → 建议：${esc(c.minimal_fix)}` : ''}</div>`).join('')}</div>` : ''}
+      ${semDims.length ? `<details><summary class="muted" style="cursor:pointer">查看 9 维语义联动明细（${semDims.length} 项）</summary>
+        <div class="ws-semantic-grid" style="margin-top:8px">${semDims.map(d => `<div class="ws-semantic-card ${esc(d.verdict || 'warn')}">
+          <div style="display:flex;justify-content:space-between;gap:6px"><strong>${esc(d.label || d.id)}</strong><span class="pill ${d.verdict === 'pass' ? 'ok' : d.verdict === 'fail' ? 'bad' : 'warn'}">${esc(d.verdict)}</span></div>
+          <div>${esc(d.analysis || '')}</div>
+          ${d.minimal_fix ? `<div class="muted">最小修正：${esc(d.minimal_fix)}</div>` : ''}
+        </div>`).join('')}</div>
+      </details>` : ''}
+    </div>` : `<div class="muted" style="font-size:12px">机械校验已实时运行；如需 AI 对人物动机、道具闭环与情绪逻辑做 9 维深度联动审核，可在对话中保存联动检查记录（不会覆盖你的选项）。</div>`}
+    <div class="ws-disclaimer">${esc(mech.disclaimer || '程序机械联动校验仅能发现结构冲突与缺失，无法替代剧作语义审核。')}</div>
+  </div>`;
+}
+
 function renderReplicaPanel(file, bd) {
-  if (isOffline() || state.manifest.project.script_locked) return '';
+  if (isOffline()) return '';
+  const locked = Boolean(state.manifest.project.script_locked);
+  const savedRep = state.reference_replica?.source_file === file ? state.reference_replica : null;
+  if (locked) {
+    if (!savedRep) return '';
+    return `<section class="card" id="replicaPanel">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <h3>改编与复刻配置（已锁本只读）</h3>
+        <span class="pill ok">${savedRep.profile === 'reskin' ? '原创二创' : '原味复刻'} · 已锁本保护</span>
+      </div>
+      <p class="muted" style="margin:0;font-size:12.5px">当前剧目已锁本，原片复刻/改编配置为只读留档，不会覆盖已锁定的剧本正文。</p>
+      ${savedRep.selected_direction_title ? `<div style="font-size:13px"><strong>已选方向：</strong>${esc(savedRep.selected_direction_title)}</div>` : ''}
+      ${savedRep.note ? `<div style="font-size:13px"><strong>导演说明：</strong>${esc(savedRep.note)}</div>` : ''}
+    </section>`;
+  }
   const draft = referenceDraft(file);
-  const choices = [['faithful','原味复刻','沿用原片的人物气质、场面与节奏'],
-    ['reskin','换设定复刻','保留镜头节奏，换人物、场景或道具'], ['free','自由原创','把原片留作参考，从自己的点子开始']];
+  const choices = [
+    ['faithful', '原味高保真复刻', '沿用原片人物气质、场面与节奏，确认后直进 Step 3 写剧本'],
+    ['reskin', '换设定与原创二创', '保留爆款骨架、逐项改编，必须显式确认并经 Step 2 故事蓝图审核'],
+    ['free', '自由原创', '仅把原片留作速查参考，从自己的原创点子开始'],
+  ];
   const reskin = draft.profile === 'reskin';
   const dirs = bd.adaptation_blueprint?.directions || [];
-  const names = {repStyleOverride:'新画风',repActorSwap:'替换角色',repSpaceSwap:'替换场景',repPropSwap:'替换道具'};
-  return `<section class="card" id="replicaPanel"><h3>这部片子怎么写？</h3>
-    <div class="route-choice-grid" role="group" aria-label="创作方式">${choices.map(([profile,label,hint])=>
+  const menu = bd.adaptation_blueprint?.decision_menu || [];
+  const names = { repStyleOverride: '新画风', repActorSwap: '替换角色', repSpaceSwap: '替换场景', repPropSwap: '替换道具' };
+  const compLabels = [
+    ['emotional_resonance', '情绪共鸣强度'],
+    ['mechanism_inheritance', '爆款机制继承'],
+    ['originality_space', '原创差异空间'],
+    ['plot_coherence', '剧情逻辑自洽'],
+    ['ai_production_difficulty', 'AI 制片难度'],
+    ['recommendation_summary', '综合推荐说明'],
+  ];
+  const attrClass = t => t === 'core_narrative_function' ? 'core' : t === 'replaceable_surface' ? 'swap' : t === 'enhanceable_amplifiable' ? 'enhance' : '';
+  const hasMechConflicts = Boolean(savedRep?.linkage_check?.mechanical?.conflicts?.length) && !draft.dirty;
+
+  const directionsHtml = reskin && dirs.length ? `<div style="display:grid;gap:8px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong>整体改编方向（${dirs.length} 套 · 6 维定性比较）</strong>
+      <span class="muted" style="font-size:12px">一键应用默认保护你已手写的自定义项，不会静默覆盖</span>
+    </div>
+    ${preservedCustomNotice ? `<div class="bd-info-bar">
+      <div>已应用方向「${esc(preservedCustomNotice.title)}」，并保留了你的 ${preservedCustomNotice.ids.length} 项自定义修改（${esc(preservedCustomNotice.ids.join('、'))}）。</div>
+      <div class="toolbar">
+        <button type="button" onclick="applyReferenceDirection('${esc(preservedCustomNotice.directionId)}', true)">确认用方向预设覆盖这些自定义项</button>
+        <button type="button" onclick="preservedCustomNotice=null;renderScriptRoom()">保持我的自定义项</button>
+      </div>
+    </div>` : ''}
+    <div class="adapt-dir-grid">${dirs.map((d, i) => {
+      const comp = d.comparison || {};
+      const selected = draft.selected_direction_id === d.id;
+      return `<div class="adapt-dir-card ${selected ? 'selected' : ''}">
+        <div style="display:flex;justify-content:space-between;align-items:start;gap:8px">
+          <strong>${esc(d.id || 'DIR-' + (i + 1))} · ${esc(d.title || '方案 ' + (i + 1))}</strong>
+          ${selected ? '<span class="pill info">当前方向</span>' : ''}
+        </div>
+        <div style="font-size:12.5px">${esc(d.one_line_new_story || d.premise || '—')}</div>
+        ${d.core_characters_relations && d.core_characters_relations !== '未确认' ? `<div class="muted" style="font-size:12px">人物关系：${esc(d.core_characters_relations)}</div>` : ''}
+        ${d.emotional_outlet && d.emotional_outlet !== '未确认' ? `<div class="muted" style="font-size:12px">情绪出口：${esc(d.emotional_outlet)}</div>` : ''}
+        <div class="adapt-comp-grid">${compLabels.map(([k, lbl]) => `<div class="adapt-comp-row"><b>${lbl}</b><span>${esc(comp[k] || '未确认')}</span></div>`).join('')}</div>
+        <div class="toolbar" style="margin-top:auto">
+          <button type="button" data-direction="${i}" onclick="applyReferenceDirection('${esc(d.id)}', false)">${selected ? '重新应用此方向（保护自定义）' : '一键应用此方向'}</button>
+        </div>
+      </div>`;
+    }).join('')}</div>
+  </div>` : '';
+
+  const decisionMenuHtml = reskin && menu.length ? `<div style="display:grid;gap:8px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong>逐项二创改编决策（${menu.length} 项）</strong>
+      <span class="muted" style="font-size:12px">AI 推荐仅供决策参考，绝不自动确认；每项可保留、采纳备选、自定义或按权限删除</span>
+    </div>
+    <div class="adapt-decision-list">${menu.map(item => {
+      const sel = draft.decision_selections[item.decision_id] || { action: 'unconfirmed', selected_option_id: '', custom_value: '', note: '' };
+      const opts = item.options || [];
+      const recOpt = opts.find(o => o.option_id === item.ai_recommended_option);
+      const canDel = item.can_delete !== false && item.attribute_type !== 'core_narrative_function';
+      return `<div class="adapt-decision-card" data-decision-card="${esc(item.decision_id)}">
+        <div class="adapt-decision-head">
+          <div>
+            <strong>${esc(item.decision_id)} · ${esc(item.dimension)}${item.sub_dimension ? ' / ' + esc(item.sub_dimension) : ''}</strong>
+            <span class="adapt-attr-pill ${attrClass(item.attribute_type)}" style="margin-left:6px">${esc(item.attribute_label || item.attribute_type || '可调整')}</span>
+          </div>
+          <span class="muted" style="font-size:11.5px">
+            ${(item.linked_elements || []).length ? '关联要素：' + esc(item.linked_elements.join('、')) : ''}
+            ${(item.linked_beats || []).length ? ' · 关联节拍：' + esc(item.linked_beats.join('、')) : ''}
+          </span>
+        </div>
+        <div style="font-size:12.5px"><span class="muted">原片设定：</span>${esc(item.original_setting || '未确认')}</div>
+        ${item.ai_recommended_option ? `<div class="adapt-ai-rec"><strong>AI 推荐（未自动确认）：</strong>${esc(item.ai_recommended_option)}${recOpt ? ' · ' + esc(recOpt.label) : ''}${item.ai_recommendation_reason ? ' — ' + esc(item.ai_recommendation_reason) : ''}</div>` : ''}
+        ${(item.linkage_rules || []).length ? `<div class="muted" style="font-size:11.5px">联动提醒：${esc(item.linkage_rules.join('；'))}</div>` : ''}
+        <div class="adapt-decision-controls">
+          <select data-dec-field="action" aria-label="${esc(item.decision_id)} 决策方式" onchange="updateDecisionField('${esc(item.decision_id)}','action',this.value,true)">
+            <option value="unconfirmed" ${sel.action === 'unconfirmed' ? 'selected' : ''}>待创作者确认</option>
+            <option value="keep" ${sel.action === 'keep' ? 'selected' : ''}>保留原片设定</option>
+            ${opts.length ? `<option value="option" ${sel.action === 'option' ? 'selected' : ''}>采纳 AI 备选方案</option>` : ''}
+            <option value="custom" ${sel.action === 'custom' ? 'selected' : ''}>创作者自定义输入</option>
+            <option value="delete" ${sel.action === 'delete' ? 'selected' : ''} ${canDel ? '' : 'disabled'}>${canDel ? '删除该设定' : '不可删除（核心叙事功能）'}</option>
+          </select>
+          <div style="display:grid;gap:6px">
+            ${sel.action === 'option' && opts.length ? `<select data-dec-field="selected_option_id" onchange="updateDecisionField('${esc(item.decision_id)}','selected_option_id',this.value,false)">
+              ${opts.map(o => `<option value="${esc(o.option_id)}" ${sel.selected_option_id === o.option_id ? 'selected' : ''}>${esc(o.option_id)} · ${esc(o.label)}${o.detail ? ' — ' + esc(o.detail) : ''}</option>`).join('')}
+            </select>` : ''}
+            ${sel.action === 'custom' ? `<input data-dec-field="custom_value" value="${esc(sel.custom_value || '')}" placeholder="输入你的原创设定（将完整继承到蓝图与剧本）" oninput="updateDecisionField('${esc(item.decision_id)}','custom_value',this.value,false)">` : ''}
+            <input data-dec-field="note" value="${esc(sel.note || '')}" placeholder="该项补充备注或联动说明（可选）" oninput="updateDecisionField('${esc(item.decision_id)}','note',this.value,false)">
+          </div>
+        </div>
+      </div>`;
+    }).join('')}</div>
+  </div>` : '';
+
+  return `<section class="card" id="replicaPanel" style="display:grid;gap:12px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <h3>改编决策工作台 · 这部片子怎么写？</h3>
+      <span class="pills">
+        ${savedRep ? `<span class="pill ${savedRep.is_confirmed_current ? 'ok' : 'warn'}">${savedRep.is_confirmed_current ? '当前配置已确认' : '已保存 · 待显式确认'}</span>` : '<span class="pill">未配置</span>'}
+        ${savedRep?.config_version ? `<span class="pill">配置 ${esc(savedRep.config_version)}</span>` : ''}
+        ${draft.dirty ? '<span class="pill warn">有未保存修改</span>' : ''}
+      </span>
+    </div>
+    ${savedRep?.is_report_stale ? `<div class="bd-warning-bar danger"><strong>下游过期提醒：</strong>原片拆解报告已更新（最新 ${esc(savedRep.current_report_version || '')}，配置基于旧版 ${esc(savedRep.report_version || '')}），请复核各项设置后重新保存并确认。</div>` : ''}
+    <div class="route-choice-grid" role="group" aria-label="创作方式">${choices.map(([profile, label, hint]) =>
       `<button type="button" data-route="${profile}" aria-pressed="${draft.profile === profile}" onclick="chooseReferenceRoute(this.dataset.route)">
         <strong>${label}</strong><small>${hint}</small></button>`).join('')}</div>
-    ${draft.profile === 'free' ? '<button onclick="chooseReferenceRoute(\'free\')">打开原创简报</button>' : `
-    ${reskin && dirs.length ? `<div class="toolbar"><span class="muted">一键填入灵感</span>${dirs.map((d,i)=>
-      `<button type="button" data-direction="${i}" onclick="applyReferenceDirection(${i})">${esc(d.title || '方案 '+(i+1))}</button>`).join('')}</div>` : ''}
-    <label class="ws-field">导演微调说明<textarea id="repDirectorNote" rows="2" placeholder="写下你想保留或调整的细节">${esc(draft.note)}</textarea></label>
-    ${reskin ? `<div class="ws-form-grid">${Object.entries(names).map(([id,label])=>
-      `<label class="ws-field">${label}<input id="${id}" value="${esc(draft.overrides[replicaFields[id]] || '')}"></label>`).join('')}</div>` : ''}
-    <label class="ws-field">新剧本里的角色怎么说话？<select id="repDialoguePolicy" aria-describedby="repDialogueHelp" onchange="byId('repDialogueHelp').textContent=dialogueHelp[this.value]">
-      ${[['keep','保留原意和停顿'],['rewrite_same_beat','按新人物重写对白'],['silent','全片无人物对白']].map(([v,label])=>
+    ${draft.profile === 'free' ? `<div class="toolbar"><button type="button" onclick="chooseReferenceRoute('free')">进入自由原创简报</button></div>` : `
+    ${directionsHtml}
+    ${decisionMenuHtml}
+    ${reskin ? `<div class="ws-form-grid">
+      <label class="ws-field">明确保留的功能/机制（换行或分号分隔）<textarea id="repRetainedFunctions" rows="2" placeholder="例如：保留前3秒视觉反差；保留沉默留白余韵" oninput="captureReplicaDraft()">${esc((draft.retained_functions || []).join('\n'))}</textarea></label>
+      <label class="ws-field">主动放弃的功能/元素（可选）<textarea id="repDroppedFunctions" rows="2" placeholder="例如：去掉多余围观群演" oninput="captureReplicaDraft()">${esc((draft.dropped_functions || []).join('\n'))}</textarea></label>
+      <label class="ws-field">联动调整说明（改一项后的同步调整）<textarea id="repLinkageAdjustments" rows="2" placeholder="例如：将核心道具换成旧饭盒后，同步调整第2幕触碰动作与台词" oninput="captureReplicaDraft()">${esc((draft.linkage_adjustments || []).join('\n'))}</textarea></label>
+    </div>
+    <div class="ws-form-grid">${Object.entries(names).map(([id, label]) =>
+      `<label class="ws-field">${label}<input id="${id}" value="${esc(draft.overrides[replicaFields[id]] || '')}" oninput="captureReplicaDraft()"></label>`).join('')}</div>` : ''}
+    <label class="ws-field">导演补充说明<textarea id="repDirectorNote" rows="2" placeholder="写下你想保留或调整的整体要求" oninput="captureReplicaDraft()">${esc(draft.note)}</textarea></label>
+    <label class="ws-field">新剧本里的角色怎么说话？<select id="repDialoguePolicy" aria-describedby="repDialogueHelp" onchange="captureReplicaDraft();byId('repDialogueHelp').textContent=dialogueHelp[this.value]">
+      ${[['keep', '保留原意和停顿'], ['rewrite_same_beat', '按新人物重写对白'], ['silent', '全片无人物对白']].map(([v, label]) =>
         `<option value="${v}" ${(draft.overrides.dialogue_policy || 'keep') === v ? 'selected' : ''}>${label}</option>`).join('')}
-    </select></label><small id="repDialogueHelp" class="muted">${esc(dialogueHelp[draft.overrides.dialogue_policy || 'keep'])}</small><div class="toolbar"><button type="button" onclick="createReplicaFromBreakdown(selectedRefFile)" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>保存要求并交给 AI 助手</button></div>`}
-    </section>`;
+    </select></label><small id="repDialogueHelp" class="muted">${esc(dialogueHelp[draft.overrides.dialogue_policy || 'keep'])}</small>
+    ${savedRep ? renderLinkageCheckPanel(savedRep) : ''}
+    <div class="toolbar">
+      ${reskin ? `
+        <button type="button" id="saveReplicaDraftBtn" onclick="saveReplicaConfig(selectedRefFile, { confirm: false })" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>保存改编配置（暂不确认）</button>
+        <button type="button" id="confirmReplicaBtn" class="primary" onclick="saveReplicaConfig(selectedRefFile, { confirm: true, goWorkshop: true })" ${state.script_workshop?.active_job?.status === 'running' || hasMechConflicts ? 'disabled' : ''}>确认改编配置并进入 Step 2 故事蓝图</button>
+      ` : `
+        <button type="button" class="primary" onclick="createReplicaFromBreakdown(selectedRefFile)" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>确认原味复刻并交给 AI 助手（直进 Step 3）</button>
+      `}
+    </div>`}
+  </section>`;
 }
 
 const dialogueHelp = {
@@ -1569,12 +1931,22 @@ async function readScriptVersion() {
 }
 
 const scriptChecks = {
-  MISSING_FIXED_STYLE:'用一句话写清全片的画面风格。', MISSING_ASSET_STYLE:'补充角色和道具底图的风格。',
-  MISSING_CAST:'写下主要人物和他们说话的特点。', MISSING_SPACE:'写明故事发生的主要场景。',
-  MISSING_SCRIPT_BEATS:'补充本幕的开场、转折与收尾。', MISSING_ADAPTATION_TABLE:'补充哪些原片节奏会保留、哪些内容会改编。'
+  MISSING_FIXED_STYLE: '用一句话写清全片的画面风格。',
+  MISSING_ASSET_STYLE: '补充角色和道具底图的风格。',
+  MISSING_CAST: '写下主要人物和他们说话的特点。',
+  MISSING_SPACE: '写明故事发生的主要场景。',
+  MISSING_SCRIPT_BEATS: '补充本幕的开场、转折与收尾。',
+  MISSING_ADAPTATION_TABLE: '补充第 4 章参考视频改编对照与确认记录。',
+  DUPLICATE_ENTITY_ID: '第 2 章存在重复的人物、空间或道具编号，请去重。',
+  PRELOCK_STORYBOARD_LEAK: '锁本前严禁在剧本中提前编写新片逐镜分镜编号或镜组时长。',
+  PRELOCK_PROMPT_LEAK: '锁本前严禁在剧本中提前生成生图或视频提示词及模型参考指令。',
+  ADAPTATION_CONFIG_UNCONFIRMED: '入口 A 原创二创的改编配置尚未由创作者显式确认。',
+  REPORT_VERSION_MISMATCH: '原片拆解报告已更新，请先核对并重新确认改编配置。',
+  LINKAGE_CONFLICT_UNRESOLVED: '改编配置存在未解决的硬性联动冲突，请先修正。',
+  BLUEPRINT_UNCONFIRMED: '入口 A 原创二创必须先确认 Step 2 故事蓝图，严禁绕过蓝图锁本。',
 };
-function scriptCheckMessage(item) { return scriptChecks[item.code] || item.message; }
-function renderQaBanner(qa, title = '剧本检查') {
+function scriptCheckMessage(item) { return item.message || scriptChecks[item.code] || item.code; }
+function renderQaBanner(qa, title = '剧本机械体检') {
   if (!qa) return '';
   const p0 = qa.p0 || [];
   const p1 = qa.p1 || [];
@@ -1582,18 +1954,29 @@ function renderQaBanner(qa, title = '剧本检查') {
   const stats = qa.stats || {};
   return `<div class="ws-qa-box ${cls}">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-      <strong>${esc(title)} · ${qa.ok ? '关键内容齐全' : `存在 ${p0.length} 项待补齐`}</strong>
+      <strong>${esc(title)} · ${qa.ok ? '机械必检通过' : `存在 ${p0.length} 项 P0 阻断`}</strong>
       <span class="pills">
-        <span class="pill ${qa.ok ? 'ok' : 'bad'}">必补 ${p0.length}</span>
-        <span class="pill ${p1.length ? 'warn' : 'ok'}">建议 ${p1.length}</span>
+        <span class="pill ${qa.ok ? 'ok' : 'bad'}">P0 阻断 ${p0.length}</span>
+        <span class="pill ${p1.length ? 'warn' : 'ok'}">P1 建议 ${p1.length}</span>
         ${stats.actors ? `<span class="pill">角色 ${stats.actors}</span>` : ''}
         ${stats.spaces ? `<span class="pill">空间 ${stats.spaces}</span>` : ''}
         ${stats.props ? `<span class="pill">道具 ${stats.props}</span>` : ''}
       </span>
     </div>
-    ${p0.map(item => `<div class="bad" style="font-size:13px">• ${esc(scriptCheckMessage(item))}</div>`).join('')}
+    ${p0.map(item => `<div class="bad" style="font-size:13px">• [${esc(item.code || 'P0')}] ${esc(scriptCheckMessage(item))}</div>`).join('')}
     ${p1.map(item => `<div class="muted" style="font-size:12.5px">• [制片建议] ${esc(item.message)}</div>`).join('')}
+    ${qa.mechanical_disclaimer ? `<div class="ws-disclaimer">${esc(qa.mechanical_disclaimer)}</div>` : ''}
   </div>`;
+}
+
+function renderShotChips(shotIds) {
+  const list = Array.isArray(shotIds) ? shotIds.filter(Boolean) : [];
+  if (!list.length) return '<span class="muted">—</span>';
+  return list.map(sid => `<button type="button" class="bd-shot-chip" onclick="jumpToShotInBreakdown('${esc(sid)}')">${esc(sid)}</button>`).join('');
+}
+
+function coverageLabel(val) {
+  return { yes: '已覆盖', partial: '部分覆盖', no: '未覆盖', unconfirmed: '未确认' }[val] || String(val || '未确认');
 }
 
 function renderBreakdownRoom() {
@@ -1604,6 +1987,7 @@ function renderBreakdownRoom() {
   }
   const activeVid = refVids.find(v => v.file === selectedRefFile) || null;
   const analysis = activeVid ? getCachedAnalysis(activeVid.file) : null;
+  const summary = activeVid ? (summaries[activeVid.file] || {}) : {};
   const evidence = analysis?.evidence || null;
   const bd = analysis?.breakdown || null;
   const status = analysis?.status || (activeVid ? 'loading' : 'idle');
@@ -1612,7 +1996,9 @@ function renderBreakdownRoom() {
   const selectorHtml = `<div class="ref-selector-bar">
     ${refVids.map(v => {
       const sum = summaries[v.file] || {};
-      const badge = sum.has_breakdown ? ` · ${sum.shot_count || 0}镜已拆` : (sum.has_evidence ? ` · ${sum.shot_count || 0}镜待拆` : '');
+      const badge = sum.has_breakdown
+        ? ` · ${sum.shot_count || 0}镜 · ${sum.review_status_label || '已拆'}`
+        : (sum.has_evidence ? ` · ${sum.shot_count || 0}镜待拆` : '');
       return `<button type="button" class="ref-pill-btn ${v.file === activeVid.file ? 'active' : ''}" data-reference="${esc(v.file)}" onclick="selectReferenceFile(this.dataset.reference)">${esc(v.name)}<small class="muted">${esc(badge)}</small></button>`;
     }).join('')}
   </div>`;
@@ -1627,11 +2013,16 @@ function renderBreakdownRoom() {
         ? `<video id="refMainPlayer" controls playsinline preload="metadata" style="width:100%;max-height:260px;background:#000;border-radius:8px" src="${fileUrl(activeVid.file)}"></video>`
         : `<div class="muted" style="padding:12px;border:1px solid var(--line);border-radius:8px">当前视频不可播，可对照右侧逐镜拉片记录。</div>`}
       <div class="muted" style="font-size:12px">${esc(activeVid.name)} ${activeVid.size_bytes ? '· ' + formatBytes(activeVid.size_bytes) : ''} · ${esc(tsLabel)}</div>
+      ${bd ? `<div class="pills">
+        <span class="pill info">${esc(bd.schema_version || '2.0')}</span>
+        ${bd.report_version ? `<span class="pill">版本 ${esc(bd.report_version)}</span>` : ''}
+        <span class="pill ${bd.validation?.evidence_complete ? 'ok' : 'warn'}">${esc(bd.review_status_label || summary.review_status_label || '待审阅')}</span>
+      </div>` : ''}
       ${!isOffline() ? `
         <div class="toolbar">
           <button type="button" class="btn-accent" onclick="showHandoff(getCachedAnalysis(selectedRefFile)?.handoff_prompt || computeNextStep().prompt)">交给 AI 助手拆解</button>
         </div>
-        <p class="muted" style="font-size:12.5px;margin:0" role="status">${esc(bd ? '已同步对话 AI 落盘的拆解报告，可直接行内微调或选方向复刻。' : status === 'loading' ? '正在读取拆解记录…' : '请在对话中发给 AI 直接观看听审并落盘拆解报告，暗房会自动刷新。')}</p>
+        <p class="muted" style="font-size:12.5px;margin:0" role="status">${esc(bd ? '已同步拆解报告。点击任意镜号或时间码可直接跳播原片；支持四表折叠审阅、结构化纠错与人工事实确认。' : status === 'loading' ? '正在读取拆解记录…' : '请在对话中发给 AI 直接观看听审并落盘 V2.1 四表拆解报告，暗房会自动刷新。')}</p>
       ` : ''}
     </div>
   </aside>`;
@@ -1639,27 +2030,50 @@ function renderBreakdownRoom() {
   let rightMain = '';
   if (bd) {
     const core = bd.core_diagnosis || {};
+    const cov = core.evidence_coverage || {};
+    const val = bd.validation || {};
     const beats = bd.beats || [];
     const shots = bd.shots || [];
     const dna = bd.visual_dna_and_subtraction || {};
+    const elements = dna.story_elements || [];
     const stats = dna.editing_stats || {};
+    const adapt = bd.adaptation_blueprint || {};
+    const dirs = adapt.directions || [];
+    const menu = adapt.decision_menu || [];
+    const mdDiverged = Boolean(analysis?.markdown_diverged || summary.markdown_diverged);
+    const mdWarning = analysis?.warning || 'Markdown 拉片报告已被手工编辑，与结构化 JSON 已分叉；手工编辑 Markdown 不会自动反向同步回结构化 JSON 或改编工作台。';
+    const isLegacyV20 = Boolean(summary.is_legacy_v20 || String(bd.schema_version || '2.0') < '2.1');
 
-    const topTools = `<div class="card" style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
-      <div>
-        <strong>参考片拆解笔记</strong>
-        <div class="muted">${shots.length} 个镜头 · ${beats.length} 个节拍</div>
+    const topTools = `<div class="card" style="display:grid;gap:10px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap">
+        <div>
+          <strong>参考片 V2.1 四表拆解报告</strong>
+          <div class="muted" style="font-size:12.5px">${beats.length} 节拍 · ${shots.length} 镜头 · ${elements.length} 故事要素 · ${dirs.length} 套方向 / ${menu.length} 项改编决策</div>
+        </div>
+        <div class="toolbar">
+          <span class="pill ${val.structural_valid !== false ? 'ok' : 'bad'}">${val.structural_valid !== false ? '结构校验通过' : '结构待补齐'}</span>
+          <span class="pill ${val.evidence_complete ? 'ok' : 'warn'}">${val.evidence_complete ? '证据完整' : '证据受限/待确认'}</span>
+          ${!isOffline() ? `<button type="button" onclick="breakdownMdMode=false;breakdownEditMode=!breakdownEditMode;if(breakdownEditMode){bdSectionOpen.t1=true;bdSectionOpen.t2=true;}renderScriptRoom()">${breakdownEditMode ? '取消结构化纠错' : '结构化行内纠错'}</button>` : ''}
+          ${!isOffline() && breakdownEditMode ? `<button type="button" class="btn-ok" onclick="saveBreakdownInlineEdits(selectedRefFile)">保存结构化修订</button>` : ''}
+          ${!isOffline() ? `<button type="button" onclick="breakdownEditMode=false;breakdownMdMode=!breakdownMdMode;renderScriptRoom()">${breakdownMdMode ? '返回四表视图' : '编辑 Markdown 原文'}</button>` : ''}
+          <button type="button" onclick="copyText(getCachedAnalysis(selectedRefFile)?.report || '', '已复制完整 Markdown 拉片报告')">复制报告</button>
+        </div>
       </div>
-      <div class="toolbar">
-        ${!isOffline() ? `<button type="button" onclick="breakdownMdMode=false;breakdownEditMode=!breakdownEditMode;renderScriptRoom()">${breakdownEditMode ? '取消行内编辑' : '行内编辑逐镜表'}</button>` : ''}
-        ${!isOffline() && breakdownEditMode ? `<button type="button" class="btn-ok" onclick="saveBreakdownInlineEdits(selectedRefFile)">保存拉片修订</button>` : ''}
-        ${!isOffline() ? `<button type="button" onclick="breakdownEditMode=false;breakdownMdMode=!breakdownMdMode;renderScriptRoom()">${breakdownMdMode ? '返回可视化视图' : '编辑 Markdown 原文'}</button>` : ''}
-        <button type="button" onclick="copyText(getCachedAnalysis(selectedRefFile)?.report || '', '已复制完整 Markdown 拉片报告')">复制报告</button>
-      </div>
+      ${isLegacyV20 ? `<div class="bd-info-bar"><strong>V2.0 历史报告兼容视图：</strong>该拆解为 V2.0 旧结构，缺失的新增 V2.1 字段已以占位符安全展示；可随时交由 AI 重新拆解升级至 V2.1。</div>` : ''}
+      ${mdDiverged ? `<div class="bd-warning-bar" id="bdMdDivergedBanner"><strong>Markdown 与结构化 JSON 已分叉：</strong>${esc(mdWarning)}</div>` : ''}
+      ${(() => {
+        const allIssues = [...(val.structural_issues || []), ...(val.evidence_issues || [])];
+        const errs = allIssues.filter(i => i.severity === 'error');
+        const warns = allIssues.filter(i => i.severity !== 'error');
+        return (errs.length ? `<div class="bd-warning-bar danger"><strong>拆解审计阻断/待确认项：</strong>${errs.map(i => `<div>• [${esc(i.code)}] ${esc(i.message)}</div>`).join('')}</div>` : '')
+          + (warns.length ? `<div class="bd-warning-bar"><strong>审计提示：</strong>${warns.map(i => `<div>• [${esc(i.code)}] ${esc(i.message)}</div>`).join('')}</div>` : '');
+      })()}
     </div>`;
 
     if (breakdownMdMode) {
       rightMain = `${topTools}<div class="card" style="display:grid;gap:10px">
         <h3><span>编辑 Markdown 拉片报告</span></h3>
+        <div class="bd-warning-bar"><strong>同步边界提醒：</strong>直接编辑 Markdown 仅更新阅读用 `.md` 文件，<strong>不会自动反向同步</strong>到结构化 JSON、四表可视化或改编决策工作台。如需让修订生效于下游改编，请返回使用「结构化行内纠错」。</div>
         <textarea id="bdMdEditor" class="script-editor" style="min-height:460px">${esc(analysis?.report || '')}</textarea>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <button type="button" onclick="breakdownMdMode=false;renderScriptRoom()">取消</button>
@@ -1667,76 +2081,193 @@ function renderBreakdownRoom() {
         </div>
       </div>`;
     } else {
-      const m1 = `<div class="card" style="display:grid;gap:8px">
-        <h3><span>1. 一句话片核与爆款诊断</span><span class="pill info">${esc(tsLabel)}</span></h3>
-        ${breakdownEditMode
-          ? `<div class="ws-field"><label>一句话故事核</label><input id="bdEditOneLiner" value="${esc(core.one_liner || '')}"></div>
-             <div class="ws-field"><label>黄金 3 秒双钩</label><input id="bdEditHook3s" value="${esc(core.hook_3s || '')}"></div>
-             <div class="ws-field"><label>结尾收束 / 悬念</label><input id="bdEditEnding" value="${esc(core.ending_hook || '')}"></div>`
-          : `<p><strong>一句话片核：</strong>${esc(core.one_liner || '—')}</p>
-             <p><strong>情绪主线：</strong>${esc(core.emotion_arc || '—')}</p>
-             <p><strong>黄金 3 秒双钩：</strong>${esc(core.hook_3s || '—')}</p>
-             ${(core.twist_points || []).length ? `<div><strong>关键反转点：</strong><ul>${core.twist_points.map(t => `<li>${esc(t)}</li>`).join('')}</ul></div>` : ''}
-             <p><strong>结尾机制：</strong>${esc(core.ending_hook || '—')}</p>`}
-        <p class="muted" style="font-size:12px">证据边界：${esc(core.evidence_boundary || '严格区分画面证据与推测')}</p>
-      </div>`;
-
-      const m2 = `<div class="card" style="display:grid;gap:10px">
-        <h3><span>2. 叙事节奏</span><span class="pill">${beats.length} 个节拍</span></h3>
-        <div class="bd-beat-grid">${beats.map(b => `<div class="bd-beat-card">
-          <div style="display:flex;justify-content:space-between;gap:6px;align-items:center">
-            <strong>${esc(b.beat_id)} · ${esc(b.phase)}</strong>
-            <span class="pill">${esc(b.time_range || (b.shot_ids || []).join('–'))}</span>
-          </div>
-          <div style="font-size:13px">${esc(b.function || '')}</div>
-          ${b.pacing_note ? `<div class="muted" style="font-size:12px">节奏：${esc(b.pacing_note)}</div>` : ''}
-          ${b.adaptable_slot ? `<div style="font-size:12px;color:#93c5fd">可替换槽位：${esc(b.adaptable_slot)}</div>` : ''}
-        </div>`).join('') || '<p class="muted">暂无节拍数据</p>'}</div>
-      </div>`;
-
-      const m3 = `<div class="card" style="display:grid;gap:10px">
-        <h3><span>3. 逐镜拉片工作表（点击缩略图放大 · 点击时间码跳播）</span><span class="pill">${shots.length} 镜</span></h3>
-        <div class="bd-shot-table-wrap"><table class="bd-shot-table">
-          <thead><tr><th>镜头与帧</th><th>时间码</th><th>景别 / 机位运镜</th><th>画面与动作（证据）</th><th>台词 / 字幕</th><th>叙事与情绪作用</th></tr></thead>
-          <tbody>${shots.map((s, idx) => `<tr data-bd-shot-row="${idx}">
-            <td>
-              <div style="font-weight:600;margin-bottom:4px">${esc(s.shot_id)}</div>
-              ${s.frame_file ? `<img class="bd-shot-thumb" loading="lazy" src="${esc(fileUrl(s.frame_file))}" alt="${esc(s.shot_id)}" data-zoom-src="${esc(fileUrl(s.frame_file))}" data-zoom-caption="${esc(s.shot_id)} (${Number(s.start_sec || 0).toFixed(2)}s–${Number(s.end_sec || 0).toFixed(2)}s)" onclick="openZoomEl(this)">` : '<span class="muted">无帧</span>'}
-            </td>
-            <td>
-              <button type="button" class="bd-tc-btn" onclick="seekReferenceVideo(${Number(s.start_sec || 0)})">${Number(s.start_sec || 0).toFixed(1)}s–${Number(s.end_sec || 0).toFixed(1)}s</button>
-              <div class="muted" style="font-size:11.5px;margin-top:4px">${Number(s.duration_sec || 0).toFixed(1)} 秒</div>
-            </td>
-            <td>${breakdownEditMode
-              ? `<input class="bd-shot-input" style="min-height:30px;margin-bottom:4px" data-field="shot_size" value="${esc(s.shot_size || '')}"><input class="bd-shot-input" style="min-height:30px" data-field="camera_angle_move" value="${esc(s.camera_angle_move || '')}">`
-              : `<strong>${esc(s.shot_size || '—')}</strong><div class="muted">${esc(s.camera_angle_move || '—')}</div>`}</td>
-            <td>${breakdownEditMode ? `<textarea class="bd-shot-input" data-field="visual_action">${esc(s.visual_action || '')}</textarea>` : esc(s.visual_action || '—')}</td>
-            <td>${breakdownEditMode ? `<textarea class="bd-shot-input" data-field="dialogue_or_caption">${esc(s.dialogue_or_caption || '')}</textarea>` : esc(s.dialogue_or_caption || '—')}</td>
-            <td>${breakdownEditMode ? `<textarea class="bd-shot-input" data-field="narrative_role">${esc(s.narrative_role || '')}</textarea>` : esc(s.narrative_role || '—')}</td>
-          </tr>`).join('')}</tbody>
-        </table></div>
-      </div>`;
-
-      const m4 = `<div class="card" style="display:grid;gap:8px">
-        <h3><span>4. 画面、声音与拍摄建议</span></h3>
-        <div class="bd-kpi-grid">
-          <div class="bd-kpi"><small>总镜头数</small><strong>${stats.shot_count ?? shots.length} 镜</strong></div>
-          <div class="bd-kpi"><small>平均镜长</small><strong>${stats.avg_shot_sec ?? '—'}s</strong></div>
-          <div class="bd-kpi"><small>最快切点</small><strong>${stats.fastest_shot_sec ?? '—'}s</strong></div>
-          <div class="bd-kpi"><small>前 10 秒密度</small><strong>${stats.first_10s_shot_count ?? '—'} 镜</strong></div>
-          <div class="bd-kpi"><small>原片角色 / 场景</small><strong>${dna.original_actor_count ?? '—'} 人 / ${dna.original_space_count ?? '—'} 景</strong></div>
+      const evidenceCard = `<div class="bd-evidence-card" id="bdEvidenceCard">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+          <strong>证据覆盖诚实声明与人工事实确认</strong>
+          <span class="pills">
+            <span class="pill ${cov.full_video_read === 'yes' ? 'ok' : 'warn'}">整片观看：${esc(coverageLabel(cov.full_video_read))}</span>
+            <span class="pill ${cov.audio_listened === 'yes' ? 'ok' : 'warn'}">声音听辨：${esc(coverageLabel(cov.audio_listened))}</span>
+            <span class="pill ${cov.subtitle_or_transcript_available === 'yes' ? 'ok' : 'warn'}">逐字稿/字幕：${esc(coverageLabel(cov.subtitle_or_transcript_available))}</span>
+            <span class="pill ${cov.creator_fact_confirmed ? 'ok' : (cov.missing_affects_core_plot ? 'bad' : 'info')}">${cov.creator_fact_confirmed ? '创作者已确认事实' : (cov.missing_affects_core_plot ? '核心证据缺失 · 需人工补充' : '无需额外补证')}</span>
+          </span>
         </div>
-        <p><strong>光影与色彩：</strong>${esc(dna.lighting_and_color || '—')}</p>
-        <p><strong>构图与质感：</strong>${esc(dna.composition_and_texture || '—')}</p>
-        ${(dna.ai_subtraction_advice || []).length ? `<div><strong>AI 制片减法建议：</strong><ul>${dna.ai_subtraction_advice.map(a => `<li>${esc(a)}</li>`).join('')}</ul></div>` : ''}
+        <div class="muted" style="font-size:12px">证据边界：${esc(core.evidence_boundary || '严格区分直接观察、实际听辨、字幕/转写与推断')}</div>
+        ${(cov.unconfirmed_items || []).length ? `<div style="font-size:12.5px"><strong>未确认/缺失项清单：</strong>${esc(cov.unconfirmed_items.join('；'))}</div>` : ''}
+        ${cov.has_unresolved_plot_conflict ? `<div class="bd-warning-bar danger"><strong>未解决剧情冲突：</strong>${esc(cov.unresolved_conflict_note || '请创作者核对原片后补充事实确认。')}</div>` : ''}
+        ${cov.creator_fact_confirmation_invalidated ? `<div class="bd-warning-bar"><strong>先前的人工事实确认已失效：</strong>原片核心诊断或镜头事实发生实质变更，请复核并重新确认。</div>` : ''}
+        ${cov.creator_supplement_note ? `<div style="font-size:12.5px"><strong>创作者已补充事实：</strong>${esc(cov.creator_supplement_note)} ${cov.creator_fact_confirmed_at ? `<span class="muted">(${esc(cov.creator_fact_confirmed_at.slice(0, 16).replace('T', ' '))})</span>` : ''}</div>` : ''}
+        ${!isOffline() ? `<div class="toolbar">
+          <button type="button" id="toggleFactConfirmBtn" onclick="bdFactFormOpen=!bdFactFormOpen;if(!bdFactFormOpen)bdFactDirty=false;renderScriptRoom()">${bdFactFormOpen ? '收起人工事实确认' : (cov.creator_fact_confirmed ? '更新人工补充事实' : '人工补充原片事实并确认')}</button>
+        </div>` : ''}
+        ${!isOffline() && bdFactFormOpen ? `<div id="bdFactConfirmForm" style="display:grid;gap:8px;padding-top:6px;border-top:1px solid var(--line)">
+          <label class="ws-field">补充原片关键事实（必填，如缺失的对白、音效、隐藏人物关系或冲突裁定）
+            <textarea id="bdFactSupplementNote" rows="3" placeholder="例如：已亲耳核对 00:18 对白为“别回头”，画面外母亲轻咳声触发反转…" oninput="bdFactDirty=true">${esc(cov.creator_supplement_note || '')}</textarea>
+          </label>
+          <div style="display:flex;gap:14px;flex-wrap:wrap;font-size:12.5px">
+            ${cov.has_unresolved_plot_conflict ? `<label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="bdFactResolveConflict" checked onchange="bdFactDirty=true">同时标记上述剧情冲突已由创作者裁定解决</label>` : ''}
+            <label style="display:flex;align-items:center;gap:6px"><input type="checkbox" id="bdFactMarkConfirmed" checked onchange="bdFactDirty=true">确认当前原片事实无误并刷新审计状态</label>
+          </div>
+          <div class="toolbar">
+            <button type="button" class="btn-ok" id="submitFactConfirmBtn" onclick="confirmBreakdownFactsUi(selectedRefFile)">提交人工事实确认</button>
+            <button type="button" onclick="bdFactFormOpen=false;bdFactDirty=false;renderScriptRoom()">取消</button>
+          </div>
+        </div>` : ''}
       </div>`;
 
-      rightMain = renderReplicaPanel(activeVid.file, bd) + topTools + m1 + m2 + m3 + m4;
+      const diagItems = [
+        ['一句话片核', core.one_liner, 'bdEditOneLiner'],
+        ['主角欲望与阻碍', core.protagonist_desire_obstacle, 'bdEditDesire'],
+        ['核心痛点 / 情绪钩', core.core_pain_point, 'bdEditPain'],
+        ['情绪主线弧光', core.emotion_arc, 'bdEditEmotionArc'],
+        ['核心冲突机制', core.core_conflict_mechanism, 'bdEditConflict'],
+        ['黄金 3 秒双钩', core.hook_3s, 'bdEditHook3s'],
+        ['高潮释放机制', core.climax_release_mechanism, 'bdEditClimax'],
+        ['结尾收束 / 悬念', core.ending_hook, 'bdEditEnding'],
+        ['整体视听风格', core.overall_av_style, 'bdEditAvStyle'],
+      ];
+
+      const table1 = `<details class="bd-table-section" data-bd-sec="t1" ${bdSectionOpen.t1 ? 'open' : ''} ontoggle="toggleBdSection('t1',this.open)">
+        <summary><span>表 1 · 爆款机制与节拍表（全片诊断 + 证据确认 + ${beats.length} 节拍）</span><span class="pill">${beats.length} 节拍</span></summary>
+        <div class="bd-table-body">
+          ${evidenceCard}
+          ${breakdownEditMode
+            ? `<div class="ws-form-grid">${diagItems.map(([lbl, v, id]) => `<div class="ws-field"><label for="${id}">${lbl}</label><input id="${id}" value="${esc(v || '')}"></div>`).join('')}</div>`
+            : `<div class="bd-diag-grid">${diagItems.map(([lbl, v]) => `<div class="bd-diag-item"><small>${lbl}</small><div>${esc(v || '未确认')}</div></div>`).join('')}
+               ${core.target_audience_inference ? `<div class="bd-diag-item"><small>目标受众推断</small><div>${esc(core.target_audience_inference)}</div></div>` : ''}
+               ${(core.twist_points || []).length ? `<div class="bd-diag-item"><small>关键反转点</small><div>${esc(core.twist_points.join('；'))}</div></div>` : ''}
+              </div>`}
+          <div class="bd-data-table-wrap"><table class="bd-data-table">
+            <thead><tr><th>节拍 / 阶段</th><th>时间码与镜号</th><th>剧情事件与信息增量</th><th>角色与观众情绪</th><th>留存机制与功能</th><th>删掉损失 / 可改编槽位</th></tr></thead>
+            <tbody>${beats.map(b => `<tr>
+              <td><strong>${esc(b.beat_id)}</strong><div class="muted">${esc(b.phase || '')}</div></td>
+              <td><div>${esc(b.time_range || '—')}</div><div>${renderShotChips(b.shot_ids)}</div></td>
+              <td><div>${esc(b.plot_event || b.function || '—')}</div>${b.info_delta ? `<div class="muted">信息增量：${esc(b.info_delta)}</div>` : ''}${b.knowledge_gap ? `<div class="muted">认知差：${esc(b.knowledge_gap)}</div>` : ''}</td>
+              <td>${b.character_emotion ? `<div>角色：${esc(b.character_emotion)}</div>` : ''}${b.audience_cognition_emotion ? `<div>观众：${esc(b.audience_cognition_emotion)}</div>` : ''}${b.emotion_driver ? `<div class="muted">驱动：${esc(b.emotion_driver)}</div>` : ''}</td>
+              <td>${(b.retention_mechanisms || []).length ? `<div>${esc(b.retention_mechanisms.join('、'))}</div>` : ''}<div>${esc(b.function || '—')}</div>${b.pacing_note ? `<div class="muted">节奏：${esc(b.pacing_note)}</div>` : ''}</td>
+              <td>${b.if_removed_loss ? `<div>删掉损失：${esc(b.if_removed_loss)}</div>` : ''}${b.inherit_guidance ? `<div class="muted">继承建议：${esc(b.inherit_guidance)}</div>` : ''}${b.adaptable_slot ? `<div style="color:#93c5fd">可改槽位：${esc(b.adaptable_slot)}</div>` : ''}</td>
+            </tr>`).join('') || '<tr><td colspan="6" class="muted">暂无节拍数据</td></tr>'}</tbody>
+          </table></div>
+        </div>
+      </details>`;
+
+      const table2 = `<details class="bd-table-section" data-bd-sec="t2" ${bdSectionOpen.t2 ? 'open' : ''} ontoggle="toggleBdSection('t2',this.open)">
+        <summary><span>表 2 · 逐镜视听拉片表（5 组栏位 · 点击时间码跳播 · 支持结构化纠错）</span><span class="pill">${shots.length} 镜</span></summary>
+        <div class="bd-table-body">
+          <div class="bd-data-table-wrap"><table class="bd-data-table">
+            <thead><tr><th>1. 镜号 / 帧与时间码</th><th>2. 摄影语言</th><th>3. 画面与表演</th><th>4. 对白与声音</th><th>5. 剪辑与叙事</th></tr></thead>
+            <tbody>${shots.map((s, idx) => `<tr data-bd-shot-row="${idx}" data-bd-shot-id="${esc(s.shot_id)}">
+              <td style="min-width:118px">
+                <div style="font-weight:600;margin-bottom:4px">${esc(s.shot_id)}</div>
+                ${s.frame_file ? `<img class="bd-shot-thumb" loading="lazy" src="${esc(fileUrl(s.frame_file))}" alt="${esc(s.shot_id)}" data-zoom-src="${esc(fileUrl(s.frame_file))}" data-zoom-caption="${esc(s.shot_id)} (${Number(s.start_sec || 0).toFixed(2)}s–${Number(s.end_sec || 0).toFixed(2)}s)" onclick="openZoomEl(this)">` : '<span class="muted">无抽帧</span>'}
+                <div style="margin-top:5px"><button type="button" class="bd-tc-btn" onclick="seekReferenceVideo(${Number(s.start_sec || 0)})">${Number(s.start_sec || 0).toFixed(1)}s–${Number(s.end_sec || 0).toFixed(1)}s</button></div>
+                <div class="muted" style="font-size:11px;margin-top:3px">${Number(s.duration_sec || 0).toFixed(1)}s · ${esc(s.timecode_status || 'confirmed')}</div>
+              </td>
+              <td style="min-width:155px">${breakdownEditMode
+                ? `<input class="bd-shot-input" style="min-height:28px;margin-bottom:4px" data-field="shot_size" placeholder="景别" value="${esc(s.shot_size || '')}">
+                   <input class="bd-shot-input" style="min-height:28px;margin-bottom:4px" data-field="camera_angle" placeholder="机位角度" value="${esc(s.camera_angle || '')}">
+                   <input class="bd-shot-input" style="min-height:28px;margin-bottom:4px" data-field="composition" placeholder="构图" value="${esc(s.composition || '')}">
+                   <input class="bd-shot-input" style="min-height:28px" data-field="camera_movement" placeholder="运镜" value="${esc(s.camera_movement || '')}">`
+                : `<div class="bd-kv-list">
+                    <span><b>景别：</b>${esc(s.shot_size || '未确认')}</span>
+                    <span><b>机位：</b>${esc(s.camera_angle || '未确认')}</span>
+                    <span><b>构图：</b>${esc(s.composition || '未确认')}</span>
+                    <span><b>运镜：</b>${esc(s.camera_movement || s.camera_angle_move || '未确认')}</span>
+                  </div>`}</td>
+              <td style="min-width:210px">${breakdownEditMode
+                ? `<input class="bd-shot-input" style="min-height:28px;margin-bottom:4px" data-field="characters_in_frame" placeholder="出场人物" value="${esc(s.characters_in_frame || '')}">
+                   <input class="bd-shot-input" style="min-height:28px;margin-bottom:4px" data-field="scene" placeholder="场景" value="${esc(s.scene || '')}">
+                   <textarea class="bd-shot-input" data-field="visual_action" placeholder="动作事件">${esc(s.visual_action || '')}</textarea>
+                   <input class="bd-shot-input" style="min-height:28px;margin-top:4px" data-field="expression_micro_acting" placeholder="表情��表演" value="${esc(s.expression_micro_acting || '')}">`
+                : `<div class="bd-kv-list">
+                    <span><b>人物：</b>${esc(s.characters_in_frame || '未确认')}</span>
+                    <span><b>场景：</b>${esc(s.scene || '未确认')}</span>
+                    <span><b>动作：</b>${esc(s.visual_action || '未确认')}</span>
+                    ${s.expression_micro_acting && s.expression_micro_acting !== '未确认' ? `<span><b>微表演：</b>${esc(s.expression_micro_acting)}</span>` : ''}
+                    ${s.props_state && s.props_state !== '未确认' ? `<span><b>道具状态：</b>${esc(s.props_state)}</span>` : ''}
+                    ${s.eyeline_interaction && s.eyeline_interaction !== '未确认' ? `<span><b>视线互动：</b>${esc(s.eyeline_interaction)}</span>` : ''}
+                  </div>`}</td>
+              <td style="min-width:190px">${breakdownEditMode
+                ? `<textarea class="bd-shot-input" data-field="dialogue_or_caption" placeholder="对白/字幕">${esc(s.dialogue_or_caption || s.dialogue || '')}</textarea>
+                   <input class="bd-shot-input" style="min-height:28px;margin-top:4px" data-field="sound_evidence_source" placeholder="声音证据来源" value="${esc(s.sound_evidence_source || '')}">`
+                : `<div class="bd-kv-list">
+                    ${s.speaker && s.speaker !== '未确认' ? `<span><b>说话人：</b>${esc(s.speaker)}</span>` : ''}
+                    <span><b>对白/字幕：</b>${esc(s.dialogue_or_caption || s.dialogue || '未确认')}</span>
+                    ${s.ambient_sound && s.ambient_sound !== '未确认' ? `<span><b>环境音：</b>${esc(s.ambient_sound)}</span>` : ''}
+                    ${s.sfx && s.sfx !== '未确认' ? `<span><b>音效：</b>${esc(s.sfx)}</span>` : ''}
+                    ${s.music && s.music !== '未确认' ? `<span><b>音乐：</b>${esc(s.music)}</span>` : ''}
+                    ${s.silence_pause && s.silence_pause !== '未确认' ? `<span><b>停顿/静音：</b>${esc(s.silence_pause)}</span>` : ''}
+                    <span class="muted"><b>声源证据：</b>${esc(s.sound_evidence_source || '未确认')}</span>
+                  </div>`}</td>
+              <td style="min-width:170px">${breakdownEditMode
+                ? `<textarea class="bd-shot-input" data-field="narrative_role" placeholder="叙事作用">${esc(s.narrative_role || '')}</textarea>
+                   <input class="bd-shot-input" style="min-height:28px;margin-top:4px" data-field="emotional_effect" placeholder="情绪效果" value="${esc(s.emotional_effect || '')}">`
+                : `<div class="bd-kv-list">
+                    ${s.transition && s.transition !== '未确认' ? `<span><b>转场：</b>${esc(s.transition)}</span>` : ''}
+                    ${s.sound_bridge && s.sound_bridge !== '未确认' ? `<span><b>声桥：</b>${esc(s.sound_bridge)}</span>` : ''}
+                    <span><b>情绪效果：</b>${esc(s.emotional_effect || '未确认')}</span>
+                    <span><b>叙事作用：</b>${esc(s.narrative_role || '未确认')}</span>
+                    <span class="muted"><b>画面证据：</b>${esc(s.evidence_source || '未确认')}</span>
+                  </div>`}</td>
+            </tr>`).join('')}</tbody>
+          </table></div>
+        </div>
+      </details>`;
+
+      const table3 = `<details class="bd-table-section" data-bd-sec="t3" ${bdSectionOpen.t3 ? 'open' : ''} ontoggle="toggleBdSection('t3',this.open)">
+        <summary><span>表 3 · 原片故事要素清单与视听基因（点击关联镜号跳播定位）</span><span class="pill">${elements.length} 要素</span></summary>
+        <div class="bd-table-body">
+          <div class="bd-kpi-grid">
+            <div class="bd-kpi"><small>总镜头数</small><strong>${stats.shot_count ?? shots.length} 镜</strong></div>
+            <div class="bd-kpi"><small>平均镜长</small><strong>${stats.avg_shot_sec ?? '—'}s</strong></div>
+            <div class="bd-kpi"><small>最快切点</small><strong>${stats.fastest_shot_sec ?? '—'}s</strong></div>
+            <div class="bd-kpi"><small>前 10 秒密度</small><strong>${stats.first_10s_shot_count ?? '—'} 镜</strong></div>
+            <div class="bd-kpi"><small>原片角色 / 场景</small><strong>${dna.original_actor_count ?? '—'} 人 / ${dna.original_space_count ?? '—'} 景</strong></div>
+          </div>
+          <div class="bd-diag-grid">
+            <div class="bd-diag-item"><small>光影与色彩</small><div>${esc(dna.lighting_and_color || '—')}</div></div>
+            <div class="bd-diag-item"><small>构图与质感</small><div>${esc(dna.composition_and_texture || '—')}</div></div>
+          </div>
+          ${(dna.ai_subtraction_advice || []).length ? `<div class="bd-diag-item"><small>AI 制片减法建议</small><ul style="margin:4px 0 0;padding-left:18px">${dna.ai_subtraction_advice.map(a => `<li>${esc(a)}</li>`).join('')}</ul></div>` : ''}
+          <div class="bd-data-table-wrap"><table class="bd-data-table">
+            <thead><tr><th>编号 / 类别</th><th>要素名称</th><th>核心特征</th><th>故事作用</th><th>关联镜号 / 时间码</th><th>证据属性</th></tr></thead>
+            <tbody>${elements.map(el => `<tr>
+              <td><strong>${esc(el.element_id)}</strong><div class="muted">${esc(el.category || '')}</div></td>
+              <td><strong>${esc(el.name || '—')}</strong></td>
+              <td>${esc(el.key_traits || '未确认')}${el.details && Object.keys(el.details).length ? `<div class="muted" style="margin-top:4px;font-size:11.5px">${Object.entries(el.details).map(([k, v]) => `${esc(k)}：${esc(v)}`).join(' · ')}</div>` : ''}</td>
+              <td>${esc(el.story_function || '未确认')}</td>
+              <td><div>${renderShotChips(el.evidence_shots)}</div>${(el.timecodes || []).length ? `<div class="muted" style="font-size:11.5px">${esc(el.timecodes.join('、'))}</div>` : ''}</td>
+              <td><span class="pill ${el.is_inferred ? 'warn' : 'ok'}">${el.is_inferred ? '分析推断' : '直接证据'}</span>${el.inference_note ? `<div class="muted" style="font-size:11.5px;margin-top:3px">${esc(el.inference_note)}</div>` : ''}</td>
+            </tr>`).join('') || '<tr><td colspan="6" class="muted">��前拆解未提供表 3 故事要素清单（V2.0 兼容或待补齐）。</td></tr>'}</tbody>
+          </table></div>
+        </div>
+      </details>`;
+
+      const table4 = `<details class="bd-table-section" data-bd-sec="t4" ${bdSectionOpen.t4 ? 'open' : ''} ontoggle="toggleBdSection('t4',this.open)">
+        <summary><span>表 4 · 二创改编决策表总览（只读参考 · 实操选择见上方改编决策工作台）</span><span class="pill">${dirs.length} 方向 / ${menu.length} 项</span></summary>
+        <div class="bd-table-body">
+          <div class="bd-diag-grid">
+            <div class="bd-diag-item"><small>建议保留的爆款骨架</small><div>${esc((adapt.keep_skeleton || []).join('；') || '—')}</div></div>
+            <div class="bd-diag-item"><small>优先原创替换维度</small><div>${esc((adapt.swap_dimensions || []).join('；') || '—')}</div></div>
+          </div>
+          <div class="bd-data-table-wrap"><table class="bd-data-table">
+            <thead><tr><th>决策项 / 属性</th><th>原片设定</th><th>AI 备选方案（不自动确认）</th><th>AI 推荐与理由</th><th>联动规则</th></tr></thead>
+            <tbody>${menu.map(item => `<tr>
+              <td><strong>${esc(item.decision_id)} · ${esc(item.dimension)}</strong>${item.sub_dimension ? `<div class="muted">${esc(item.sub_dimension)}</div>` : ''}<div style="margin-top:4px"><span class="adapt-attr-pill">${esc(item.attribute_label || item.attribute_type)}</span></div></td>
+              <td>${esc(item.original_setting || '未确认')}</td>
+              <td>${(item.options || []).map(o => `<div><b>${esc(o.option_id)}</b> ${esc(o.label)}${o.detail ? `<span class="muted"> — ${esc(o.detail)}</span>` : ''}</div>`).join('') || '<span class="muted">由创作者自定义</span>'}</td>
+              <td>${item.ai_recommended_option ? `<strong>${esc(item.ai_recommended_option)}</strong><div class="muted">${esc(item.ai_recommendation_reason || '')}</div>` : '<span class="muted">—</span>'}</td>
+              <td>${esc((item.linkage_rules || []).join('；') || '—')}</td>
+            </tr>`).join('') || '<tr><td colspan="5" class="muted">暂无表 4 改编决策菜单。</td></tr>'}</tbody>
+          </table></div>
+        </div>
+      </details>`;
+
+      rightMain = renderReplicaPanel(activeVid.file, bd) + topTools + table1 + table2 + table3 + table4;
     }
   } else if (evidence) {
     rightMain = `<div class="card" style="display:grid;gap:12px">
       <h3><span>镜头证据包已就绪 · 等待模型拉片</span><span class="pill ok">${evidence.shots?.length || 0} 个真实切镜</span></h3>
-      <p class="muted">已提取镜头画面与声音线索，可以交给 AI 助手整理拆解笔记。</p>
+      <p class="muted">已提取镜头画面与声音线索，可以交给 AI 助手整理 V2.1 四表拆解报告。</p>
       <div class="bd-frame-strip">${(evidence.shots || []).map(s => `<div class="bd-frame-chip">
         <img loading="lazy" src="${esc(fileUrl(s.frame_file))}" alt="${esc(s.shot_id)}" data-zoom-src="${esc(fileUrl(s.frame_file))}" data-zoom-caption="${esc(s.shot_id)} (${Number(s.start_sec).toFixed(2)}s–${Number(s.end_sec).toFixed(2)}s)" onclick="openZoomEl(this)">
         <div style="display:flex;justify-content:space-between;align-items:center;font-size:12px">
@@ -1747,13 +2278,13 @@ function renderBreakdownRoom() {
     </div>`;
   } else if (analysis?.legacy_report && analysis?.report) {
     rightMain = `<div class="card" style="display:grid;gap:10px">
-      <h3><span>历史自由格式拉片报告（1.0 兼容视图）</span><span class="pill warn">点击左侧「重新结构化拆解」升级 2.0</span></h3>
+      <h3><span>历史自由格式拉片报告（1.0 兼容视图）</span><span class="pill warn">交给 AI 重新拆解升级 V2.1</span></h3>
       <div class="md-doc">${renderMarkdown(analysis.report)}</div>
     </div>`;
   } else {
     rightMain = `<div class="card" style="display:grid;gap:10px">
       <h3><span>尚未拆解这条对标原片</span></h3>
-      <p class="muted">参考片已入库。点击左侧「交给 AI 助手拆解」复制指令，由对话 AI 直接观看听审并落盘拆解报告，暗房会自动刷新展示。</p>
+      <p class="muted">参考片已入库。点击左侧「交给 AI 助手拆解」复制指令，由对话 AI 直接观看听审并落盘 V2.1 四表拆解报告，暗房会自动刷新展示。</p>
       ${(state.contact_sheets || []).length ? `<div><strong>已有接触表参考：</strong><div class="mood-strip" style="margin-top:8px">${state.contact_sheets.map(x => `<div class="mood-item" style="min-width:140px"><img src="${fileUrl(x.file)}" alt="${esc(x.name)}" data-zoom-src="${esc(fileUrl(x.file))}" data-zoom-caption="接触表 · ${esc(x.name)}" onclick="openZoomEl(this)"><div class="muted">${esc(x.name)}</div></div>`).join('')}</div></div>` : ''}
     </div>`;
   }
@@ -1764,7 +2295,7 @@ function renderBreakdownRoom() {
 function renderReferenceQuickDrawer() {
   const refVids = state.reference_videos || [];
   const ws = state.script_workshop || {};
-  const refFile = ws.brief?.reference_file || selectedRefFile || refVids[0]?.file || '';
+  const refFile = ws.brief?.reference_file || activeReplica()?.source_file || selectedRefFile || refVids[0]?.file || '';
   if (!refFile) return '<aside class="ws-drawer"><div class="card"><p class="muted">本剧目暂未上传对标原片。</p></div></aside>';
   const cached = getCachedAnalysis(refFile);
   if (!cached && !isOffline()) fetchReferenceBreakdown(refFile);
@@ -1772,19 +2303,26 @@ function renderReferenceQuickDrawer() {
   if (!bd) {
     return `<aside class="ws-drawer"><div class="card">
       <h3><span>原片速查抽屉</span><button type="button" onclick="refDrawerOpen=false;renderScriptRoom()">收起</button></h3>
-      <p class="muted">尚未完成 <code>${esc(refFile.split('/').pop())}</code> 的 2.0 结构化拉片。</p>
+      <p class="muted">尚未完成 <code>${esc(refFile.split('/').pop())}</code> 的结构化拆解。</p>
       <button type="button" data-reference="${esc(refFile)}" onclick="selectReferenceFile(this.dataset.reference)">前往对标拉片室</button>
     </div></aside>`;
   }
+  const elements = bd.visual_dna_and_subtraction?.story_elements || [];
   return `<aside class="ws-drawer">
     <div class="card" style="display:grid;gap:10px">
       <h3><span>原片速查 · ${esc(refFile.split('/').pop())}</span><button type="button" onclick="refDrawerOpen=false;renderScriptRoom()">收起</button></h3>
       <div style="font-size:13px"><strong>片核：</strong>${esc(bd.core_diagnosis?.one_liner || '—')}</div>
       <div style="font-size:12.5px"><strong>3 秒钩子：</strong>${esc(bd.core_diagnosis?.hook_3s || '—')}</div>
+      ${elements.length ? `<div><strong style="font-size:12.5px">原片故事要素（${elements.length}）</strong>
+        ${elements.slice(0, 10).map(el => `<div style="border-top:1px solid var(--line);padding:5px 0;font-size:12px">
+          <b>${esc(el.element_id)} ${esc(el.name)}</b> <span class="muted">${esc(el.category)}</span>
+          <div>${esc(el.story_function || el.key_traits || '')}</div>
+        </div>`).join('')}
+      </div>` : ''}
       <div><strong style="font-size:12.5px">节拍骨架</strong>
         ${(bd.beats || []).map(b => `<div style="border-top:1px solid var(--line);padding:6px 0;font-size:12px">
           <b>${esc(b.beat_id)} ${esc(b.phase)}</b> <span class="muted">${esc(b.time_range || '')}</span>
-          <div>${esc(b.function || '')}</div>
+          <div>${esc(b.function || b.plot_event || '')}</div>
           ${b.adaptable_slot ? `<div style="color:#93c5fd">可换：${esc(b.adaptable_slot)}</div>` : ''}
         </div>`).join('')}
       </div>
@@ -1895,22 +2433,105 @@ function createBlankOutline() {
   renderScriptRoom();
   byId('olLogline')?.focus({preventScroll:true});
 }
+function renderStalenessBanner(ws) {
+  const st = ws?.staleness;
+  if (!st || !st.has_stale) return '';
+  return `<div class="bd-warning-bar ${st.locked_protected ? '' : 'danger'}" id="wsStalenessBanner">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong>上游变更 / 下游过期提示</strong>
+      ${st.locked_protected ? '<span class="pill ok">已锁本保护 · 不会覆盖或自动解锁</span>' : '<span class="pill warn">绝不静默覆盖 · 请创作者审阅后手动同步</span>'}
+    </div>
+    ${(st.reasons || []).map(r => `<div>• ${esc(r)}</div>`).join('')}
+  </div>`;
+}
+
+async function confirmOutlineUi() {
+  if (isOffline() || !currentSlug) return;
+  if (outlineDraftDirty || [...(byId('scriptContainer')?.querySelectorAll('input,select,textarea') || [])].some(hasEditedField)) {
+    const saved = await postWorkshop({ action: 'save_outline', outline: collectOutlineFromDom() });
+    if (!saved) return;
+  }
+  await postWorkshop({ action: 'confirm_outline' }, '故事蓝图已显式确认，已解锁 Step 3 剧本撰写');
+}
+
+function renderSemanticReviewPanel(ws) {
+  const sem = ws?.semantic_review;
+  const isEntryA = Boolean(ws?.requires_blueprint_gate || ws?.adaptation_config || ws?.brief?.reference_file);
+  if (!sem) {
+    if (!isEntryA) return '';
+    return `<div class="card" id="wsSemanticReviewBox" style="display:grid;gap:6px">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+        <strong>入口 A 9 维语义质量验收</strong>
+        <span class="pill">尚未落盘</span>
+      </div>
+      <div class="muted" style="font-size:12.5px">机械体检已自动运行。如需对故事完整性、情绪曲线、爆款机制继承与去套壳原创度执行 9 维 AI 语义验收，请在对话中让 AI 执行后调用 <code>save-script-review</code> 落盘（仅供参考，不自动锁本）。</div>
+    </div>`;
+  }
+  const verdictLabel = { pass: '语义验收通过', revise: '建议局部修订', fail: '存在核心语义缺陷' }[sem.overall_verdict] || sem.overall_verdict;
+  const verdictPill = sem.overall_verdict === 'pass' ? 'ok' : sem.overall_verdict === 'fail' ? 'bad' : 'warn';
+  return `<div class="card" id="wsSemanticReviewBox" style="display:grid;gap:10px">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
+      <strong>入口 A 9 维语义质量验收</strong>
+      <span class="pills">
+        <span class="pill ${verdictPill}">${esc(verdictLabel)}</span>
+        ${sem.stale ? `<span class="pill bad">已过期：${esc((sem.stale_reasons || []).join('、') || '上游已变更')}</span>` : '<span class="pill ok">与当前稿一致</span>'}
+        <span class="pill">${sem.independent_context ? '独立只读上下文' : '同上下文审查'}</span>
+      </span>
+    </div>
+    ${sem.summary ? `<div style="font-size:13px">${esc(sem.summary)}</div>` : ''}
+    <div class="muted" style="font-size:12px">${esc(sem.context_disclosure || '')}${sem.reviewed_at ? ` · ${esc(sem.reviewed_at.slice(0, 16).replace('T', ' '))}` : ''}</div>
+    ${(sem.missing_dimensions || []).length ? `<div class="bd-warning-bar">本次验收未覆盖维度：${esc(sem.missing_dimensions.join('、'))}</div>` : ''}
+    <div class="ws-semantic-grid">${(sem.dimensions || []).map(d => `<div class="ws-semantic-card ${esc(d.verdict || 'warn')}">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:6px">
+        <strong>${esc(d.label || d.id)}</strong>
+        <span class="pill ${d.verdict === 'pass' ? 'ok' : d.verdict === 'fail' ? 'bad' : 'warn'}">${esc(d.verdict)}</span>
+      </div>
+      <div>${esc(d.analysis || '')}</div>
+      ${(d.evidence_refs || []).length ? `<div class="muted" style="font-size:11.5px">依据：${esc(d.evidence_refs.join('、'))}</div>` : ''}
+      ${d.minimal_fix ? `<div style="font-size:12px;color:#93c5fd">最小修改建议：${esc(d.minimal_fix)}</div>` : ''}
+    </div>`).join('')}</div>
+    <div class="ws-disclaimer">${esc(sem.disclaimer || '语义质量验收为 AI 辅助参考，不替代创作者裁决，也不自动触发锁本。')}</div>
+  </div>`;
+}
+
 function renderWorkshopStep2(ws) {
   const ol = ws.outline;
+  const requiresBp = Boolean(ws.requires_blueprint_gate);
+  const bpConfirmed = Boolean(ws.outline_confirmation?.is_current);
+  const adaptCfg = ws.adaptation_config;
+  const adaptSummary = adaptCfg ? `<div class="bd-info-bar">
+    <strong>已继承入口 A 改编配置：</strong>${esc(adaptCfg.selected_direction_title || (adaptCfg.profile === 'reskin' ? '换设定原创二创' : '原味复刻'))}
+    · 配置状态：${adaptCfg.is_confirmed_current ? '已确认生效' : '待回到改编工作台确认'}
+    ${Object.keys(adaptCfg.decision_selections || {}).length ? ` · 已配置 ${Object.keys(adaptCfg.decision_selections).length} 项决策` : ''}
+  </div>` : '';
 
   if (!ol) {
     return `<div class="card" style="display:grid;gap:12px">
-      <h3><span>故事蓝图</span></h3>
-      <p class="muted">还没有故事蓝图。可以手写人物、场景和每幕的转折，也可以把简报交给 AI 助手起草。</p>
+      <h3><span>Step 2 · 故事蓝图</span>${requiresBp ? '<span class="pill warn">原创二创必经审核关</span>' : ''}</h3>
+      ${adaptSummary}
+      <p class="muted">还没有故事蓝图。原创二创请先由 AI 助手起草或手动填写人物、单空间、道具变化与分幕节拍，经你显式确认后再进入 Step 3 写完整剧本。</p>
       <div class="toolbar">
         <button type="button" onclick="postWorkshop({action:'set_step',step:1})">返回创作简报</button>
+        ${adaptCfg ? `<button type="button" onclick="scriptPage('breakdown')">回到改编决策工作台</button>` : ''}
         <button type="button" onclick="createBlankOutline()">手动新建空白蓝图</button>
-        <button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.outline,'已复制给对话中的 AI 助手 的大纲指令')">交给 AI 助手起草蓝图</button>
+        <button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.outline,'已复制给对话中的 AI 助手 的蓝图起草指令')">交给 AI 助手起草蓝图</button>
       </div>
     </div>`;
   }
+  const bpGateBar = `<div class="ws-bp-gate ${bpConfirmed ? 'confirmed' : ''}" id="wsBlueprintConfirmBar">
+    <div>
+      <strong>${bpConfirmed ? '故事蓝图已显式确认' : (requiresBp ? '等待创作者确认故事蓝图（确认后解锁 Step 3）' : '故事蓝图审阅')}</strong>
+      <div class="muted" style="font-size:12px">${bpConfirmed
+        ? `已确认版本 ${esc(ws.outline_confirmation?.confirmed_outline_version || '')}，可进入 Step 3 撰写拍摄剧本。`
+        : '请核对人物、单空间、道具变化与节拍转折；确认前系统将拦截直接跳转或生成 Step 3 完整剧本。'}</div>
+    </div>
+    ${!isOffline() && !ws.script_locked ? `<button type="button" id="confirmOutlineBtn" class="${bpConfirmed ? '' : 'primary'}" onclick="confirmOutlineUi()">${bpConfirmed ? '重新���认当前蓝图' : '确认故事蓝图并解锁 Step 3'}</button>` : ''}
+  </div>`;
+
   return `<div class="card" style="display:grid;gap:14px">
-    <h3><span>故事蓝图</span></h3>
+    <h3><span>Step 2 · 故事蓝图</span>${bpConfirmed ? '<span class="pill ok">蓝图已确认</span>' : (requiresBp ? '<span class="pill warn">待确认蓝图</span>' : '')}</h3>
+    ${adaptSummary}
+    ${bpGateBar}
     <div class="ws-field"><label for="olLogline">用一句话讲故事</label><input id="olLogline" value="${esc(ol.logline || '')}"></div>
     <div class="ws-form-grid">
       <div class="ws-field"><label for="olFixedStyle">全片固定风格句（逐字复用）</label><textarea id="olFixedStyle" rows="2">${esc(ol.fixed_style_sentence || '')}</textarea></div>
@@ -1991,8 +2612,9 @@ function renderWorkshopStep2(ws) {
     </div>
     <div class="toolbar">
       <button type="button" onclick="postWorkshop({action:'save_outline',outline:collectOutlineFromDom()},'故事蓝图已保存')">保存蓝图修改</button>
-      <button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_outline',outline:collectOutlineFromDom()});if(r)copyText(r.handoff_prompts.script,'已保存蓝图并复制指令，发给对话中的 AI 助手 即可生成完整拍摄剧本');})()">交给 AI 助手写剧本</button>
-      <button type="button" style="margin-left:auto" onclick="postWorkshop({action:'set_step',step:3})">查看拍摄剧本</button>
+      ${!isOffline() && !ws.script_locked && !bpConfirmed ? `<button type="button" class="primary" onclick="confirmOutlineUi()">确认故事蓝图并解锁 Step 3</button>` : ''}
+      <button type="button" class="btn-accent" ${requiresBp && !bpConfirmed ? 'disabled title="请先确认故事蓝图"' : ''} onclick="(async()=>{const r=await postWorkshop({action:'save_outline',outline:collectOutlineFromDom()});if(r)copyText(r.handoff_prompts.script,'已保存蓝图并复制指令，发给对话中的 AI 助手 即可生成完整拍摄剧本');})()">交给 AI 助手写剧本</button>
+      <button type="button" style="margin-left:auto" ${requiresBp && !bpConfirmed ? 'disabled title="原创二创需先确认故事蓝图"' : ''} onclick="postWorkshop({action:'set_step',step:3})">进入 Step 3 拍摄剧本</button>
     </div>
     ${ws.active_job?.message ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(ws.active_job.message)}</p>` : ''}
   </div>`;
@@ -2088,7 +2710,7 @@ function renderWorkshopStep3(ws) {
       </div>`;
 
   if (scriptEditMode) return mainDoc;
-  return `${candidateCard}${sp.has_body ? renderQaBanner(ws.validation, '剧本完整度') : ''}${sp.has_body || !draftContent ? mainDoc : ''}${localReviseCard}${versionCard}`;
+  return `${candidateCard}${sp.has_body ? renderQaBanner(ws.validation, '剧本机械体检') : ''}${renderSemanticReviewPanel(ws)}${sp.has_body || !draftContent ? mainDoc : ''}${localReviseCard}${versionCard}`;
 }
 
 function renderScriptWorkshop() {
@@ -2097,17 +2719,19 @@ function renderScriptWorkshop() {
     brief: {}, outline: null, versions: [], active_job: { status: 'idle' },
     validation: null, handoff_prompts: { outline: '', script: '' },
   };
+  const requiresBp = Boolean(ws.requires_blueprint_gate);
+  const bpConfirmed = Boolean(ws.outline_confirmation?.is_current);
   const step = showGeneratedScript || scriptEditMode ? 3 : Number(ws.step || 1);
   const hasRefs = (state.reference_videos || []).length > 0;
   const stepper = `<div class="ws-stepper" role="tablist" aria-label="剧本共创三步流程">
     <button type="button" class="ws-step-btn ${step === 1 ? 'active' : (ws.brief?.premise || ws.brief?.reference_file ? 'done' : '')}" onclick="postWorkshop({action:'set_step',step:1})">
       <strong>1 · 创作简报</strong><small>${ws.script_locked ? `滚动追加第 ${esc(ws.next_act_id)} 幕` : (ws.brief?.mode === 'adaptation' ? '对标留骨架 / 换血肉' : '原创点子、时长与基调')}</small>
     </button>
-    <button type="button" class="ws-step-btn ${step === 2 ? 'active' : (ws.outline ? 'done' : '')}" onclick="postWorkshop({action:'set_step',step:2})">
-      <strong>2 · 故事蓝图</strong><small>${ws.outline ? `已就绪 · ${(ws.outline.actors || []).length}人 / ${(ws.outline.spaces || []).length}景` : '安排人物、场景与转折'}</small>
+    <button type="button" class="ws-step-btn ${step === 2 ? 'active' : (bpConfirmed || ws.outline ? 'done' : '')}" onclick="postWorkshop({action:'set_step',step:2})">
+      <strong>2 · 故事蓝图</strong><small>${bpConfirmed ? '已确认蓝图 · 可写剧本' : (ws.outline ? (requiresBp ? '已起草 · 待创作者确认' : `已就绪 · ${(ws.outline.actors || []).length}人 / ${(ws.outline.spaces || []).length}景`) : (requiresBp ? '原创二创必经审核关' : '安排人物、场景与转折'))}</small>
     </button>
     <button type="button" class="ws-step-btn ${step === 3 ? 'active' : (state.script_pack?.has_body ? 'done' : '')}" onclick="postWorkshop({action:'set_step',step:3})">
-      <strong>3 · 拍摄剧本</strong><small>${ws.script_locked ? '已锁本 · 可滚动追加新幕' : (state.script_pack?.has_body ? '检查正文、修改或查看旧稿' : '写正文并确认定稿')}</small>
+      <strong>3 · 拍摄剧本</strong><small>${ws.script_locked ? '已锁本 · 可滚动追加新幕' : (requiresBp && !bpConfirmed ? '需先确认 Step 2 蓝图' : (state.script_pack?.has_body ? '机械+语义体检与定稿锁本' : '写正文并确认定稿'))}</small>
     </button>
   </div>`;
 
@@ -2125,7 +2749,7 @@ function renderScriptWorkshop() {
   </div>` : '';
 
   return `<div class="ws-shell ${refDrawerOpen && hasRefs ? 'with-drawer' : ''}">
-    <div class="ws-main">${renderActiveReplicaBanner()}${!isOffline() ? stepper : ''}${bodyHtml}${offlineNote}</div>
+    <div class="ws-main">${renderActiveReplicaBanner()}${renderStalenessBanner(ws)}${!isOffline() ? stepper : ''}${bodyHtml}${offlineNote}</div>
     ${refDrawerOpen && hasRefs ? renderReferenceQuickDrawer() : ''}
   </div>`;
 }
@@ -2946,6 +3570,9 @@ function resetWorkbench() {
   selectedRefFile = '';
   breakdownEditMode = false;
   breakdownMdMode = false;
+  bdFactFormOpen = false;
+  bdFactDirty = false;
+  preservedCustomNotice = null;
   outlineDraftDirty = false;
   replicaDraft = null;
   routeSaving = false;

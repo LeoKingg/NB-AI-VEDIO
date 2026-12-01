@@ -1,17 +1,33 @@
 {
   "id": "nano-banana-2.1",
-  "name": "Nano Banana 2.1 (复杂构图/文字/多视角救场)",
+  "name": "Nano Banana 2.1 (Google Flow 免费主力 / 复杂构图与精准编辑)",
   "category": "image",
-  "role": "fallback",
+  "role": "primary",
   "status": "active",
-  "last_verified": "2026-11-27",
+  "last_verified": "2026-12-01",
   "stale_after_days": 45,
   "capabilities": {
     "languages": ["en"],
     "require_cn_translation_when_en": true,
-    "max_refs": 8,
-    "resolutions": ["1K", "2K"],
-    "aspect_ratios": ["1:1", "3:4", "4:3", "9:16", "16:9", "2:3", "3:2"]
+    "max_refs": 14,
+    "resolutions": ["1K", "2K", "4K"],
+    "aspect_ratios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "2:3",
+      "3:2",
+      "4:5",
+      "5:4",
+      "21:9",
+      "1:4",
+      "4:1",
+      "1:8",
+      "8:1"
+    ],
+    "thinking_levels": ["minimal", "medium", "high"]
   },
   "advisory": {
     "soft_min_chars": 40,
@@ -35,6 +51,16 @@
       "rule_id": "ADV-META-FLIP",
       "pattern": "\\b(?:mirror\\s+flip|flip\\s+left\\s+and\\s+right|swap\\s+left\\s+and\\s+right)\\b|左右互换|左右翻转|镜像翻转",
       "message": "Avoid meta flip instructions; describe the exact architecture and walls visible from the new camera position"
+    },
+    {
+      "rule_id": "ADV-NEGATIVE-RECALL-EN",
+      "pattern": "\\b(?:do\\s+not\\s+(?:tilt|warp|flatten|distort|add|include|show|draw|place)|don't\\s+(?:tilt|warp|flatten|distort|add|include|show|draw)|zero\\s+(?:tilt|warp|distortion)|never\\s+(?:tilt|warp|add|show)|avoid\\s+showing)\\b|绝不出现|不要出现|不要画|千万别画|禁止出现",
+      "message": "Avoid negative framing on geometry or objects (triggers reverse recall); use Semantic Negative Prompts by positively describing the exact empty/level state visible."
+    },
+    {
+      "rule_id": "ADV-MOTION-IN-STILL-EN",
+      "pattern": "\\b(?:slow\\s+dolly(?:-in|-out)?|camera\\s+pans?|camera\\s+tilts?|tracking\\s+shot|zooms?\\s+in|zooms?\\s+out|handheld\\s+follow|one-take)\\b|缓慢推镜|慢推镜|推镜头|拉镜头|环绕拍摄|一镜到底|跟拍",
+      "message": "Video camera-movement verbs detected in a static keyframe prompt; describe the frozen composition, camera angle, and pre-staged pose instead."
     }
   ],
   "hooks": ["camera_prestaging_advisory", "space_asset_clarity_advisory"]
