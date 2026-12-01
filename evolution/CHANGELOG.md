@@ -1,5 +1,14 @@
 # Registry & Studio Evolution Changelog
 
+## 2026-12-01
+
+- Merged creator-approved `old_table_life` trial-run asset & pipeline upgrades (`CAND-006`~`CAND-010`) into `registry/models/` and `skills/visual-storyboard-director/`:
+  - **`CAND-006`（资产画幅跟随成片）**：`16:9` 横屏剧目阶段 0A 人物设定图与独立道具卡统一采用 `16:9`（与空间母板及正片画幅一致），替换旧样板固定写死的 `3:4` / `1:1`。
+  - **`CAND-007`（双视图人物设定图）**：配合 Seedance 2.5 多视图参考能力，将默认角色卡升级为纯灰底「左侧高清正面脸部特写 + 右侧正面完整全身穿搭」双视图设定图（仅回退 2.0 出现双胞胎分身时拆独立头肩与全身图）。
+  - **`CAND-008`（跨龄/换装两步 `i2i` 血统衍生）**：明确同角色跨年龄段或跨阶段换装严禁 `refs: []` 并发盲抽，Stage 0A 必须拆两轮先定根底图再以根底图作 `refs` 跑 `i2i` 血统衍生。
+  - **`CAND-009`（反 AI 均码平均脸选角铁律）**：在 `seedream-5.5/recipes.md`、`nano-banana-2.1/recipes.md`、`visual-bible-starter.md` 与 `visual-storyboard-director/SKILL.md` 中禁用“鹅蛋脸/瓜子脸/清秀温和”均值词，强制差异化骨相、生活化微瑕、跨龄独家面部锚点及纯灰底柔和定向单侧光。
+  - **`CAND-010`（三轨出图调度 + Google Flow `gflow-cli` 零积分闭环）**：在 `seedream-5.5/guide.md`、`nano-banana-2.1/guide.md`、`nano-banana-2.1/recipes.md` 与 `visual-storyboard-director/SKILL.md` 纳入三轨静态出图调度，新增经 Windows 实测通过的 `gflow-cli` + Nano Banana 2.1（英文摄影简报 + 中文对照）`1K` 挑片 → `2K` 放大（实测 0 Flow 积分）→ `dreamina-canvas resource upload` 0 积分导入 Dreamina 云端画布闭环。
+
 ## 2026-11-27
 
 - Established Milestone 1 pluggable model-card, platform-card, freshness, and approval contracts.
@@ -19,7 +28,3 @@
 - Shipped Darkroom V1.0 Formal Release (`engine/ui_template.py`, `engine/server.py`, `studio.py`): cinema-calibrated darkroom visual redesign & mobile/narrow-screen responsiveness, Tab 2 interactive v1/v2 wipe comparison slider (`#compareModal`) & keyboard fast-review cinema mode (`#fastReviewModal`, `←/→/A/R/C/S`), Tab 4 live safe-zone wireframe overlay on video theater and shot clips, and one-click self-contained portable offline review ZIP bundle (`GET /api/export-bundle`, `studio.py export-bundle`). Also published official & community Seedance 2.5/2.0 prompting research proposals (`CAND-001`~`CAND-005`) to `evolution/candidates.md` pending creator approval.
 - Merged creator-approved Seedance 2.5 / 2.0 official & community prompting research (`CAND-001`~`CAND-005`): raised `seedance-2.5` `max_prompt_chars` to `15000` and `max_refs` to `50` with locked/unlocked task boundaries and same-family anti-drift rule (no 2.0/2.5 mixing in the same film); created on-demand `registry/models/seedance-2.5/recipes.md` & `registry/models/seedance-2.0/recipes.md` keeping `guide.md` concise (`<=45` lines); added 4 deterministic rules to `engine/video_linter.py` (`VID-20-TIMESTAMP`, `VID-25-TIMELINE-GAP`, `VID-EDIT-MISREF`, `VID-GLOW-EYE-CUE`) plus 2.5 timestamp duration parsing; synced lean pointers in `skills/motion-director/SKILL.md` and `skills/gatekeeper-finisher/references/video-audit-rubric.md`.
 - Fixed remote-workspace Darkroom access (`localhost` refused) permanently by adding `export_artifact()` / `studio.py export-artifact` (`engine/server.py`, `engine/ui_template.py`, `studio.py`, `AGENTS.md`): generates a 100% self-contained, zero-`localhost` interactive Darkroom V1.0 HTML artifact with embedded web-compressed stills, QA sheets, playable final preview MP4, `localStorage` draft persistence, full interactive review/compare/fast-review/scribble controls, and one-click summary handoff back to the Agent.
-
-
-
-

@@ -10,7 +10,7 @@
 | :--- | :--- | :-: | :--- |
 | `group` | 全部 | 是 | `actors` / `spaces` / `props` |
 | `name` | 全部 | 是 | 中文显示名 |
-| `anchors` | `actors` | 推荐 | 角色洁净基准锚单元 ID 列表（如 `[ENT-LIN-FACE]`；只锁常态骨相，不焊死单集雨湿/伤痕/换装） |
+| `anchors` | `actors` | 推荐 | 角色洁净双视图根锚及衍生单元 ID 列表（如 `[ENT-LIN-FACE]`；先锁常态洁净根底图，跨龄/换装以根底图作 `refs` 跑 `i2i` 衍生，不焊死单集雨湿/伤痕） |
 | `tone_notes` | `actors` | 推荐 | 固定声线文字特征（音色/语速/停顿），供阶段 4 继承 |
 | `ref_audio_path` | `actors` | 可选 | 角色 3–5s 标准干声相对路径，统一归档在 `assets/audio/`（如 `assets/audio/ACT-LIN_ref.wav`） |
 | `master_asset` | `spaces` | 推荐 | 空间 16:9 3/4 全清晰主母板单元 ID（如 `ENT-TAXI-MASTER`） |
@@ -35,8 +35,8 @@
 | `act` | 全部 | 是 | 底座与 `HERO-LOOKDEV` 写 `00`；分幕按集写 `01`、`02`…（支持 `--act 01` 独立解锁） |
 | `shot_id` / `shot_order` | `shot` | 是 | 同镜头多关键帧共享 `shot_id`（如 `ACT01-S02`）与 `shot_order`（整数） |
 | `keyframe_slot` | `shot` | 是 | `start`（默认）/ `mid` / `end`（双槽镜头供阶段 4 `--first-frame` + `--last-frame` 消费） |
-| `title` / `model` / `aspect_ratio` / `resolution` | 全部 | 是 | 标题、已激活生图模型 ID、画幅、分辨率 |
-| `refs` | 全部 | 是 | 必须绑定具体**资产单元 ID**（如 `[ENT-LIN-FACE, ENT-TAXI-MASTER]`），**严禁填抽象实体 ID（如 `ACT-LIN`）或未建单元的悬空名** |
+| `title` / `model` / `aspect_ratio` / `resolution` | 全部 | 是 | 标题、已激活生图模型 ID、画幅（`16:9` 剧目阶段 0A 人物/道具/空间统一 `16:9`）、分辨率（Google Flow `gflow` 1K 出图挑定后升 2K） |
+| `refs` | 全部 | 是 | 必须绑定具体**资产单元 ID**（如 `[ENT-LIN-FACE, ENT-TAXI-MASTER]`），**严禁填抽象实体 ID（如 `ACT-LIN`）或未建单元的悬空名**；同角色跨龄/跨阶段换装须分两轮先过根底图（`refs: []`），再以 `refs: [ENT-XXX-ROOT]` 同步并跑 `i2i` 衍生 |
 | `est_duration_sec` | `shot` | 推荐 | 预估时长（秒）；单镜或双槽合计宜 `≥4.0` 以对齐 Seedance 时长下限 |
 | `shot_function` | `shot` | 推荐 | `establishing` / `dialogue` / `reaction` / `insert` / `atmosphere` |
 | `speaker_id` | `shot` | 有对白必填 | 说话人演员 ID（须已在 `entities.actors` 登记，如 `ACT-LIN`），供阶段 4 绑定对应声线与干声 |
@@ -45,7 +45,7 @@
 | `audio_bridge` | `shot` | 推荐 | `none` / `j-cut` / `l-cut`（`parser.py` 保留 `"none"` 为字面字符串） |
 | `cut_note` / `motion_intent` | `shot` | 推荐 | 剪辑衔接意图 / 动态演进描述（供阶段 4 专家 2 继承） |
 | `state_tags` | `shot` | 按需 | 道具状态校验 `{PRP-PHONE: S0}`（键与值均须已在 `entities.props` 登记） |
-| `prompt` | 全部 | 是 | 多行 `prompt: \|`；单通道纯净写法（网页写 `图1/图2`，CLI 写 `{{别名}}`，绝不混写；严禁写入 UI 安全区/字幕区/否定尾缀） |
+| `prompt` | 全部 | 是 | 多行 `prompt: \|`；单通道纯净写法（网页写 `图1/图2`，CLI 写占位符，绝不混写；严禁写入 UI 安全区/字幕区/否定尾缀） |
 | `prompt_cn` | 英文模型 | 英文必填 | 多行 `prompt_cn: \|`；**纯中文提示词直接省略本字段，严禁在块内放占位说明文字** |
 
 ---
