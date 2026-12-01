@@ -9,6 +9,11 @@
   - **`CAND-009`（反 AI 均码平均脸选角铁律）**：在 `seedream-5.5/recipes.md`、`nano-banana-2.1/recipes.md`、`visual-bible-starter.md` 与 `visual-storyboard-director/SKILL.md` 中禁用“鹅蛋脸/瓜子脸/清秀温和”均值词，强制差异化骨相、生活化微瑕、跨龄独家面部锚点及纯灰底柔和定向单侧光。
   - **`CAND-010`（三轨出图调度 + Google Flow `gflow-cli` 零积分闭环）**：在 `seedream-5.5/guide.md`、`nano-banana-2.1/guide.md`、`nano-banana-2.1/recipes.md` 与 `visual-storyboard-director/SKILL.md` 纳入三轨静态出图调度，新增经 Windows 实测通过的 `gflow-cli` + Nano Banana 2.1（英文摄影简报 + 中文对照）`1K` 挑片 → `2K` 放大（实测 0 Flow 积分）→ `dreamina-canvas resource upload` 0 积分导入 Dreamina 云端画布闭环。
   - **`CAND-011`（阶段 1 导演讲戏前置门禁）**：在 `skills/visual-storyboard-director/SKILL.md` 与 `references/reference-blueprint.md` 明确阶段 1 拆镜必须先向创作者输出「导演总调度思路 + 逐镜导演视听讲戏版」，确认脑中有画面后再落正式分镜提示词与出图，杜绝跳过视听设计直接丢制片排班表和提示词。
+- Merged creator-approved Track-A official & benchmark research for Nano Banana 2.1 primary-model promotion (`CAND-012`~`CAND-015`) into `registry/models/nano-banana-2.1/` and `evolution/sources.json`:
+  - **`CAND-012`（Nano Banana 2.1 主力定位与硬能力校准）**：`rules.json` 升级 `role: "primary"`、`last_verified: "2026-12-01"`、`max_refs: 14`（官方高保真分配上限：最多 4 角色 + 最多 10 物体）、`resolutions: ["1K", "2K", "4K"]`、补齐官方全画幅（不含拒收的 `9:21`）及 `thinking_levels: ["minimal", "medium", "high"]`；`evolution/sources.json` 纳入 `cloud.google.com`。
+  - **`CAND-013`（生成 / 语义遮罩编辑 / 跨景重组三模式与 Keep-List 前置）**：在 `guide.md` 与 `recipes.md` 按官方强动词起手分流三模式，同机位原位编辑与首→尾帧链式派生强制 Keep-List 前置并避免堆砌长段画风重画词，补齐跨景切特写多图重组双语配方。
+  - **`CAND-014`（Nano Banana 2.1 代码门禁对齐 Seedream）**：在 `rules.json` 新增 `ADV-NEGATIVE-RECALL-EN`（英文几何/物体否定词反向召回告警）与 `ADV-MOTION-IN-STILL-EN`（静态关键帧误写英文视频运镜动词告警）。
+  - **`CAND-015`（Model Card 已知弱点避坑）**：在 `guide.md` 补齐左右方位须绑定固定物理地标 + `medium` 思考档、极小密排文字改不可读手写笔迹或切 Pro、以及参考图严禁带角标水印与物理尺寸须靠参照物锁定等实证纪律。
 
 ## 2026-11-27
 

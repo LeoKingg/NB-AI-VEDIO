@@ -267,7 +267,7 @@ class DocsAndRegistryIntegrityTests(unittest.TestCase):
                     re.compile(str(rule.get("pattern", "")), re.IGNORECASE)
             self.assertTrue(card.get("last_verified"), f"{mid} missing last_verified")
             self.assertGreater(int(card.get("stale_after_days", 0)), 0, f"{mid} invalid stale_after_days")
-        self.assertEqual([], freshness_issues(today=date(2026, 11, 27)))
+        self.assertEqual([], freshness_issues(today=date(2026, 12, 1)))
 
         # 2. Invalid regex in rules.json MUST raise RegistryError (never silently swallowed!).
         bad_reg = Path(self.temp.name) / "bad_registry"
