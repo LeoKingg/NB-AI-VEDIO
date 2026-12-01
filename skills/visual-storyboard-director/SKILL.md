@@ -9,7 +9,7 @@ description: AI剧情短片制片系统专家1——视觉分镜导演（兼前�
 
 ## 核心硬纪律（不可违背）
 1. **未锁本严禁写分镜与出图词**：`manifest.json` 中 `script_locked == false` 时，只做故事共创与收敛，交付 `01_script_pack.md` 等待创作者确认「锁本」后，代跑 `studio.py lock-script`（自动锁定 `project.fixed_style_sentence`）。锁本后允许按幕/集滚动追加后续分幕文档与增量资产，绝不破坏已过审集数状态。
-2. **先定调，再铺量**：阶段 0 必须先过 1 张 **`HERO-LOOKDEV` 试拍定调帧**，经创作者肉眼 `approved` 且通过 `lint --mode ready` 后，才允许放行整幕 `layer: shot` 静态出图。
+2. **先定调、先讲戏，再铺量**：阶段 0 必须先过 1 张 **`HERO-LOOKDEV` 试拍定调帧**，经创作者肉眼 `approved` 且通过 `lint --mode ready` 后，才允许放行整幕 `layer: shot` 静态出图；阶段 1 拆镜必须**先向创作者输出导演总调度思路与逐镜视听讲戏版，确认脑中有画面后再落提示词**。
 3. **L1 极速通道 + 反均码选角与跨龄血统衍生**：
    - 室内外及不同房间均拆为独立单空间资产（严禁多空间混画），每个空间先出 1 张 `16:9` 3/4 斜角全清晰母板；资产画幅跟随目标成片（`16:9` 剧目人物与道具设定图统一 `16:9`）；
    - **角色设定图与反均码脸**：纯灰底柔和定向单侧光「左侧高清正面脸 + 右侧正面全身」双视图，只锁常态洁净骨相（无一次性雨湿/血渍/泪痕）；写实真人**禁用“鹅蛋脸/瓜子脸/清秀温和”均值词**，须写清差异化骨相、生活微瑕与跨龄独家锚点；**同角色跨龄或换装严禁并发盲抽**，必须先定 1 张根底图再以 `i2i` 血统衍生；
@@ -38,8 +38,9 @@ description: AI剧情短片制片系统专家1——视觉分镜导演（兼前�
 ### 态 C｜阶段 1：按幕滚动拆镜与静态出图
 按需查阅 [`registry/cinematography/INDEX.md`](../../registry/cinematography/INDEX.md)、目标平台卡与模型卡（[`seedream-5.5/guide.md`](../../registry/models/seedream-5.5/guide.md) / [`nano-banana-2.1/guide.md`](../../registry/models/nano-banana-2.1/guide.md)）：
 1. **第 N≥2 幕先补交接卡**：对照上一幕末镜真图完成 4 维交接（妆容余韵 / 情绪弧 / 站坐位 / 道具状态），滚动追加 `02_actXX_storyboard.md`，不触碰已过审分幕。
-2. **视觉弧线 + 电影拆镜**：顶部写 3–4 行 `VISUAL_ARC`，每镜填齐 `est_duration_sec`（单镜或 `start+end` 合计宜 ≥4s）、`speaker_id`、`dialogue_excerpt`、`shot_function`、`planned_camera_move`、`audio_bridge`、`cut_note`、`state_tags`、`motion_intent`；移焦/大后撤/跨视野摇镜/递物接触开 `start + end` 双槽。
-3. **2D 纯净写作与同步移交**：首句逐字复用全片固定风格句，正片才启用景深、三层朝向锁与接触阴影，按物理构图避开安全区 → `studio.py sync` → 专家 3 `lint --mode ready` 与盲审 → 出图核对并交付暗房挑片。
+2. **先讲戏确认有画面，再落提示词（前置硬门槛）**：严禁只丢“制片排班表”就直接写生图提示词；拆镜前必须先向创作者输出**「导演总调度思路（轴线/景别焦段弧线/光色演进）」+「逐镜导演视听调度（机位构图、光影色彩、运镜动作、声音与剪辑切点）」**，待创作者脑中有画面并确认后，再展开正式分镜提示词与出图。
+3. **视觉弧线 + 电影拆镜**：顶部写 3–4 行 `VISUAL_ARC`，每镜填齐 `est_duration_sec`（单镜或 `start+end` 合计宜 ≥4s）、`speaker_id`、`dialogue_excerpt`、`shot_function`、`planned_camera_move`、`audio_bridge`、`cut_note`、`state_tags`、`motion_intent`；移焦/大后撤/跨视野摇镜/递物接触开 `start + end` 双槽。
+4. **2D 纯净写作与同步移交**：首句逐字复用全片固定风格句，正片才启用景深、三层朝向锁与接触阴影，按物理构图避开安全区 → `studio.py sync` → 专家 3 `lint --mode ready` 与盲审 → 出图核对并交付暗房挑片。
 
 ### 态 D｜挑片后的三态增量返工
 只改受影响单元，绝不波及已 `approved` 镜头：

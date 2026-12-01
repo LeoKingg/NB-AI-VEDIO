@@ -8,6 +8,7 @@
   - **`CAND-008`（跨龄/换装两步 `i2i` 血统衍生）**：明确同角色跨年龄段或跨阶段换装严禁 `refs: []` 并发盲抽，Stage 0A 必须拆两轮先定根底图再以根底图作 `refs` 跑 `i2i` 血统衍生。
   - **`CAND-009`（反 AI 均码平均脸选角铁律）**：在 `seedream-5.5/recipes.md`、`nano-banana-2.1/recipes.md`、`visual-bible-starter.md` 与 `visual-storyboard-director/SKILL.md` 中禁用“鹅蛋脸/瓜子脸/清秀温和”均值词，强制差异化骨相、生活化微瑕、跨龄独家面部锚点及纯灰底柔和定向单侧光。
   - **`CAND-010`（三轨出图调度 + Google Flow `gflow-cli` 零积分闭环）**：在 `seedream-5.5/guide.md`、`nano-banana-2.1/guide.md`、`nano-banana-2.1/recipes.md` 与 `visual-storyboard-director/SKILL.md` 纳入三轨静态出图调度，新增经 Windows 实测通过的 `gflow-cli` + Nano Banana 2.1（英文摄影简报 + 中文对照）`1K` 挑片 → `2K` 放大（实测 0 Flow 积分）→ `dreamina-canvas resource upload` 0 积分导入 Dreamina 云端画布闭环。
+  - **`CAND-011`（阶段 1 导演讲戏前置门禁）**：在 `skills/visual-storyboard-director/SKILL.md` 与 `references/reference-blueprint.md` 明确阶段 1 拆镜必须先向创作者输出「导演总调度思路 + 逐镜导演视听讲戏版」，确认脑中有画面后再落正式分镜提示词与出图，杜绝跳过视听设计直接丢制片排班表和提示词。
 
 ## 2026-11-27
 

@@ -108,7 +108,7 @@ prompt: |
 
 ## 第二部分：阶段 1 分幕设计（`02_act01_storyboard.md` · `HERO-LOOKDEV` 过审后同步并跑 `lint --mode ready`）
 
-> 提示：单镜或 `start + end` 双槽合计 `est_duration_sec` 保持 `≥4.0s`，与阶段 4 视频模型最小时长下限严丝合缝；依赖 `START` 的 `END` 槽在 `START` 过审后执行 `lint --mode ready`。
+> 提示：**先讲戏、再落词**——起草本分幕手册与生图提示词前，须先向创作者输出「导演总调度思路（轴线/焦段景别弧线/光色演进）」与「逐镜导演视听调度（机位构图、光影色彩、运镜动作、声音与剪辑切点）」，确认有画面后再展开下方正式提示词；单镜或 `start + end` 双槽合计 `est_duration_sec` 保持 `≥4.0s`，与阶段 4 视频模型最小时长下限严丝合缝；依赖 `START` 的 `END` 槽在 `START` 过审后执行 `lint --mode ready`。
 
 ```markdown
 <!-- VISUAL_ARC_START: 01 -->
