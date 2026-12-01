@@ -309,24 +309,27 @@ class DocsAndRegistryIntegrityTests(unittest.TestCase):
         self.assertIn("zero_ttl", issues)
         self.assertIn("future_date", issues)
 
-    def test_core_docs_line_and_byte_budgets(self):
+    def test_core_docs_line_and_char_budgets(self):
+        # Measure by lines + characters (not UTF-8 bytes) so Chinese bilingual rules are not penalized 3x.
         for guide in sorted((REPO_ROOT / "registry/models").glob("*/guide.md")):
-            raw = guide.read_bytes()
-            lines = raw.decode("utf-8").splitlines()
+            text = guide.read_text(encoding="utf-8")
+            lines = text.splitlines()
             self.assertLessEqual(len(lines), 120, f"{guide.relative_to(REPO_ROOT)} exceeds 120-line budget ({len(lines)})")
-            self.assertLessEqual(len(raw), 6000, f"{guide.relative_to(REPO_ROOT)} exceeds 6000-byte budget ({len(raw)})")
+            self.assertLessEqual(len(text), 4500, f"{guide.relative_to(REPO_ROOT)} exceeds 4500-char budget ({len(text)})")
 
+        # recipes.md is an on-demand bilingual lookup library: relax ceiling to preserve prompt fidelity.
+        # When a model's recipes exceed ~250 lines, split into a per-scenario recipes/ subdirectory.
         for recipe in sorted((REPO_ROOT / "registry/models").glob("*/recipes.md")):
-            raw = recipe.read_bytes()
-            lines = raw.decode("utf-8").splitlines()
-            self.assertLessEqual(len(lines), 120, f"{recipe.relative_to(REPO_ROOT)} exceeds 120-line budget ({len(lines)})")
-            self.assertLessEqual(len(raw), 10000, f"{recipe.relative_to(REPO_ROOT)} exceeds 10000-byte budget ({len(raw)})")
+            text = recipe.read_text(encoding="utf-8")
+            lines = text.splitlines()
+            self.assertLessEqual(len(lines), 250, f"{recipe.relative_to(REPO_ROOT)} exceeds 250-line ceiling ({len(lines)}); consider splitting into recipes/")
+            self.assertLessEqual(len(text), 20000, f"{recipe.relative_to(REPO_ROOT)} exceeds 20000-char ceiling ({len(text)}); consider splitting into recipes/")
 
         for skill in sorted((REPO_ROOT / "skills").glob("*/SKILL.md")):
-            raw = skill.read_bytes()
-            lines = raw.decode("utf-8").splitlines()
+            text = skill.read_text(encoding="utf-8")
+            lines = text.splitlines()
             self.assertLessEqual(len(lines), 80, f"{skill.relative_to(REPO_ROOT)} exceeds 80-line budget ({len(lines)})")
-            self.assertLessEqual(len(raw), 8500, f"{skill.relative_to(REPO_ROOT)} exceeds 8500-byte budget ({len(raw)})")
+            self.assertLessEqual(len(text), 6000, f"{skill.relative_to(REPO_ROOT)} exceeds 6000-char budget ({len(text)})")
 
 
 if __name__ == "__main__":
