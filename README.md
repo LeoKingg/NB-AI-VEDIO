@@ -27,7 +27,8 @@
 - **三工位现役流水线（[`skills/`](skills/)）**：
   - **专家 1（视觉分镜导演）**：双入口剧本共创锁本、阶段 0 L1 极速定调（洁净跨集底座 + `HERO-LOOKDEV`）、阶段 1 按幕滚动拆镜与三态返工；
   - **专家 2（看图动态编导）**：阶段 4 现役视频编导，基于 `manifest.json` 定稿真图（含 `start + end` 双关键帧槽）、固定风格句与声线锚编译 `shots/EXX.md`，输出纯净人声与实景音效（配乐留至剪映专业版手工加）；
-  - **专家 3（门禁与终剪师）**：静态 + 视频双道**先确定性脚本（`lint` / `lint-video`）后独立只读盲审**，独家负责生图后 5 项几何核对、阶段 5 视觉质检、本地暗房 Tab 4 创作者亲耳听审协同与剪映专业版终剪交接；
+  - **专家 3（门禁与终剪师）**：静态 + 视频双道**先确定性脚本（`lint` / `lint-video`）后独立只读盲审**，独家负责生图后 5 项几何与 5 项 I2V 起手帧排雷核对、阶段 5 视觉质检、本地暗房 Tab 4 创作者亲耳听审协同与剪映专业版终剪交接；
+  - **外部工具执行（[`skills/cli-runners/SKILL.md`](skills/cli-runners/SKILL.md)）**：与创意三工位物理隔离的外部 CLI 与剪映粗剪模板手册，收口 `gflow`、`dreamina-canvas`、代理自检与 `pyJianYingDraft` 导出规范；
   - **外采巡检（当前冻结独立扩展）**：日常靠 `check-freshness` 与自动化 Docs-as-Tests 守护注册表健康。
 - **可插拔注册表（[`registry/`](registry/)）**：
   - **生图双联卡**：`seedream-5.5`（主力，支持 CLI `{{别名}}` 与同机位编辑）、`nano-banana-2.1` & `chatgpt-image`（救场与跨模桥接）；
@@ -42,6 +43,9 @@
 
 ```bash
 python3 studio.py serve --open                                             # 启动本地多剧目暗房并自动打开浏览器
+python3 studio.py doctor [my_short] --json                                 # 环境、代理、外部 CLI 与剧目 SSOT 一键体检
+python3 studio.py set-project my_short --image-model nano-banana-2.1       # 原子切换剧目默认生图/视频模型或平台
+python3 studio.py qa-sheet --out qa.jpg --images s04.jpg --base master.jpg # 生成 50% 叠图 + 4x4 网格视觉 QA 拼图
 python3 studio.py init my_short --title "夜雨出租车"                        # 初始化剧目（自动建 shots/ out/ assets/audio/）
 python3 studio.py save-breakdown my_short reference/ref.mp4 --json-file bd.json  # 落盘参考片 V2.1 五模块四表拆解
 python3 studio.py workshop-status my_short                                 # 查看三步剧本工坊状态、过期提示与交接

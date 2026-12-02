@@ -5,7 +5,7 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from .linter import BRACE_TOKEN_RE, Finding, summary
+from .linter import BRACE_TOKEN_RE, Finding, observation_preflight_findings, summary
 from .manifest import (
     find_unit_by_approved_file,
     normalize_act_id,
@@ -749,6 +749,7 @@ def lint_video_text(
             }
         )
 
+    findings.extend(observation_preflight_findings({chosen_model}, include_generic=False))
     return {
         "model": chosen_model,
         "act": norm_act,

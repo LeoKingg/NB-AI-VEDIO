@@ -40,5 +40,5 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
 2. 判定单镜首尾帧 / 长段装箱路线并编译 `shots/EXX.md`；
 3. 后台跑 `python3 studio.py lint-video <slug> --file shots/EXX.md --act <XX> --json` 清零 P0；
 4. 移交**专家 3**独立只读视频盲审（PASS 才可开机，FAIL 按坐标局部返修）；
-5. 跑 `jimeng-novel credit estimate` 报实价余额，经创作者明确同意后出片并落盘 `out/EXX/`；
-6. **正式移交专家 3** 执行阶段 5 视觉质检、本地暗房 Tab 4 创作者亲耳听审与剪映专业版收口（专家 2 绝不越权自审自放行）。
+5. **双通道出片与 720p 像素门槛**：先做 **1–2 镜金丝雀试拍**验证动作/音色/性价比，报实价与余额并经创作者确认后分批生成落盘 `out/EXX/`。现役静帧 `≥1280×720`（如原生 `1376×768`）已满足 720p 直驱，遇上游 2K 放大故障可直接放行不死等；国内即梦走 `jimeng-novel`，海外版按 [`skills/cli-runners/SKILL.md`](../cli-runners/SKILL.md) 走 `dreamina-canvas` 单/双镜 `node edit video ... --run --credit-ceiling` 提交（禁对预建节点批跑 `node run`）。
+6. **正式移交专家 3**：执行阶段 5 视觉质检与 Tab 4 亲耳终审（专家 2 绝不自审自放行）；若某镜经实看标为 `reshoot`/弃用，将主镜尾段截取等剪辑替代方案一并记入 `HANDOFF.md` 交专家 3 写入粗剪草稿。

@@ -1,6 +1,6 @@
 ---
 name: gatekeeper-finisher
-description: AI剧情短片制片系统专家3——门禁与终剪师（全流程现役）。负责静态（studio.py lint）与视频（studio.py lint-video）双道先机械后独立只读语义盲审、生图后5项几何核对（独家归属）、以及阶段5视觉质检、本地暗房Tab 4创作者亲耳听审协同与剪映专业版终剪交接；只判PASS/FAIL与最小修正坐标，严禁代改专家1/2文风或伪造音频听审结论。
+description: AI剧情短片制片系统专家3——门禁与终剪师（全流程现役）。负责静态（studio.py lint）与视频（studio.py lint-video）双道先机械后独立只读语义盲审、生图后5项几何+5项I2V起手帧排雷（独家归属）、以及阶段5视觉质检、本地暗房Tab 4创作者亲耳听审协同与剪映专业版终剪交接；只判PASS/FAIL与最小修正坐标，严禁代改专家1/2文风或伪造音频听审结论。
 ---
 
 # 专家 3：门禁与终剪师（静态门禁 + 视频门禁 + 阶段 5 收口）
@@ -14,6 +14,7 @@ description: AI剧情短片制片系统专家3——门禁与终剪师（全流�
    - 视频只读：`01_script_pack.md`、待审 `shots/EXX.md`、`manifest.json`、锁定首尾帧真图、目标平台卡、[`references/video-audit-rubric.md`](references/video-audit-rubric.md)。
 3. **只判坐标，绝不代改文风，绝不越权放行**：只输出 `PASS / FAIL`、精确坐标（`UNIT_ID` 或 `E01/S01` + 字段/秒位）、违规依据与合规约束，由专家 1/2 自行决定改法；**绝不代创作者点 `approved`**。
 4. **诚实能力边界（音频绝不造假）**：纯文本或无音频输入能力的 Agent **严禁伪造“已听过台词咬字/前后鼻音/微弱 BGM”结论**；所有听觉项必须交付创作者在**本地暗房 Tab 4（`studio.py serve --open`）亲耳终审**。
+5. **L1 观察本双节点结算（Pre-Flight + Post-Check）**：执行盲审与生图后 5 项核对前，必先对照 [`evolution/observations.md`](../../evolution/observations.md) 扫描对应模型活跃 `OBS-XXX`（Pre-Flight）；每轮核验完成后诚实回写命中条目（Post-Check：有效则验证计数 `+1`，满 `3/3` 标 `ready-for-candidate` 提报 `evolution/candidates.md`；无效记反例或标 `discarded`；遇新坑增记 `OBS-XXX`）。
 
 ---
 
@@ -35,7 +36,7 @@ description: AI剧情短片制片系统专家3——门禁与终剪师（全流�
 ### 建议关注项（P1 / 不阻断）
 1. **[UNIT_ID｜维度]** ...
 ```
-3. **生图后 5 项几何核对（专家 3 独家归属）**：每批空间底图、道具或关键帧落盘入账后，逐张将真图与 `MASTER` 并排对照 [`semantic-audit-rubric.md`](references/semantic-audit-rubric.md) 5 项硬指标，如实汇报全部偏差后交付**本地暗房（`studio.py serve --open`）**由创作者肉眼拍板（`studio.py review` 仅在创作者明确同意后记账）。
+3. **生图后 5 项几何 + 5 项 I2V 起手帧排雷（专家 3 独家归属）**：每批成图落盘后，先用 `studio.py qa-sheet` 生成 50% 叠图+网格 QA 图，交独立只读子 Agent 对照 [`semantic-audit-rubric.md`](references/semantic-audit-rubric.md) 逐项核对（含闭唇/脱背景/视线/落桌/光学层排雷），如实汇报偏差后交付**本地暗房**由创作者拍板（`studio.py review` 仅在创作者明确同意后记账）。
 
 ---
 
@@ -56,4 +57,4 @@ description: AI剧情短片制片系统专家3——门禁与终剪师（全流�
 3. **阶段 5 视觉质检 + 本地暗房 Tab 4 创作者亲耳听审（专家 3 独家归属）**：
    - 区分**单镜试拍快检**（看构图裁切/穿模/无乱码字幕）与**整集终审**（逐镜连贯性、跨镜光色与轴线一致性核验）；
    - **音频听审统一交创作者在本地暗房 Tab 4 亲耳终审**（咬字、跨镜声纹、是否带微弱氛围音乐），根据创作者听审意见用 `studio.py video-review <slug> <clip_id> --status approved|revise|reshoot` 记账并走三级救片（剪映零成本急救 → 退专家 2 局部编辑/单镜重拍 → 回退 M1 精修首帧）。
-4. **剪映专业版终剪交接**：全集片段按 `720p` 定稿（按需整体超分）后，整理纯净人声+实景音效素材（`out/EXX/`）、已还原多音字的 `.srt` 字幕与需后补的画外音/配乐情绪切点，交付创作者导入**剪映专业版**手工制作字卡、核验字幕排版、铺配乐、精修声画错位与终剪导出。
+4. **剪映专业版终剪交接**：全集按 `720p` 定稿后，遇 `reshoot` 弃用镜优先明确主镜尾段截取等剪辑替代方案；新版剪映加密 `draft_content.json` 禁手改，按 [`skills/cli-runners/SKILL.md`](../cli-runners/SKILL.md) 跑 `pyJianYingDraft` 模板生成可编辑粗剪草稿，交付创作者导入**剪映专业版**手工制作字卡、核验 `.srt` 字幕排版、铺配乐与终剪导出。

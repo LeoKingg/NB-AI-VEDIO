@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from engine.linter import lint_manifest, summary
+from engine.linter import active_observations_for_models, lint_manifest, summary
 from engine.parser import parse_document_text, parse_storyboard_text
 from engine.registry import load_models
 
@@ -327,6 +327,122 @@ prompt_cn: |
         self.assertNotIn("ADV-SCENE-ASSET-BOKEH", by_unit.get("SHOT-1", set()))
         # Draft {{待填...}} without refs MUST still be P0 ENG-TODO.
         self.assertIn("ENG-TODO", by_unit["BAD-DRAFT"])
+
+    def test_observations_preflight_advisory_matches_active_models_only(self):
+        obs_path = Path(self.temp.name) / "observations.md"
+        obs_path.write_text(
+            "# L1\n\n"
+            "### `OBS-001`｜活跃观察\n"
+            "- **状态**：`observing`（验证进度：`1/3`）\n"
+            "- **涉及模型 / 环节**：`mock-model-z`（Stage 1）\n\n"
+            "### `OBS-002`｜满三次待晋升\n"
+            "- **状态**：`ready-for-candidate`（验证进度：`3/3`）\n"
+            "- **涉及模型 / 环节**：`mock-model-z`（Stage 0）\n\n"
+            "### `OBS-003`｜通用分镜条目\n"
+            "- **状态**：`hypothesis`（验证进度：`0/3`）\n"
+            "- **涉及模型 / 环节**：Stage 1 分镜\n\n"
+            "### `OBS-004`｜已晋升应忽略\n"
+            "- **状态**：`promoted`\n"
+            "- **涉及模型 / 环节**：`mock-model-z`\n\n"
+            "### `OBS-005`｜已淘汰应忽略\n"
+            "- **状态**：`discarded`\n"
+            "- **涉及模型 / 环节**：`mock-model-z`\n\n"
+            "### `OBS-006`｜其他模型应忽略\n"
+            "- **状态**：`observing`\n"
+            "- **涉及模型 / 环节**：`seedance-2.5`\n",
+            encoding="utf-8",
+        )
+        active = active_observations_for_models({"mock-model-z"}, observations_path=obs_path, include_generic=True)
+        self.assertEqual(["OBS-001", "OBS-002", "OBS-003"], [x["id"] for x in active])
+
+        res = summary(
+            lint_manifest(
+                self.manifest("中文写实电影中近景，暖灯斜照。"),
+                registry_root=self.registry,
+                observations_path=obs_path,
+            )
+        )
+        self.assertEqual("PASS", res["status"])
+        obs_findings = [f for f in res["findings"] if f["rule_id"] == "ADV-OBS-PREFLIGHT"]
+        self.assertEqual(1, len(obs_findings))
+        msg = obs_findings[0]["message"]
+        self.assertIn("OBS-001(observing)", msg)
+        self.assertIn("OBS-002(ready-for-candidate)", msg)
+        self.assertIn("OBS-003(hypothesis)", msg)
+        self.assertIn("OBS-002 已满 3/3", msg)
+        self.assertNotIn("OBS-004", msg)
+        self.assertNotIn("OBS-005", msg)
+        self.assertNotIn("OBS-006", msg)
+
+    def test_retrospective_advisory_rules_hit_and_avoid_false_positives(self):
+        proj = Path(self.temp.name) / "retro_proj"
+        proj.mkdir()
+        (proj / "00_style_matrix.md").write_text("> 基线：主力生图 `seedream-5.5`\n", encoding="utf-8")
+        (proj / "00_geometry_fact_card.md").write_text(
+            "# 事实卡\n- **动态时间锚点**：右墙挂钟仅锁位置禁锁读数。\n",
+            encoding="utf-8",
+        )
+        manifest = {
+            "schema_version": "1.0",
+            "project": {"script_locked": True, "default_image_model": "nano-banana-2.1"},
+            "entities": {"actors": {}, "spaces": {}, "props": {}},
+            "units": {
+                "PROP-BAD": {
+                    "id": "PROP-BAD",
+                    "layer": "entity",
+                    "entity_group": "props",
+                    "model": "nano-banana-2.1",
+                    "prompt": "Overhead film prop sheet on neutral grey backdrop.",
+                    "prompt_cn": "俯拍道具图。",
+                    "review_status": "approved",
+                    "approved_version": "v1",
+                    "versions": [{"version": "v1", "file": "assets/generated/p.png"}],
+                },
+                "SHOT-BAD": {
+                    "id": "SHOT-BAD",
+                    "layer": "shot",
+                    "act": "01",
+                    "model": "nano-banana-2.1",
+                    "refs": ["PROP-BAD"],
+                    "prompt": (
+                        "Edit Image 1 directly. Turn the window outside into night and switch the pendant lamp on. "
+                        "Extract the man from Image 2 and the woman from Image 3 and seat them at the table. "
+                        "Place utility bills on the tabletop, keep the wall clock unchanged, and show the postcard "
+                        "with curled edges underneath the clear glass."
+                    ),
+                    "prompt_cn": "中文对照。",
+                },
+                "SHOT-GOOD": {
+                    "id": "SHOT-GOOD",
+                    "layer": "shot",
+                    "act": "01",
+                    "model": "nano-banana-2.1",
+                    "refs": ["PROP-BAD"],
+                    "prompt": (
+                        "Edit Image 1 directly as the locked night-room plate. Adjust the wall clock hands to 11:20. "
+                        "Keep the faded postcard flat underneath the thick 8mm glass slab."
+                    ),
+                    "prompt_cn": "中文对照。",
+                },
+            },
+        }
+        # Point PROP-BAD file onto disk so ready mode does not emit ENG-REF-NOT-ON-DISK.
+        (proj / "assets" / "generated").mkdir(parents=True)
+        (proj / "assets" / "generated" / "p.png").write_bytes(b"img")
+
+        findings = lint_manifest(manifest, project_root=proj, observations_path=Path(self.temp.name) / "missing_obs.md")
+        by_unit: dict[str, set[str]] = {}
+        for f in findings:
+            by_unit.setdefault(str(f.unit_id), set()).add(f.rule_id)
+
+        self.assertIn("ADV-MODEL-DRIFT", by_unit.get("None", set()))
+        self.assertIn("ADV-PROP-META-WORDS", by_unit["PROP-BAD"])
+        self.assertIn("ADV-GLASS-CURLED-CONFLICT", by_unit["SHOT-BAD"])
+        self.assertIn("ADV-EDIT-OVERLOAD", by_unit["SHOT-BAD"])
+        self.assertIn("ADV-TIME-ANCHOR-MISSING", by_unit["SHOT-BAD"])
+        # Compliant SHOT-GOOD must NOT trigger any of the four unit-level advisories.
+        for rule in ("ADV-PROP-META-WORDS", "ADV-GLASS-CURLED-CONFLICT", "ADV-EDIT-OVERLOAD", "ADV-TIME-ANCHOR-MISSING"):
+            self.assertNotIn(rule, by_unit.get("SHOT-GOOD", set()))
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 from .base import ArtifactRecord, ChannelAdapter
 from ..manifest import ManifestError
@@ -33,6 +33,29 @@ def _find_cli(name: str) -> Path | None:
         if not parent.is_absolute():
             continue
         candidate = parent / (name + ".exe" if os.name == "nt" else name)
+        if candidate.is_relative_to(repo) or not candidate.is_file():
+            continue
+        executable = candidate.resolve()
+        if not executable.is_relative_to(repo) and os.access(executable, os.X_OK):
+            return executable
+    return None
+
+
+def find_external_cli(name: str, extra_dirs: Iterable[Path] | None = None) -> Path | None:
+    """Locate an external CLI binary on PATH or common user bin dirs, never inside the repo."""
+    direct = _find_cli(name)
+    if direct is not None:
+        return direct
+    repo = Path(__file__).resolve().parents[2]
+    home = Path.home()
+    candidates: list[Path] = [home / "bin", home / ".local" / "bin"]
+    if extra_dirs:
+        candidates.extend(Path(d) for d in extra_dirs)
+    exe_name = name + ".exe" if os.name == "nt" and not name.lower().endswith(".exe") else name
+    for directory in candidates:
+        if not directory.is_absolute():
+            continue
+        candidate = directory / exe_name
         if candidate.is_relative_to(repo) or not candidate.is_file():
             continue
         executable = candidate.resolve()

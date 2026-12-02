@@ -9,6 +9,7 @@ import webbrowser
 from copy import deepcopy
 from pathlib import Path
 
+from engine.doctor import run_doctor
 from engine.ingest import attach_markup, scan_inbox
 from engine.linter import lint_manifest, summary
 from engine.manifest import (
@@ -24,9 +25,11 @@ from engine.manifest import (
     set_review,
     set_video_review,
     sync_units,
+    update_project_config,
     upsert_entity,
 )
 from engine.parser import ParseError, parse_document
+from engine.qa_visual import build_qa_sheet
 from engine.reference_breakdown import save_breakdown
 from engine.reference_replica import create_replica, get_replica, save_linkage_review
 from engine.registry import RegistryError, freshness_issues
@@ -45,6 +48,72 @@ def emit(data, as_json: bool = False) -> None:
 def command_init(args) -> None:
     data = init_project(args.slug, args.title, args.platform, args.image_model, video_model=args.video_model)
     emit({"status": "created", "project": data["project"]})
+
+
+def command_set_project(args) -> None:
+    data = update_project_config(
+        args.slug,
+        image_model=args.image_model,
+        video_model=args.video_model,
+        platform=args.platform,
+    )
+    emit({"status": "updated", "project": data["project"]})
+
+
+def command_doctor(args) -> None:
+    report = run_doctor(args.slug, probe_network=not bool(args.offline))
+    emit(report, bool(args.json))
+
+
+def command_qa_sheet(args) -> None:
+    if args.spec:
+        spec = json.loads(Path(args.spec).read_text(encoding="utf-8-sig"))
+        tiles = spec.get("tiles") or []
+        out_raw = args.out or spec.get("out_path")
+        if not out_raw:
+            raise ValueError("qa-sheet --spec requires out_path in JSON or --out")
+        title = args.title or str(spec.get("title") or "")
+        cols = args.cols if args.cols is not None else int(spec.get("cols") or 2)
+        tile_w = args.tile_w if args.tile_w is not None else int(spec.get("tile_w") or 900)
+        tile_h = args.tile_h if args.tile_h is not None else int(spec.get("tile_h") or 506)
+        grid_overlay = not bool(args.no_grid) and bool(spec.get("grid_overlay", True))
+    else:
+        if not args.out or not args.images:
+            raise ValueError("qa-sheet requires either --spec <json> or both --out and --images")
+        labels = list(args.labels or [])
+        tiles = []
+        for idx, img_path in enumerate(args.images):
+            label = labels[idx] if idx < len(labels) else Path(img_path).name
+            if args.base:
+                if not args.overlay_only:
+                    tiles.append({"path": img_path, "label": label})
+                tiles.append(
+                    {
+                        "path": img_path,
+                        "label": f"{label} (50% Overlay)",
+                        "sub": f"vs {Path(args.base).name}",
+                        "overlay_base": args.base,
+                    }
+                )
+            else:
+                tiles.append({"path": img_path, "label": label})
+        out_raw = args.out
+        title = args.title or ""
+        cols = args.cols if args.cols is not None else 2
+        tile_w = args.tile_w if args.tile_w is not None else 900
+        tile_h = args.tile_h if args.tile_h is not None else 506
+        grid_overlay = not bool(args.no_grid)
+
+    result = build_qa_sheet(
+        tiles,
+        Path(out_raw),
+        title=title,
+        cols=cols,
+        tile_w=tile_w,
+        tile_h=tile_h,
+        grid_overlay=grid_overlay,
+    )
+    emit(result, bool(args.json))
 
 
 def command_lock(args) -> None:
@@ -315,6 +384,34 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--image-model", default="seedream-5.5")
     item.add_argument("--video-model", default="seedance-2.5")
     item.set_defaults(func=command_init)
+
+    item = sub.add_parser("set-project", help="update project default image/video model or platform")
+    item.add_argument("slug")
+    item.add_argument("--image-model", default=None)
+    item.add_argument("--video-model", default=None)
+    item.add_argument("--platform", default=None)
+    item.set_defaults(func=command_set_project)
+
+    item = sub.add_parser("doctor", help="check Python, ffmpeg, external CLIs, proxy reachability, and project SSOT")
+    item.add_argument("slug", nargs="?", default=None)
+    item.add_argument("--offline", action="store_true", help="skip TCP proxy reachability probes")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_doctor)
+
+    item = sub.add_parser("qa-sheet", help="build labeled visual QA contact or 50%% alpha overlay alignment sheet")
+    item.add_argument("--spec", default=None, help="JSON spec file describing tiles and layout")
+    item.add_argument("--out", default=None, help="output .jpg or .png path")
+    item.add_argument("--images", nargs="+", default=None, help="input image paths in quick mode")
+    item.add_argument("--labels", nargs="+", default=None, help="optional labels matching --images")
+    item.add_argument("--base", default=None, help="optional master/plate base image for 50%% overlay comparison")
+    item.add_argument("--overlay-only", action="store_true", help="when --base is set, emit only overlay tiles")
+    item.add_argument("--title", default="", help="header title on the sheet")
+    item.add_argument("--cols", type=int, default=None, help="grid columns (default 2)")
+    item.add_argument("--tile-w", type=int, default=None, help="tile width in pixels (default 900)")
+    item.add_argument("--tile-h", type=int, default=None, help="tile height in pixels (default 506)")
+    item.add_argument("--no-grid", action="store_true", help="disable 4x4 cyan alignment grid on overlay tiles")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_qa_sheet)
 
     item = sub.add_parser("lock-script", help="lock a non-empty script pack")
     item.add_argument("slug")

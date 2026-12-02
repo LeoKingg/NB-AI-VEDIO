@@ -292,6 +292,38 @@ def rename_project(slug: str, title: str, projects_root: Path | None = None) -> 
         return data
 
 
+def update_project_config(
+    slug: str,
+    *,
+    image_model: str | None = None,
+    video_model: str | None = None,
+    platform: str | None = None,
+    projects_root: Path | None = None,
+    registry_root: Path | None = None,
+) -> dict[str, Any]:
+    """Update project-level default image/video model or platform atomically."""
+    if image_model is None and video_model is None and platform is None:
+        raise ManifestError("At least one of image_model, video_model, or platform must be provided")
+    _validate_project_choices(
+        platform=platform,
+        image_model=image_model,
+        video_model=video_model,
+        registry_root=registry_root,
+        require_known_video=True,
+    )
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        proj = data.setdefault("project", {})
+        if image_model is not None:
+            proj["default_image_model"] = image_model
+        if video_model is not None:
+            proj["default_video_model"] = video_model
+        if platform is not None:
+            proj["platform"] = platform
+        save_manifest(slug, data, projects_root)
+        return data
+
+
 def delete_project(slug: str, projects_root: Path | None = None) -> None:
     with MANIFEST_LOCK:
         load_manifest(slug, projects_root)
@@ -315,6 +347,35 @@ def bind_actor_audio(slug: str, actor_id: str, relative: str, projects_root: Pat
         return data
 
 
+def _validate_project_choices(
+    *,
+    platform: str | None = None,
+    image_model: str | None = None,
+    video_model: str | None = None,
+    registry_root: Path | None = None,
+    require_known_video: bool = False,
+) -> None:
+    root = registry_root or REGISTRY_ROOT
+    if platform is not None and platform not in load_platforms(root):
+        raise ManifestError(f"Unknown platform: {platform}")
+    if image_model is None and video_model is None:
+        return
+    models = load_models(root)
+    if image_model is not None:
+        if image_model not in models:
+            raise ManifestError(f"Unknown image model: {image_model}")
+        if models[image_model].get("category") not in (None, "image"):
+            raise ManifestError(f"Model is not an image model: {image_model}")
+        if models[image_model].get("status", "active") != "active":
+            raise ManifestError(f"Image model is not active: {image_model}")
+    if video_model is not None:
+        if video_model not in models:
+            if require_known_video:
+                raise ManifestError(f"Unknown video model: {video_model}")
+        elif models[video_model].get("category") != "video" or models[video_model].get("status", "active") != "active":
+            raise ManifestError(f"Video model is not active: {video_model}")
+
+
 def init_project(
     slug: str,
     title: str,
@@ -324,20 +385,13 @@ def init_project(
     registry_root: Path | None = None,
     video_model: str = "seedance-2.5",
 ) -> dict[str, Any]:
-    root = registry_root or REGISTRY_ROOT
-    if platform not in load_platforms(root):
-        raise ManifestError(f"Unknown platform: {platform}")
-    models = load_models(root)
-    if image_model not in models:
-        raise ManifestError(f"Unknown image model: {image_model}")
-    if models[image_model].get("category") not in (None, "image"):
-        raise ManifestError(f"Model is not an image model: {image_model}")
-    if models[image_model].get("status", "active") != "active":
-        raise ManifestError(f"Image model is not active: {image_model}")
-    if video_model in models and (
-        models[video_model].get("category") != "video" or models[video_model].get("status", "active") != "active"
-    ):
-        raise ManifestError(f"Video model is not active: {video_model}")
+    _validate_project_choices(
+        platform=platform,
+        image_model=image_model,
+        video_model=video_model,
+        registry_root=registry_root,
+        require_known_video=False,
+    )
     directory = project_dir(slug, projects_root)
     if (directory / "manifest.json").exists():
         raise ManifestError(f"Project already exists: {slug}")
