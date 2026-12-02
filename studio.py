@@ -6,12 +6,10 @@ import json
 import sys
 import threading
 import webbrowser
-from copy import deepcopy
 from pathlib import Path
 
 from engine.doctor import run_doctor
 from engine.ingest import attach_markup, scan_inbox
-from engine.linter import lint_manifest, summary
 from engine.manifest import (
     ManifestError,
     init_project,
@@ -35,7 +33,7 @@ from engine.reference_replica import create_replica, get_replica, save_linkage_r
 from engine.registry import RegistryError, freshness_issues
 from engine.script_workshop import confirm_outline_direct, get_workshop, save_outline_direct, save_script_draft_direct, save_semantic_review_direct
 from engine.server import make_server
-from engine.video_linter import lint_video_file
+from engine.services import run_and_persist_lint, run_and_persist_video_lint
 
 
 def emit(data, as_json: bool = False) -> None:
@@ -168,50 +166,7 @@ def command_sync(args) -> None:
 
 
 def command_lint(args) -> None:
-    data = load_manifest(args.slug)
-    persist = True
-    if args.file:
-        units, arcs, entities = parse_document(Path(args.file))
-        if data["project"].get("script_locked"):
-            data = sync_units(args.slug, units, arcs, entities=entities)
-        else:
-            # Preview-lint unlocked storyboard in memory without writing to manifest.
-            persist = False
-            preview = deepcopy(data)
-            for ent in entities:
-                group = ent.get("group")
-                if group in preview["entities"]:
-                    preview["entities"][group][ent["id"]] = ent
-            for unit in units:
-                preview["units"][unit["id"]] = unit
-            data = preview
-
-    selected_ids: set[str] | None = None
-    if args.unit:
-        selected_ids = {args.unit}
-    elif args.layer:
-        selected_ids = {uid for uid, u in data.get("units", {}).items() if u.get("layer") == args.layer}
-
-    findings = lint_manifest(
-        data,
-        project_root=project_dir(args.slug),
-        mode=args.mode,
-        unit_ids=selected_ids,
-    )
-    result = summary(findings)
-    if persist:
-        has_global_p0 = any(finding.level == "P0" and not finding.unit_id for finding in findings)
-        p0_by_unit = {finding.unit_id for finding in findings if finding.level == "P0" and finding.unit_id}
-        target_ids = selected_ids if selected_ids is not None else set(data.get("units", {}).keys())
-        for unit_id in target_ids:
-            if unit_id in data.get("units", {}):
-                if args.mode == "ready":
-                    data["units"][unit_id]["lint_status"] = "FAIL" if (has_global_p0 or unit_id in p0_by_unit) else "PASS"
-                elif has_global_p0 or unit_id in p0_by_unit:
-                    # Planning mode never promotes lint_status to PASS (prevents bypassing phase4_ready).
-                    data["units"][unit_id]["lint_status"] = "FAIL"
-        data["last_lint"] = {"mode": args.mode, **result}
-        save_manifest(args.slug, data)
+    result = run_and_persist_lint(args.slug, mode=args.mode, file=args.file, unit_id=args.unit, layer=args.layer)
     emit(result, args.json)
     if result["status"] != "PASS":
         raise SystemExit(1)
@@ -282,14 +237,10 @@ def command_freshness(args) -> None:
 
 
 def command_lint_video(args) -> None:
-    data = load_manifest(args.slug)
     root = project_dir(args.slug)
     raw_path = Path(args.file)
     target = raw_path if raw_path.is_absolute() or raw_path.exists() else (root / raw_path)
-    result = lint_video_file(target, model_id=args.model, project_root=root, manifest=data, act=args.act)
-    data["last_video_lint"] = result
-    data.setdefault("video_lint_by_file", {})[result.get("file", str(raw_path))] = result
-    save_manifest(args.slug, data)
+    result = run_and_persist_video_lint(args.slug, target, model_id=args.model, act=args.act)
     emit(result, args.json)
     if result["status"] != "PASS":
         raise SystemExit(1)

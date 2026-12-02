@@ -1,0 +1,26 @@
+{
+  "soft_warning_patterns": [
+    {
+      "rule_id": "ADV-GLASS-CURLED-CONFLICT",
+      "message": "同时写了“玻璃板下压物”与“curled/卷边”，易诱导模型丢弃玻璃板；压平物请移除卷边词并刻画厚玻璃物理反光/斜边",
+      "all_patterns": [
+        "\\bunder(?:neath)?\\s+(?:the\\s+)?(?:clear\\s+|thick\\s+|8mm\\s+|dusty\\s+)*glass|玻璃板?下",
+        "\\b(?:curled|curling|lifting)\\s+(?:edges?|corners?)\\b|卷边|翘边"
+      ]
+    },
+    {
+      "rule_id": "ADV-EDIT-OVERLOAD",
+      "message": "同机位原位 Edit 单轮同时叠加跨时段重打光、双人入画与满桌道具，易触发 15%-20% 隐式裁切推近；建议拆为「空景底板 → 原位落人」两步法",
+      "layers": [
+        "shot",
+        "hero"
+      ],
+      "all_patterns": [
+        "\\bEdit\\s+Image\\s+1\\b|同机位原位|原位编辑",
+        "\\b(?:turn|switch|change|shift)\\b[^.\\n]{0,50}\\b(?:night|dawn|dusk|sunset|overcast|lighting|lamp|afternoon|morning|autumn)\\b|(?:改为|切换为|重打光)[^，。\\n]{0,20}(?:夜|清晨|傍晚|阴天|暮秋|顶光|光)",
+        "Image\\s*2[\\s\\S]{0,260}Image\\s*3|图\\s*2[\\s\\S]{0,160}图\\s*3",
+        "\\b(?:place|add|set)\\b[^.\\n]{0,50}\\b(?:tabletop|table|props?|objects?|furnishings|bowls?|dishes)\\b|桌面[^，。\\n]{0,20}(?:摆|放|换)"
+      ]
+    }
+  ]
+}

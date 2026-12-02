@@ -71,7 +71,7 @@ class DoctorAndQaVisualTests(unittest.TestCase):
         with self.assertRaises(ManifestError):
             update_project_config(slug, video_model="nonexistent-video", projects_root=self.projects)
 
-        with mock.patch("engine.manifest.PROJECTS_ROOT", self.projects), redirect_stdout(io.StringIO()):
+        with mock.patch("engine.storage.PROJECTS_ROOT", self.projects), redirect_stdout(io.StringIO()):
             rc = studio.main(["set-project", slug, "--image-model", "chatgpt-image"])
         self.assertEqual(0, rc)
         self.assertEqual("chatgpt-image", load_manifest(slug, self.projects)["project"]["default_image_model"])

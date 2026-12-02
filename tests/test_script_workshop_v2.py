@@ -113,6 +113,22 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         (self.root / self.ref_video).write_bytes(b"video-bytes")
         save_breakdown("noodle", self.ref_video, SAMPLE_BREAKDOWN_V21_JSON, projects_root=self.projects, model="antigravity")
 
+    def test_legacy_ready_job_remains_an_adoptable_draft(self):
+        original = ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, projects_root=self.projects)
+        path = self.root / "script_workshop/state.json"
+        state = json.loads(path.read_text(encoding="utf-8"))
+        legacy = state.pop("pending_draft")
+        legacy.update(kind="script", status="ready", job_id=legacy.pop("draft_id"))
+        state["active_job"] = legacy
+        path.write_text(json.dumps(state), encoding="utf-8")
+        before = path.read_bytes()
+        loaded = ws.get_workshop("noodle", self.projects)
+        self.assertEqual(original["pending_draft"], loaded["pending_draft"])
+        self.assertEqual(before, path.read_bytes())
+        result = ws.workshop_action({"project": "noodle", "action": "accept_candidate", "job_id": legacy["job_id"]}, self.projects)
+        self.assertIsNone(result["pending_draft"])
+        self.assertEqual(legacy["content"], ws.read_workshop_script(self.root))
+
     def test_prefill_from_breakdown_populates_keep_swap_without_auto_generating(self):
         state = ws.workshop_action(
             {"project": "noodle", "action": "prefill_from_ref", "reference": self.ref_video, "direction_id": "DIR-01"},
@@ -124,7 +140,7 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         self.assertTrue(state["brief"]["source_report_version"])
         self.assertIn("期待建立与落空", state["brief"]["keep_items"])
         self.assertIn("深夜老面馆", state["brief"]["swap_items"]["space"])
-        self.assertNotEqual("running", (state.get("active_job") or {}).get("status"))
+        self.assertIsNone(state["pending_draft"])
 
     def test_p0_hard_checks_prelock_boundary_and_p1_advisories(self):
         bad = ws.validate_script_pack("# 空壳剧本\n只有一句随笔。")
@@ -217,10 +233,10 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
 
         # Clean Step 3 script passes P0 & publishes candidate
         drafted = ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, summary="二创初稿", projects_root=self.projects)
-        self.assertEqual("ready", drafted["active_job"]["status"])
+        self.assertTrue(drafted["pending_draft"]["draft_id"])
         self.assertTrue(drafted["candidate_validation"]["ok"])
         accepted = ws.workshop_action(
-            {"project": "noodle", "action": "accept_candidate", "job_id": drafted["active_job"]["job_id"]},
+            {"project": "noodle", "action": "accept_candidate", "job_id": drafted["pending_draft"]["draft_id"]},
             self.projects,
         )
         self.assertFalse(accepted["staleness"]["has_stale"])
@@ -292,12 +308,12 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         linkage_file.write_text(json.dumps({"status": "passed", "summary": "原味复刻自洽"}, ensure_ascii=False), encoding="utf-8")
 
         buf = io.StringIO()
-        with patch("engine.manifest.PROJECTS_ROOT", self.projects), redirect_stdout(buf):
+        with patch("engine.storage.PROJECTS_ROOT", self.projects), redirect_stdout(buf):
             self.assertEqual(0, studio.main(["save-script-review", "noodle", "--json-file", str(review_file)]))
         self.assertEqual("pass", json.loads(buf.getvalue())["semantic_review"]["overall_verdict"])
 
         buf2 = io.StringIO()
-        with patch("engine.manifest.PROJECTS_ROOT", self.projects), redirect_stdout(buf2):
+        with patch("engine.storage.PROJECTS_ROOT", self.projects), redirect_stdout(buf2):
             self.assertEqual(0, studio.main(["save-linkage-review", "noodle", "--json-file", str(linkage_file)]))
         self.assertEqual("passed", json.loads(buf2.getvalue())["semantic_review"]["status"])
 
@@ -306,26 +322,26 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
 
     def test_generated_history_can_be_read_and_edited_after_leaving_replica(self):
         first = ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, projects_root=self.projects)
-        stored = ws._read_state(self.root, load_manifest("noodle", self.projects), ws._read_script(self.root))
-        stored["active_job"]["source"] = "replica"
-        ws._save_state(self.root, stored)
+        stored = ws.read_workshop_state(self.root, load_manifest("noodle", self.projects), ws.read_workshop_script(self.root))
+        stored["pending_draft"]["source"] = "replica"
+        ws.save_workshop_state(self.root, stored)
 
         def action(name, **kwargs):
             return ws.workshop_action({"project": "noodle", "action": name, **kwargs}, self.projects)
 
         left = action("save_brief", brief={"mode": "original"}, disable_replica=True)
         self.assertEqual(VALID_FULL_SCRIPT.strip(), left["saved_draft"]["content"].strip())
-        base = ws._read_script(self.root)
+        base = ws.read_workshop_script(self.root)
         edited = action("save_candidate_edit", version_id=first["versions"][-1]["version_id"], content="改过的对白")
-        self.assertEqual("改过的对白", edited["active_job"]["content"].strip())
-        self.assertEqual(base, ws._read_script(self.root))
+        self.assertEqual("改过的对白", edited["pending_draft"]["content"].strip())
+        self.assertEqual(base, ws.read_workshop_script(self.root))
         with self.assertRaises(ManifestError):
             action("save_candidate_edit", version_id=first["versions"][-1]["version_id"], content="旧窗口")
         self.assertTrue(edited["candidate_validation"]["p0"])
         self.assertEqual(VALID_FULL_SCRIPT.strip(), action("read_version", version_id="v001")["content"].strip())
-        updated = action("save_candidate_edit", job_id=edited["active_job"]["job_id"], content=VALID_FULL_SCRIPT)
-        action("accept_candidate", job_id=updated["active_job"]["job_id"])
-        self.assertEqual(VALID_FULL_SCRIPT.strip(), ws._read_script(self.root).strip())
+        updated = action("save_candidate_edit", job_id=edited["pending_draft"]["draft_id"], content=VALID_FULL_SCRIPT)
+        action("accept_candidate", job_id=updated["pending_draft"]["draft_id"])
+        self.assertEqual(VALID_FULL_SCRIPT.strip(), ws.read_workshop_script(self.root).strip())
 
     def test_reader_confirms_only_the_displayed_snapshot(self):
         def confirm(snapshot):
@@ -345,7 +361,7 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         self.assertTrue(final["script_locked"])
         self.assertEqual(second["candidate"], final["reader"]["formal"])
         self.assertIsNone(final["reader"]["candidate"])
-        self.assertEqual(new_text.strip(), ws._read_script(self.root).strip())
+        self.assertEqual(new_text.strip(), ws.read_workshop_script(self.root).strip())
         self.assertTrue(confirm(second)["changed"])
 
     def test_reference_routes_are_mutually_exclusive(self):
@@ -389,15 +405,15 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
 
         # Step 3 -> dialog AI submits candidate draft, director reviews diff and accepts.
         drafted = ws.save_script_draft_direct("noodle", VALID_FULL_SCRIPT, summary="初稿", projects_root=self.projects)
-        self.assertEqual("ready", drafted["active_job"]["status"])
+        self.assertTrue(drafted["pending_draft"]["draft_id"])
         self.assertTrue(drafted["candidate_validation"]["ok"])
         self.assertTrue(len(drafted["candidate_diff"]) > 0)
 
         accepted = ws.workshop_action(
-            {"project": "noodle", "action": "accept_candidate", "job_id": drafted["active_job"]["job_id"]},
+            {"project": "noodle", "action": "accept_candidate", "job_id": drafted["pending_draft"]["draft_id"]},
             self.projects,
         )
-        self.assertEqual("accepted", accepted["active_job"]["status"])
+        self.assertIsNone(accepted["pending_draft"])
         self.assertIn("油烟帘后", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))
 
         # Request scoped revision handoff, then submit revised draft and accept.
@@ -410,7 +426,7 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         revised_text = VALID_FULL_SCRIPT.replace("烫红的手背", "贴着创可贴的食指")
         drafted2 = ws.save_script_draft_direct("noodle", revised_text, summary="改创可贴食指", scope="act:01", projects_root=self.projects)
         ws.workshop_action(
-            {"project": "noodle", "action": "accept_candidate", "job_id": drafted2["active_job"]["job_id"]},
+            {"project": "noodle", "action": "accept_candidate", "job_id": drafted2["pending_draft"]["draft_id"]},
             self.projects,
         )
         self.assertIn("贴着创可贴的食指", (self.root / "01_script_pack.md").read_text(encoding="utf-8"))

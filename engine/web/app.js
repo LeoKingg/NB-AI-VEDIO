@@ -210,19 +210,17 @@ function computeNextStep() {
     if (view === 'script' && scriptSubView === 'workshop' && scriptEditMode)
       return step('保存剧本修改','正在编辑正文',prefix+'协助整理并检查剧本正文。',saveProjectScript);
     if (ws.saved_draft) {
-      const canEdit = view === 'script' && scriptSubView === 'workshop' && byId('generatedScript') &&
-        ws.active_job?.status !== 'running';
+      const canEdit = view === 'script' && scriptSubView === 'workshop' && byId('generatedScript');
       return step(canEdit ? '修改这版剧本' : '查看已生成的剧本','上次保存的草稿仍在',ws.handoff_prompts?.script,
         ()=>canEdit ? toggleScriptEdit() : scriptPage('workshop',3));
     }
-    if (ws.active_job?.kind === 'script' && ws.active_job.status === 'ready')
+    if (ws.pending_draft)
       return step('审阅候选剧本','新稿已就绪',ws.handoff_prompts?.script,()=>scriptPage('workshop',3));
     if (state.script_pack?.has_body) {
       const reading = view === 'script' && scriptSubView === 'workshop' && (showGeneratedScript || ws.step === 3);
       return step(reading ? '确认定稿并锁本' : '审阅定稿剧本','正文已保存',prefix+'按当前正文检查人物、场景和分幕节奏，等我确认锁本。',
         ()=>reading ? lockProjectScript() : scriptPage('workshop',3));
     }
-    if (ws.active_job?.status === 'running') return step('查看起草进度','AI 助手正在起草',ws.handoff_prompts?.script,()=>scriptPage('workshop',ws.step));
     if (view === 'script' && scriptSubView === 'breakdown' && replicaDraft?.dirty && replicaDraft.profile !== 'free') {
       const route = replicaDraft.profile === 'reskin' ? '换设定复刻' : '原味复刻';
       return step('保存并交给 AI 助手',route+'要求待保存',
@@ -491,7 +489,7 @@ let scriptEditDraft = null;
 let showGeneratedScript = false;
 function readableScript() {
   const ws = state?.script_workshop;
-  return ws?.active_job?.content || state?.script_pack?.has_body || ws?.saved_draft?.content;
+  return ws?.pending_draft?.content || state?.script_pack?.has_body || ws?.saved_draft?.content;
 }
 let inspectedUnit = null;
 let inspectorVersion = null;
@@ -1375,7 +1373,7 @@ function findReplicaShot({ shotId = '', unitId = '', clipName = '', shotOrder = 
 
 async function saveReplicaConfig(file, { confirm = false, goWorkshop = false } = {}) {
   if (!currentSlug || !file) return null;
-  if (routeSaving || state.script_workshop?.active_job?.status === 'running') return null;
+  if (routeSaving) return null;
   const slug = currentSlug;
   captureReplicaDraft();
   const draft = referenceDraft(file);
@@ -1646,10 +1644,10 @@ function renderReplicaPanel(file, bd) {
     ${savedRep ? renderLinkageCheckPanel(savedRep) : ''}
     <div class="toolbar">
       ${reskin ? `
-        <button type="button" id="saveReplicaDraftBtn" onclick="saveReplicaConfig(selectedRefFile, { confirm: false })" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>保存改编配置（暂不确认）</button>
-        <button type="button" id="confirmReplicaBtn" class="primary" onclick="saveReplicaConfig(selectedRefFile, { confirm: true, goWorkshop: true })" ${state.script_workshop?.active_job?.status === 'running' || hasMechConflicts ? 'disabled' : ''}>确认改编配置并进入 Step 2 故事蓝图</button>
+        <button type="button" id="saveReplicaDraftBtn" onclick="saveReplicaConfig(selectedRefFile, { confirm: false })" >保存改编配置（暂不确认）</button>
+        <button type="button" id="confirmReplicaBtn" class="primary" onclick="saveReplicaConfig(selectedRefFile, { confirm: true, goWorkshop: true })" ${hasMechConflicts ? 'disabled' : ''}>确认改编配置并进入 Step 2 故事蓝图</button>
       ` : `
-        <button type="button" class="primary" onclick="createReplicaFromBreakdown(selectedRefFile)" ${state.script_workshop?.active_job?.status === 'running' ? 'disabled' : ''}>确认原味复刻并交给 AI 助手（直进 Step 3）</button>
+        <button type="button" class="primary" onclick="createReplicaFromBreakdown(selectedRefFile)" >确认原味复刻并交给 AI 助手（直进 Step 3）</button>
       `}
     </div>`}
   </section>`;
@@ -2322,7 +2320,6 @@ function renderWorkshopStep1(ws) {
       <button type="button" class="btn-accent" onclick="(async()=>{const r=await postWorkshop({action:'save_brief',brief:collectBriefFromDom()});if(r)copyText(r.handoff_prompts.outline,'已保存简报并复制指令，粘贴给对话中的 AI 助手 即可生成大纲');})()">交给 AI 助手起草大纲</button>
       <button type="button" style="margin-left:auto" onclick="postWorkshop({action:'set_step',step:2})">查看故事蓝图</button>
     </div>
-    ${ws.active_job?.message && ws.active_job.kind === 'outline' ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(ws.active_job.message)}</p>` : ''}
   </div>`;
 }
 
@@ -2525,18 +2522,17 @@ function renderWorkshopStep2(ws) {
       <button type="button" class="btn-accent" ${requiresBp && !bpConfirmed ? 'disabled title="请先确认故事蓝图"' : ''} onclick="(async()=>{const r=await postWorkshop({action:'save_outline',outline:collectOutlineFromDom()});if(r)copyText(r.handoff_prompts.script,'已保存蓝图并复制指令，发给对话中的 AI 助手 即可生成完整拍摄剧本');})()">交给 AI 助手写剧本</button>
       <button type="button" style="margin-left:auto" ${requiresBp && !bpConfirmed ? 'disabled title="原创二创需先确认故事蓝图"' : ''} onclick="postWorkshop({action:'set_step',step:3})">进入 Step 3 拍摄剧本</button>
     </div>
-    ${ws.active_job?.message ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(ws.active_job.message)}</p>` : ''}
+    ${ws.pending_draft?.message ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(ws.pending_draft.message)}</p>` : ''}
   </div>`;
 }
 
 function renderWorkshopStep3(ws) {
   const sp = state.script_pack || { exists: false, content: '', has_body: false };
   const locked = Boolean(ws.script_locked);
-  const job = ws.active_job || {};
-  const hasCandidate = job.kind === 'script' && job.status === 'ready' && Boolean(job.content);
+  const job = ws.pending_draft || {};
+  const hasCandidate = Boolean(job.content);
   const saved = ws.saved_draft;
   const draftContent = hasCandidate ? job.content : saved?.content;
-  const isRunning = job.status === 'running';
   const versions = ws.versions || [];
   const existingActs = ws.existing_acts || ['01'];
 
@@ -2544,7 +2540,7 @@ function renderWorkshopStep3(ws) {
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <strong>已生成的剧本${saved ? ' · '+esc(saved.version_id) : ''}</strong>
       <div class="segmented">
-        ${!locked ? '<button type="button" onclick="toggleScriptEdit()" '+(isRunning || job.outdated ? 'disabled' : '')+'>修改这版剧本</button>' : ''}
+        ${!locked ? '<button type="button" onclick="toggleScriptEdit()" '+(job.outdated ? 'disabled' : '')+'>修改这版剧本</button>' : ''}
         <button type="button" class="${workshopCandidateTab === 'preview' ? 'active' : ''}" onclick="workshopCandidateTab='preview';renderScriptRoom()">排版预览</button>
         ${hasCandidate && sp.has_body ? `<button type="button" class="${workshopCandidateTab === 'diff' ? 'active' : ''}" onclick="workshopCandidateTab='diff';renderScriptRoom()">与当前正文对比</button>` : ''}
       </div>
@@ -2555,8 +2551,8 @@ function renderWorkshopStep3(ws) {
       ? renderDiffHtml(ws.candidate_diff)
       : `<div class="md-doc" style="max-height:460px;overflow:auto;padding-right:6px">${renderMarkdown(draftContent)}</div>`}
     <div class="toolbar">
-      ${hasCandidate ? `<button type="button" class="btn-ok" ${(job.outdated || ws.candidate_validation?.p0?.length) ? 'disabled' : ''} onclick="postWorkshop({action:'accept_candidate',job_id:'${esc(job.job_id)}'},'已采用这版剧本，请审阅后锁本')">采用这版剧本</button>` : ''}
-      <button type="button" onclick="copyText(state.script_workshop.active_job?.content || state.script_workshop.saved_draft?.content, '已复制剧本全文')">复制这版剧本</button>
+      ${hasCandidate ? `<button type="button" class="btn-ok" ${(job.outdated || ws.candidate_validation?.p0?.length) ? 'disabled' : ''} onclick="postWorkshop({action:'accept_candidate',draft_id:'${esc(job.draft_id)}'},'已采用这版剧本，请审阅后锁本')">采用这版剧本</button>` : ''}
+      <button type="button" onclick="copyText(state.script_workshop.pending_draft?.content || state.script_workshop.saved_draft?.content, '已复制剧本全文')">复制这版剧本</button>
     </div>
   </div>` : '';
 
@@ -2586,7 +2582,7 @@ function renderWorkshopStep3(ws) {
         <div class="toolbar">
           <button type="button" class="btn-accent" onclick="copyText(state.script_workshop.handoff_prompts.script + '\\n本次局部修改范围：' + (byId('wsReviseScope')?.value||'full') + '\\n修改意见：' + (byId('wsReviseNote')?.value||''),'已复制定向改稿指令给对话中的 AI 助手')">复制定向改稿指令给对话中的 AI 助手</button>
         </div>
-        ${job.message && job.kind === 'script' ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(job.message)}</p>` : ''}`}
+        ${job.message ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(job.message)}</p>` : ''}`}
   </div>` : '';
 
   const versionCard = versions.length ? `<div class="card" style="display:grid;gap:10px">
@@ -2625,7 +2621,7 @@ function renderWorkshopStep3(ws) {
 function renderScriptWorkshop() {
   const ws = state.script_workshop || {
     step: 1, script_locked: Boolean(state.manifest?.project?.script_locked), next_act_id: '01',
-    brief: {}, outline: null, versions: [], active_job: { status: 'idle' },
+    brief: {}, outline: null, versions: [], pending_draft: null,
     validation: null, handoff_prompts: { outline: '', script: '' },
   };
   const requiresBp = Boolean(ws.requires_blueprint_gate);
@@ -2854,10 +2850,10 @@ function toggleScriptEdit(bodyOnly = false) {
   scriptEditMode = !scriptEditMode;
   if (scriptEditMode) {
     const ws = state.script_workshop || {};
-    const job = ws.active_job || {};
-    const candidate = !bodyOnly && job.kind === 'script' && job.status === 'ready' && job.content;
+    const job = ws.pending_draft || {};
+    const candidate = !bodyOnly && job.content;
     const saved = !bodyOnly && ws.saved_draft;
-    const source = candidate ? {job_id:job.job_id} : saved ? {version_id:saved.version_id} : null;
+    const source = candidate ? {draft_id:job.draft_id} : saved ? {version_id:saved.version_id} : null;
     scriptEditDraft = {source, text:candidate || saved?.content || state.script_pack?.content || ''};
   } else {
     scriptEditDraft = null;
@@ -2874,7 +2870,7 @@ async function saveProjectScript() {
     const res = await postWorkshop({action:'save_candidate_edit', ...draft.source, content});
     if (!res || draft !== scriptEditDraft) return;
     if (draft.text !== content) {
-      draft.source = {job_id:res.active_job.job_id};
+      draft.source = {draft_id:res.pending_draft.draft_id};
       toast('上一份修改已保存，新输入的文字可以继续保存。');
       return;
     }

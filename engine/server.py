@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from .ingest import attach_markup_bytes, ingest_bytes
 from .linter import lint_manifest, summary as lint_summary
-from .manifest import (
+from .project_state import (
     MANIFEST_LOCK,
     ManifestError,
     atomic_write_json,
@@ -29,7 +29,6 @@ from .manifest import (
     init_project,
     list_projects,
     load_manifest,
-    lock_script,
     normalize_act_id,
     phase4_by_act,
     phase4_status,
@@ -56,6 +55,7 @@ from .reference_breakdown import (
 )
 from .reference_replica import cleanup_replica_for_source, get_replica, replica_action
 from .registry import REGISTRY_ROOT, load_models, load_platforms
+from .services import lock_project_script, run_and_persist_lint, run_and_persist_video_lint, save_manual_script
 from .script_workshop import get_workshop, workshop_action
 from .ui_template import render_workbench
 from .video_linter import lint_video_file, parse_video_document, resolve_binding_target
@@ -886,8 +886,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         return
                     payload = json.loads(self._body(max_bytes=512 * 1024))
                     result = workshop_action(payload, projects_root)
-                    active_status = (result.get("active_job") or {}).get("status") if isinstance(result, dict) else None
-                    self._json(result, HTTPStatus.ACCEPTED if active_status in ("queued", "running") else HTTPStatus.OK)
+                    self._json(result)
                     return
                 if parsed.path == "/api/reference-replica":
                     if not self._local_cli_access() or self.headers.get("Sec-Fetch-Site") == "cross-site":
@@ -898,7 +897,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         return
                     payload = json.loads(self._body(max_bytes=128 * 1024))
                     result = replica_action(payload, projects_root, registry_root)
-                    self._json(result, HTTPStatus.ACCEPTED if result.get("status") == "running" else HTTPStatus.OK)
+                    self._json(result)
                     return
                 if parsed.path == "/api/projects":
                     payload = json.loads(self._body().decode("utf-8"))
@@ -962,27 +961,8 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     if not target_slug:
                         raise ManifestError("请先新建或选择一个剧目")
                     content = str(payload.get("content") or "")
-                    if not content.strip():
-                        raise ManifestError("剧本内容不能为空")
-                    with MANIFEST_LOCK:
-                        root = project_dir(target_slug, projects_root)
-                        script_path = root / "01_script_pack.md"
-                        tmp = root / "01_script_pack.md.tmp"
-                        tmp.write_text(content, encoding="utf-8")
-                        tmp.replace(script_path)
-                        mdata = load_manifest(target_slug, projects_root)
-                        extracted_style = extract_fixed_style_sentence(content)
-                        if extracted_style:
-                            if not mdata["project"].get("script_locked") or not mdata["project"].get("fixed_style_sentence"):
-                                mdata["project"]["fixed_style_sentence"] = extracted_style
-                                save_manifest(target_slug, mdata, projects_root)
-                        from .script_workshop import _read_state, _record_version, _save_state, validate_script_pack
-                        ws_state = _read_state(root, mdata, content)
-                        ws_state["step"] = 3
-                        qa = validate_script_pack(content)
-                        _record_version(root, ws_state, content, source="manual", summary="手动编辑保存", qa=qa)
-                        _save_state(root, ws_state)
-                        info = _read_script_pack(root)
+                    save_manual_script(target_slug, content, projects_root)
+                    info = _read_script_pack(project_dir(target_slug, projects_root))
                     self._json({"saved": True, "script_pack": info})
                     return
 
@@ -992,7 +972,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     target_slug = _resolve_slug(payload.get("project") or query.get("project", [None])[0], default_slug, projects_root)
                     if not target_slug:
                         raise ManifestError("请先新建或选择一个剧目")
-                    data = lock_script(target_slug, projects_root)
+                    data = lock_project_script(target_slug, projects_root)
                     self._json(
                         {
                             "locked": True,
@@ -1084,25 +1064,7 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                     if not target_slug:
                         raise ManifestError("请先新建或选择一个剧目")
                     mode = str(payload.get("mode") or "ready")
-                    with MANIFEST_LOCK:
-                        data = load_manifest(target_slug, projects_root)
-                        findings = lint_manifest(
-                            data,
-                            registry_root=registry_root,
-                            project_root=project_dir(target_slug, projects_root),
-                            mode=mode,
-                        )
-                        result = lint_summary(findings)
-                        has_global_p0 = any(f.level == "P0" and not f.unit_id for f in findings)
-                        p0_by_unit = {f.unit_id for f in findings if f.level == "P0" and f.unit_id}
-                        for uid, unit in data.get("units", {}).items():
-                            if mode == "ready":
-                                unit["lint_status"] = "FAIL" if (has_global_p0 or uid in p0_by_unit) else "PASS"
-                            elif has_global_p0 or uid in p0_by_unit:
-                                # Planning mode never promotes lint_status to PASS (prevents bypassing phase4_ready).
-                                unit["lint_status"] = "FAIL"
-                        data["last_lint"] = {"mode": mode, **result}
-                        save_manifest(target_slug, data, projects_root)
+                    result = run_and_persist_lint(target_slug, mode=mode, projects_root=projects_root, registry_root=registry_root)
                     self._json(result)
                     return
 
@@ -1125,19 +1087,8 @@ def _handler(default_slug: str | None, projects_root: Path | None, registry_root
                         target_file = (root / scripts[0]).resolve()
                     model_id = str(payload.get("model") or "").strip() or None
                     act_id = str(payload.get("act") or "").strip() or None
-                    with MANIFEST_LOCK:
-                        data = load_manifest(target_slug, projects_root)
-                        result = lint_video_file(
-                            target_file,
-                            model_id=model_id,
-                            project_root=root,
-                            manifest=data,
-                            registry_root=registry_root,
-                            act=act_id,
-                        )
-                        data["last_video_lint"] = result
-                        data.setdefault("video_lint_by_file", {})[result.get("file", target_file.name)] = result
-                        save_manifest(target_slug, data, projects_root)
+                    result = run_and_persist_video_lint(target_slug, target_file, model_id=model_id, act=act_id,
+                                                        projects_root=projects_root, registry_root=registry_root)
                     self._json(result)
                     return
 

@@ -7,7 +7,13 @@ from pathlib import Path
 from typing import Any
 
 
-REPO_ROOT = Path(__file__).resolve().parent.parent
+from .storage import REPO_ROOT
+
+STYLE_MATRIX_MODEL_RE = re.compile(
+    r"主力生图[^\n]*?\b(seedream-5\.5|nano-banana-2\.1|chatgpt-image)\b",
+    re.IGNORECASE,
+)
+KNOWN_MODEL_SLUG_RE = re.compile('\\b(?:nano-banana-2\\.1|seedream-5\\.5|seedance-2\\.5|seedance-2\\.0|chatgpt-image)\\b', re.IGNORECASE)
 REGISTRY_ROOT = REPO_ROOT / "registry"
 
 
@@ -31,10 +37,23 @@ def validate_model_patterns(card: dict[str, Any], source: str = "") -> None:
         for rule in card.get(bucket, []) or []:
             pattern = str(rule.get("pattern", ""))
             try:
-                re.compile(pattern, re.IGNORECASE)
+                patterns = rule.get("all_patterns", [pattern])
+                if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p for p in patterns):
+                    raise RegistryError(f"Missing regex in model {model_id!r} rule {rule.get('rule_id')!r}")
+                for expression in patterns:
+                    re.compile(expression, re.IGNORECASE)
             except re.error as exc:
                 rule_id = rule.get("rule_id", bucket)
                 raise RegistryError(f"Invalid regex in model '{model_id}' rule '{rule_id}': {exc}") from exc
+
+
+def load_common_advisories(root: Path | None = None) -> list[dict[str, Any]]:
+    path = (root or REGISTRY_ROOT) / "common_advisories.json"
+    if not path.is_file():
+        return []
+    rules = _load_json(path)
+    validate_model_patterns(rules, str(path))
+    return rules.get("soft_warning_patterns", [])
 
 
 def load_models(root: Path | None = None) -> dict[str, dict[str, Any]]:

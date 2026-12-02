@@ -12,14 +12,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from .registry import STYLE_MATRIX_MODEL_RE
 from .cli_probe import find_external_cli, jimeng_connection
-from .manifest import load_manifest, phase4_by_act, project_dir
+from .project_state import load_manifest, phase4_by_act, project_dir
 
 
-STYLE_MATRIX_MODEL_RE = re.compile(
-    r"主力生图[^\n]*?\b(seedream-5\.5|nano-banana-2\.1|chatgpt-image)\b",
-    re.IGNORECASE,
-)
 PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "GFLOW_CLI_BROWSER_PROXY")
 COMMON_CLASH_PORTS = (7897, 7890)
 

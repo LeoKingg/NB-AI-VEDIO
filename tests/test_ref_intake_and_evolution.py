@@ -35,7 +35,7 @@ class ReferenceAndEvolutionTests(unittest.TestCase):
         self.assertEqual("old", issues[0]["id"])
 
     def test_studio_cli_end_to_end_and_exit_codes(self):
-        with mock.patch("engine.manifest.PROJECTS_ROOT", self.projects):
+        with mock.patch("engine.storage.PROJECTS_ROOT", self.projects):
             buf = io.StringIO()
             with redirect_stdout(buf):
                 rc = studio.main(["init", "cli_demo", "--title", "CLI实测"])

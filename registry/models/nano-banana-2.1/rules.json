@@ -43,6 +43,17 @@
   ],
   "soft_warning_patterns": [
     {
+      "rule_id": "ADV-PROP-META-WORDS",
+      "message": "Nano Banana 2.1 道具/资产提示词包含 'prop sheet/card' 制片元词，易把标签文字印进画面；建议改写为纯物理棚拍描述",
+      "pattern": "\\b(?:film\\s+)?prop\\s+(?:sheet|card)\\b",
+      "layers": [
+        "entity"
+      ],
+      "entity_groups": [
+        "props"
+      ]
+    },
+    {
       "rule_id": "ADV-BUZZWORD",
       "pattern": "\\b(?:8K|16K|masterpiece|best\\s+quality|ultra\\s+detailed)\\b",
       "message": "Replace generic quality buzzwords with lens, lighting direction, and material texture"

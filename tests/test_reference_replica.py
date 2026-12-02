@@ -292,7 +292,7 @@ class ReferenceReplicaTests(unittest.TestCase):
 
     def test_cli_http_handoff_disable_and_cleanup(self):
         buf = io.StringIO()
-        with patch("engine.manifest.PROJECTS_ROOT", self.projects), redirect_stdout(buf):
+        with patch("engine.storage.PROJECTS_ROOT", self.projects), redirect_stdout(buf):
             code = studio.main(["init-replica", "rep", self.ref_video, "--profile", "faithful", "--note", "把结尾写得更安静", "--confirm"])
         self.assertEqual(0, code)
         out = json.loads(buf.getvalue())
@@ -301,7 +301,7 @@ class ReferenceReplicaTests(unittest.TestCase):
         self.assertEqual("把结尾写得更安静", out["replica"]["note"])
 
         buf2 = io.StringIO()
-        with patch("engine.manifest.PROJECTS_ROOT", self.projects), redirect_stdout(buf2):
+        with patch("engine.storage.PROJECTS_ROOT", self.projects), redirect_stdout(buf2):
             code2 = studio.main(["replica-status", "rep"])
         self.assertEqual(0, code2)
         self.assertEqual(2, len(json.loads(buf2.getvalue())["shot_map"]))

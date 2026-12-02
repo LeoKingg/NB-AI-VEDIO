@@ -7,7 +7,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from .manifest import MANIFEST_LOCK, ManifestError, load_manifest, project_dir, save_manifest, utcnow, validate_unit_id
+from .project_state import MANIFEST_LOCK, ManifestError, load_manifest, project_dir, save_manifest, utcnow, validate_unit_id
 
 
 SAFE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif"}

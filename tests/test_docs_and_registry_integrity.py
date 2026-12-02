@@ -52,7 +52,7 @@ class DocsAndRegistryIntegrityTests(unittest.TestCase):
         argv = ["lint", slug, "--mode", mode, "--json"]
         if layer:
             argv.extend(["--layer", layer])
-        with mock.patch("engine.manifest.PROJECTS_ROOT", self.projects), redirect_stdout(io.StringIO()):
+        with mock.patch("engine.storage.PROJECTS_ROOT", self.projects), redirect_stdout(io.StringIO()):
             try:
                 return studio.main(argv)
             except SystemExit as exc:

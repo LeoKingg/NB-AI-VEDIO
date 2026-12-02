@@ -32,7 +32,7 @@ class StudioCliAndServerV2Tests(unittest.TestCase):
     def _run_cli(self, argv: list[str]) -> dict:
         buf = io.StringIO()
         with (
-            patch("engine.manifest.PROJECTS_ROOT", self.projects),
+            patch("engine.storage.PROJECTS_ROOT", self.projects),
             redirect_stdout(buf),
         ):
             code = studio.main(argv)

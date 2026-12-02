@@ -10,7 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from .manifest import ManifestError, atomic_write_json, load_manifest, project_dir, sandbox_path, utcnow
+from .project_state import ManifestError, atomic_write_text, atomic_write_json, load_manifest, project_dir, sandbox_path, utcnow
 from .media import VIDEO_EXTS, valid_component
 
 
@@ -109,19 +109,6 @@ def breakdown_paths(root: Path, relative_video: str) -> dict[str, Any]:
     }
 
 
-def _atomic_write_text(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = None
-    try:
-        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".bd-", delete=False) as fh:
-            tmp = Path(fh.name)
-            fh.write(text.encode("utf-8"))
-            fh.flush()
-            os.fsync(fh.fileno())
-        os.replace(tmp, path)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
 
 
 def _str(value: Any, default: str = "") -> str:
@@ -1433,7 +1420,7 @@ def save_breakdown(
     markdown = render_breakdown_markdown(normalized)
     paths["json"].parent.mkdir(parents=True, exist_ok=True)
     atomic_write_json(paths["json"], normalized)
-    _atomic_write_text(paths["md"], markdown)
+    atomic_write_text(paths["md"], markdown)
     return {
         "breakdown": normalized,
         "markdown": markdown,
@@ -1497,7 +1484,7 @@ def save_breakdown_markdown(
     load_manifest(slug, projects_root)
     paths = breakdown_paths(root, relative_video)
     cleaned = markdown.strip() + "\n"
-    _atomic_write_text(paths["md"], cleaned)
+    atomic_write_text(paths["md"], cleaned)
     data, _ = load_breakdown(root, relative_video)
     diverged = is_markdown_diverged(data, cleaned)
     return {

@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .linter import BRACE_TOKEN_RE, Finding, observation_preflight_findings, summary
-from .manifest import (
+from .project_state import (
     find_unit_by_approved_file,
     normalize_act_id,
     phase4_status,

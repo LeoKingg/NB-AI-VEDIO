@@ -5,8 +5,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .manifest import _approved_file_missing, abstract_entity_ids, known_asset_ids
-from .registry import REGISTRY_ROOT, RegistryError, load_models, validate_model_patterns
+from .project_state import is_approved_file_missing, abstract_entity_ids, known_asset_ids
+from .registry import KNOWN_MODEL_SLUG_RE, STYLE_MATRIX_MODEL_RE, load_common_advisories, REGISTRY_ROOT, RegistryError, load_models, validate_model_patterns
 
 
 PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b|\[待填[^\]]*\]|<<[^>]+>>", re.IGNORECASE)
@@ -37,36 +37,7 @@ OBS_HEADING_RE = re.compile(r"^###\s+`(OBS-\d+)`｜(.+?)\s*$", re.MULTILINE)
 OBS_STATUS_RE = re.compile(r"^- \*\*状态\*\*：\s*`([^`]+)`", re.MULTILINE)
 OBS_SCOPE_RE = re.compile(r"^- \*\*涉及模型\s*/\s*环节\*\*：\s*(.+?)\s*$", re.MULTILINE)
 ACTIVE_OBS_STATUSES = {"hypothesis", "observing", "ready-for-candidate"}
-KNOWN_MODEL_SLUG_RE = re.compile(
-    r"\b(?:nano-banana-2\.1|seedream-5\.5|seedance-2\.5|seedance-2\.0|chatgpt-image)\b",
-    re.IGNORECASE,
-)
 GENERIC_STAGE_HINT_RE = re.compile(r"Stage\s*[01]|分镜|00_geometry_fact_card", re.IGNORECASE)
-STYLE_MATRIX_MODEL_RE = re.compile(
-    r"主力生图[^\n]*?\b(seedream-5\.5|nano-banana-2\.1|chatgpt-image)\b",
-    re.IGNORECASE,
-)
-PROP_META_WORD_RE = re.compile(r"\b(?:film\s+)?prop\s+(?:sheet|card)\b", re.IGNORECASE)
-GLASS_UNDER_RE = re.compile(
-    r"\bunder(?:neath)?\s+(?:the\s+)?(?:clear\s+|thick\s+|8mm\s+|dusty\s+)*glass|玻璃板?下",
-    re.IGNORECASE,
-)
-CURLED_EDGE_RE = re.compile(
-    r"\b(?:curled|curling|lifting)\s+(?:edges?|corners?)\b|卷边|翘边",
-    re.IGNORECASE,
-)
-INPLACE_EDIT_RE = re.compile(r"\bEdit\s+Image\s+1\b|同机位原位|原位编辑", re.IGNORECASE)
-EDIT_LIGHT_TIME_RE = re.compile(
-    r"\b(?:turn|switch|change|shift)\b[^.\n]{0,50}\b(?:night|dawn|dusk|sunset|overcast|lighting|lamp|afternoon|morning|autumn)\b"
-    r"|(?:改为|切换为|重打光)[^，。\n]{0,20}(?:夜|清晨|傍晚|阴天|暮秋|顶光|光)",
-    re.IGNORECASE,
-)
-EDIT_MULTI_CHAR_RE = re.compile(r"Image\s*2[\s\S]{0,260}Image\s*3|图\s*2[\s\S]{0,160}图\s*3", re.IGNORECASE)
-EDIT_TABLETOP_PROP_RE = re.compile(
-    r"\b(?:place|add|set)\b[^.\n]{0,50}\b(?:tabletop|table|bills|medicine|congee|watermelon|bowls?|dishes)\b"
-    r"|桌面[^，。\n]{0,20}(?:摆|放|换)",
-    re.IGNORECASE,
-)
 CLOCK_MENTION_RE = re.compile(r"\bwall\s+clock\b|挂钟", re.IGNORECASE)
 CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b|\d{1,2}\s*点(?:半|\d{1,2}分?)?")
 
@@ -252,6 +223,7 @@ def lint_manifest(
     findings: list[Finding] = []
     if not data.get("project", {}).get("script_locked"):
         findings.append(Finding("P0", "ENG-SCRIPT-LOCK", "Script is not locked"))
+    common_rules = load_common_advisories(registry_root)
     models = load_models(registry_root or REGISTRY_ROOT)
     known = known_asset_ids(data)
     abstract_ids = abstract_entity_ids(data)
@@ -262,7 +234,7 @@ def lint_manifest(
         and hero.get("review_status", "approved") == "approved"
         and hero.get("approved_version")
         and not hero.get("dirty")
-        and not _approved_file_missing(hero, project_root)
+        and not is_approved_file_missing(hero, project_root)
     )
     hero_plan_warned = False
     used_models: set[str] = set()
@@ -428,10 +400,14 @@ def lint_manifest(
                     Finding("P0", str(rule.get("rule_id", "MODEL-HARD")), str(rule.get("message", "Model rule violation")), unit_id)
                 )
 
-        for rule in card.get("soft_warning_patterns", []):
+        for rule in [*common_rules, *card.get("soft_warning_patterns", [])]:
+            if rule.get("layers") and unit.get("layer") not in rule["layers"]:
+                continue
+            if rule.get("entity_groups") and unit.get("entity_group") not in rule["entity_groups"]:
+                continue
             pattern = str(rule.get("pattern", ""))
             try:
-                matched = re.search(pattern, prompt, re.IGNORECASE)
+                matched = all(re.search(p, prompt, re.IGNORECASE) for p in rule.get("all_patterns", [pattern]))
             except re.error as exc:
                 raise RegistryError(f"Invalid regex in model '{model_id}' rule '{rule.get('rule_id', 'MODEL-SOFT')}': {exc}") from exc
             if matched:
@@ -462,43 +438,6 @@ def lint_manifest(
             if hook:
                 findings.extend(hook(unit_id, unit, data, card))
 
-        if (
-            model_id == "nano-banana-2.1"
-            and (unit.get("layer") == "entity" or unit.get("entity_group") == "props")
-            and PROP_META_WORD_RE.search(prompt)
-        ):
-            findings.append(
-                Finding(
-                    "P1",
-                    "ADV-PROP-META-WORDS",
-                    "Nano Banana 2.1 道具/资产提示词包含 'prop sheet/card' 制片元词，易把标签文字印进画面；建议改写为纯物理棚拍描述",
-                    unit_id,
-                )
-            )
-        if GLASS_UNDER_RE.search(prompt) and CURLED_EDGE_RE.search(prompt):
-            findings.append(
-                Finding(
-                    "P1",
-                    "ADV-GLASS-CURLED-CONFLICT",
-                    "同时写了“玻璃板下压物”与“curled/卷边”，易诱导模型丢弃玻璃板；压平物请移除卷边词并刻画厚玻璃物理反光/斜边",
-                    unit_id,
-                )
-            )
-        if (
-            unit.get("layer") in {"shot", "hero"}
-            and INPLACE_EDIT_RE.search(prompt)
-            and EDIT_LIGHT_TIME_RE.search(prompt)
-            and EDIT_MULTI_CHAR_RE.search(prompt)
-            and EDIT_TABLETOP_PROP_RE.search(prompt)
-        ):
-            findings.append(
-                Finding(
-                    "P1",
-                    "ADV-EDIT-OVERLOAD",
-                    "同机位原位 Edit 单轮同时叠加跨时段重打光、双人入画与满桌道具，易触发 15%-20% 隐式裁切推近；建议拆为「空景底板 → 原位落人」两步法",
-                    unit_id,
-                )
-            )
         if (
             has_dynamic_clock
             and unit.get("layer") == "shot"

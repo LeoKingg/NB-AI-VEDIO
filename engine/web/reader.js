@@ -26,7 +26,7 @@ function latestReading(append = false) {
   const draft = candidate && (!locked || append);
   const record = draft ? candidate : formal;
   if (!record) return null;
-  const content = draft ? ws.active_job?.content || ws.saved_draft?.content : state.script_pack?.content;
+  const content = draft ? ws.pending_draft?.content || ws.saved_draft?.content : state.script_pack?.content;
   return {...record, key, content, label: draft ? (locked ? '追加幕待审' : '候选稿') : locked ? '正式剧本' : '待定稿'};
 }
 

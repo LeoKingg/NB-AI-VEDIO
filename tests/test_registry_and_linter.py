@@ -7,7 +7,7 @@ from pathlib import Path
 
 from engine.linter import active_observations_for_models, lint_manifest, summary
 from engine.parser import parse_document_text, parse_storyboard_text
-from engine.registry import load_models
+from engine.registry import RegistryError, load_models, validate_model_patterns
 
 
 def model_card(model_id="mock-model-z", max_refs=1):
@@ -39,6 +39,10 @@ class RegistryAndLinterTests(unittest.TestCase):
         folder.mkdir(parents=True)
         (folder / "rules.json").write_text(json.dumps(model_card()), encoding="utf-8")
         (folder / "guide.md").write_text("guide", encoding="utf-8")
+
+    def test_invalid_combined_advisory_fails_closed(self):
+        with self.assertRaises(RegistryError):
+            validate_model_patterns({"soft_warning_patterns": [{"rule_id": "combo", "all_patterns": ["valid", "["]}]})
 
     def tearDown(self):
         self.temp.cleanup()
