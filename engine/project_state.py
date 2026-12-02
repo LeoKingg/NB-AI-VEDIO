@@ -17,12 +17,8 @@ from . import storage
 from .storage import (
     MANIFEST_LOCK,
     ManifestError,
-    PROJECTS_ROOT,
-    REPO_ROOT,
     SLUG_RE,
-    UNIT_ID_RE,
     atomic_write_json,
-    atomic_write_text,
     project_dir,
     sandbox_path,
     utcnow,
@@ -34,6 +30,8 @@ ENTITY_GROUPS = {"actors", "spaces", "props"}
 VALID_REVIEW_STATUSES = {"approved", "revise", "fallback"}
 VALID_VIDEO_REVIEW_STATUSES = {"pending", "approved", "revise", "reshoot"}
 VALID_FALLBACK_ROUTES = {"scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"}
+
+
 def manifest_path(slug: str, projects_root: Path | None = None) -> Path:
     return sandbox_path(project_dir(slug, projects_root), "manifest.json")
 
@@ -360,8 +358,7 @@ def init_project(
         "video_lint_by_file": {},
     }
     save_manifest(slug, data, projects_root)
-    script = directory / "01_script_pack.md"
-    script.write_text(f"# 《{title}》拍摄定稿剧本包\n\n", encoding="utf-8")
+    storage.write_script(directory, f"# 《{title}》拍摄定稿剧本包\n\n")
     return data
 
 
@@ -598,15 +595,23 @@ def known_asset_ids(data: dict[str, Any]) -> set[str]:
 
 
 def is_approved_file_missing(unit: dict[str, Any], project_root: Path | None) -> bool:
-    if project_root is None:
-        return False
+    return project_root is not None and _approved_file(unit, project_root) is None
+
+
+def _approved_file(unit: dict[str, Any], project_root: Path | None) -> str | None:
     approved = unit.get("approved_version")
-    record = next((item for item in unit.get("versions", []) if item.get("version") == approved), None)
+    record = next((v for v in unit.get("versions", []) if v.get("version") == approved), None)
     if not record or not record.get("file"):
-        return True
-    base = project_root.resolve()
-    target = (base / str(record["file"])).resolve()
-    return (target != base and base not in target.parents) or not target.is_file()
+        return None
+    relative = str(record["file"]).replace("\\", "/")
+    if project_root is not None:
+        try:
+            target = sandbox_path(project_root, relative)
+        except ManifestError:
+            return None
+        if not target.is_file():
+            return None
+    return relative
 
 
 def resolve_approved_unit_file(
@@ -630,15 +635,9 @@ def resolve_approved_unit_file(
         return unit, None, "dirty"
     if require_lint_pass and unit.get("lint_status") != "PASS":
         return unit, None, "lint"
-    record = next((item for item in unit.get("versions", []) if item.get("version") == approved), None)
-    if not record or not record.get("file"):
+    rel_file = _approved_file(unit, project_root)
+    if rel_file is None:
         return unit, None, "file-missing"
-    rel_file = str(record["file"]).replace("\\", "/")
-    if project_root is not None:
-        base = project_root.resolve()
-        target = (base / rel_file).resolve()
-        if (target != base and base not in target.parents) or not target.is_file():
-            return unit, None, "file-missing"
     return unit, rel_file, None
 
 
@@ -821,4 +820,3 @@ def set_video_review(
             reviews[cleaned_id]["media_version"] = media_version
         save_manifest(slug, data, projects_root)
         return data
-

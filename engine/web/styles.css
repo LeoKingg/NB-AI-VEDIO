@@ -497,7 +497,6 @@ dialog::backdrop { background:rgba(0,0,0,.76); backdrop-filter:blur(4px); }
 .line-added {background:#173c30; border-left:2px solid #59bd8c;}
 .line-removed {background:#442b2e; border-left:2px solid #d69596;}
 #quoteSelection {position:fixed; z-index:25; box-shadow:0 3px 12px #0008;}
-#mediaTools {display:grid;gap:14px;margin-top:18px;}
 #nextHint {display:block;}
 #nextStage:empty {display:none;}
 @media(max-width:700px){.reading-diff {grid-template-columns:minmax(0,1fr);} #readingBoard {padding:8px;} .screenplay {font-size:16px;} }

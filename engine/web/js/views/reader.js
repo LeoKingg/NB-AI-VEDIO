@@ -1,41 +1,42 @@
-let makingTools = false;
-let displayedScript = null;
-let readerRequest = 0;
-let selectedQuote = '';
+import { load, postWorkshop, requestWorkshop } from '../api.js';
+import { views } from '../bindings.js';
+import { renderMarkdown, renderMdInline } from '../markdown.js';
+import { byId, copyText, esc, fileUrl, session, toast } from '../store.js';
+import { fetchReferenceBreakdown } from './breakdown-editor.js';
 
-function resetReader() {
-  displayedScript = null;
-  readerRequest++;
-  selectedQuote = '';
+export function resetReader() {
+  session.displayedScript = null;
+  session.readerRequest++;
+  session.selectedQuote = '';
   byId('quoteSelection').hidden = true;
   byId('readingBoard').replaceChildren();
 }
 
-function openMakingTools() {
-  view = 'script';
-  makingTools = true;
-  closeUnitInspector(false);
-  render();
-  topOfWork();
+export function openMakingTools() {
+  session.view = 'script';
+  session.makingTools = true;
+  views.closeUnitInspector(false);
+  views.render();
+  views.topOfWork();
 }
 
 function latestReading(append = false) {
-  const ws = state.script_workshop || {};
+  const ws = session.projectData.script_workshop || {};
   const {formal, candidate, key} = ws.reader || {};
-  const locked = state.manifest.project.script_locked;
+  const locked = session.projectData.manifest.project.script_locked;
   const draft = candidate && (!locked || append);
   const record = draft ? candidate : formal;
   if (!record) return null;
-  const content = draft ? ws.pending_draft?.content || ws.saved_draft?.content : state.script_pack?.content;
+  const content = draft ? ws.pending_draft?.content || ws.saved_draft?.content : session.projectData.script_pack?.content;
   return {...record, key, content, label: draft ? (locked ? '追加幕待审' : '候选稿') : locked ? '正式剧本' : '待定稿'};
 }
 
-function readLatest(append = false) {
-  readerRequest++;
-  displayedScript = latestReading(append);
+export function readLatest(append = false) {
+  session.readerRequest++;
+  session.displayedScript = latestReading(append);
   byId('readingBoard').replaceChildren();
   renderReadingBoard();
-  topOfWork();
+  views.topOfWork();
 }
 
 function scriptSections(content) {
@@ -66,14 +67,14 @@ function readingLine(line) {
     '<p>'+renderMdInline(line)+'</p>';
 }
 
-function renderReadingBoard() {
-  const board = byId('readingBoard'), ws = state.script_workshop || {};
+export function renderReadingBoard() {
+  const board = byId('readingBoard'), ws = session.projectData.script_workshop || {};
   const latest = latestReading();
-  if (!displayedScript) displayedScript = latest;
-  const doc = displayedScript;
+  if (!session.displayedScript) session.displayedScript = latest;
+  const doc = session.displayedScript;
   if (!board.querySelector('.reading-heading')) {
-    board.innerHTML = `<header class="reading-heading"><div><h1>${esc(state.manifest.project.title)}</h1><p id="readingStatus"></p></div>
-      <div class="toolbar"><button onclick="readerReferences()">参考片</button><button id="readingHistory" onclick="readerHistory()">历史版本</button></div></header>
+    board.innerHTML = `<header class="reading-heading"><div><h1>${esc(session.projectData.manifest.project.title)}</h1><p id="readingStatus"></p></div>
+      <div class="toolbar"><button data-action="readerReferences">参考片</button><button id="readingHistory" data-action="readerHistory">历史版本</button></div></header>
       <div id="readingActions" class="toolbar"></div><article class="screenplay"></article>`;
     if (doc) {
       board.querySelector('article').dataset.rendered = 'true';
@@ -89,18 +90,18 @@ function renderReadingBoard() {
   const actions = byId('readingActions');
   const changed = doc && ws.reader?.key !== doc.key;
   const controls = [];
-  if (changed || (doc?.history && latest)) controls.push(`<button onclick="readLatest()">${changed ? '新版已到，查看新版' : '回到当前剧本'}</button>`);
-  const append = ws.reader?.candidate && state.manifest.project.script_locked;
-  if (append && doc?.digest !== ws.reader.candidate.digest) controls.push('<button onclick="readLatest(true)">查看追加幕 · 待审</button>');
-  if (doc && previousVersion(doc)) controls.push('<button onclick="readerCompare()">与上一版对比</button>');
-  if (doc && !changed && !doc.history && (!state.manifest.project.script_locked || (append && doc.digest === ws.reader.candidate.digest)))
-    controls.push(`<button class="primary" onclick="readerConfirm()">${append ? '确认追加幕' : '将 '+esc(doc.version)+' 定为正式剧本'}</button>`);
+  if (changed || (doc?.history && latest)) controls.push(`<button data-action="readLatest">${changed ? '新版已到，查看新版' : '回到当前剧本'}</button>`);
+  const append = ws.reader?.candidate && session.projectData.manifest.project.script_locked;
+  if (append && doc?.digest !== ws.reader.candidate.digest) controls.push('<button data-action="readAppendDraft">查看追加幕 · 待审</button>');
+  if (doc && previousVersion(doc)) controls.push('<button data-action="readerCompare">与上一版对比</button>');
+  if (doc && !changed && !doc.history && (!session.projectData.manifest.project.script_locked || (append && doc.digest === ws.reader.candidate.digest)))
+    controls.push(`<button class="primary" data-action="readerConfirm">${append ? '确认追加幕' : '将 '+esc(doc.version)+' 定为正式剧本'}</button>`);
   const html = controls.join('');
   if (actions.dataset.controls !== html) {actions.innerHTML = html; actions.dataset.controls = html;}
 }
 
 function previousVersion(doc) {
-  const versions = state.script_workshop?.versions || [];
+  const versions = session.projectData.script_workshop?.versions || [];
   const index = versions.findIndex(v=>v.version_id === doc.version);
   return versions.slice(0,index < 0 ? versions.length : index).reverse().find(v=>v.digest !== doc.digest);
 }
@@ -117,26 +118,25 @@ async function versionText(record) {
   return (await postWorkshop({action:'read_version',version_id:record.version_id}))?.content;
 }
 
-function readerHistory() {
+export function readerHistory() {
   const body = readerModal('历史版本');
-  for (const record of [...state.script_workshop.versions].reverse()) {
+  for (const record of [...session.projectData.script_workshop.versions].reverse()) {
     const button = document.createElement('button');
     button.textContent = record.version_id + ' · ' + (record.summary || '剧本');
     button.onclick = async () => {
-      const request = ++readerRequest, key = state.script_workshop.reader.key;
+      const request = ++session.readerRequest, key = session.projectData.script_workshop.reader.key;
       const content = await versionText(record);
-      if (request !== readerRequest || !byId('readerDialog').open) return;
+      if (request !== session.readerRequest || !byId('readerDialog').open) return;
       if (!content) return toast('这版正文暂时无法读取');
-      displayedScript = {version:record.version_id,digest:record.digest,key,content,label:'历史版本',history:true};
+      session.displayedScript = {version:record.version_id,digest:record.digest,key,content,label:'历史版本',history:true};
       byId('readerDialog').close();
       byId('readingBoard').replaceChildren();
-      renderReadingBoard(); topOfWork();
+      renderReadingBoard(); views.topOfWork();
     };
     body.append(button);
   }
 }
 
-// Align exact lines in order. Unique anchors keep repeated dialogue in its own scene.
 function matchingLines(left, right) {
   const matches = [new Set(), new Set()];
   function align(a,b,c,d) {
@@ -169,12 +169,12 @@ function sceneKey(title) {
   return title.match(/第\s*[零〇一二三四五六七八九十百\d]+\s*(?:集|幕|场)(?:\s*[/／]\s*第\s*[零〇一二三四五六七八九十百\d]+\s*(?:幕|场))?/)?.[0] || title;
 }
 
-async function readerCompare() {
-  const doc = displayedScript, prev = previousVersion(doc);
+export async function readerCompare() {
+  const doc = session.displayedScript, prev = previousVersion(doc);
   if (!prev) return;
-  const body = readerModal('与上一版对比'), request = ++readerRequest;
+  const body = readerModal('与上一版对比'), request = ++session.readerRequest;
   const old = await versionText(prev);
-  if (request !== readerRequest || !byId('readerDialog').open) return;
+  if (request !== session.readerRequest || !byId('readerDialog').open) return;
   if (!old) {body.textContent='上一版正文暂时无法读取'; return;}
   const earlier = scriptSections(old).scenes, now = scriptSections(doc.content).scenes;
   const pairs = now.map(scene=>{
@@ -198,11 +198,11 @@ async function readerCompare() {
   picker.onchange=paint; body.append(picker,compare); paint();
 }
 
-function readerReferences() {
+export function readerReferences() {
   const body = readerModal('参考片');
     const add=document.createElement('button'); add.textContent='导入参考片';
     add.onclick=()=>byId('refImportDialog').showModal();body.append(add);
-  const files=state.reference_videos || [];
+  const files=session.projectData.reference_videos || [];
   if (!files.length) {body.insertAdjacentHTML('beforeend','<p>还没有参考片。</p>'); return;}
   for (const ref of files) {
     const section=document.createElement('section'); body.append(section);
@@ -218,22 +218,22 @@ function readerReferences() {
   }
 }
 
-function readerConfirm() {
-  const doc=displayedScript, project=currentSlug, locked=state.manifest.project.script_locked;
+export function readerConfirm() {
+  const doc=session.displayedScript, project=session.currentSlug, locked=session.projectData.manifest.project.script_locked;
   const body=readerModal(('确认定稿 · ')+doc.version);
   const p=document.createElement('p');
-  const missing=state.script_workshop?.validation?.p0||[];
-  p.textContent=locked?'将此追加幕并入正式剧本，已锁定的前幕继续保留。':`锁定《${state.manifest.project.title}》的 ${doc.version}，随后可以按这版剧本开始分镜。`;
+  const missing=session.projectData.script_workshop?.validation?.p0||[];
+  p.textContent=locked?'将此追加幕并入正式剧本，已锁定的前幕继续保留。':`锁定《${session.projectData.manifest.project.title}》的 ${doc.version}，随后可以按这版剧本开始分镜。`;
   body.append(p);
-  if (!state.script_workshop?.reader?.candidate && missing.length) {
-    const list=document.createElement('p');list.textContent='尚可补齐：'+missing.map(scriptCheckMessage).join('、');body.append(list);
+  if (!session.projectData.script_workshop?.reader?.candidate && missing.length) {
+    const list=document.createElement('p');list.textContent='尚可补齐：'+missing.map(views.scriptCheckMessage).join('、');body.append(list);
   }
   const ok=document.createElement('button');ok.className='primary';ok.textContent='确认 '+doc.version;
-  ok.onclick=()=>shellAction(async ()=>{
+  ok.onclick=()=>views.shellAction(async ()=>{
     ok.disabled=true;
     try {
-      const res=await readApi('/api/script-workshop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project,action:'confirm_reader_version',key:doc.key,digest:doc.digest})});
-      if (currentSlug!==project) return;
+      const res=await requestWorkshop({project,action:'confirm_reader_version',key:doc.key,digest:doc.digest});
+      if (session.currentSlug!==project) return;
       byId('readerDialog').close();
       if (res.confirmed) {resetReader();await load();toast(locked?'追加幕已定稿':'已定为正式剧本');}
       else {await load();toast(res.message);}
@@ -241,21 +241,23 @@ function readerConfirm() {
   });body.append(ok);
 }
 
-document.addEventListener('selectionchange',()=>{
-  const btn=document.getElementById('quoteSelection'),sel=window.getSelection();
-  if (!btn) return;
-  const parent=node=>node?.nodeType===1 ? node : node?.parentElement;
-  const scene=parent(sel?.anchorNode)?.closest('#readingBoard [data-scene]');
-  if (!scene || sel.isCollapsed || !displayedScript || !scene.contains(sel.focusNode)) {btn.hidden=true; return;}
-  selectedQuote=`《${state.manifest.project.title}》 ${displayedScript.version} · ${scene.dataset.scene}\n${sel.toString()}`;
-  const rect=sel.getRangeAt(0).getBoundingClientRect();
-  btn.style.left=Math.max(4,Math.min(innerWidth-88,rect.left))+'px';
-  btn.style.top=Math.max(4,Math.min(innerHeight-40,rect.top-36))+'px';
-  btn.hidden=false;
-});
-document.getElementById('quoteSelection').onpointerdown=e=>e.preventDefault();
-document.getElementById('quoteSelection').onclick=()=>copyText(selectedQuote,'已复制原句、版本和场次');
-document.getElementById('readerDialog').addEventListener('close',()=>{
-  readerRequest++;
-  document.getElementById('readerDialogBody').replaceChildren();
-});
+export function bindReaderControls() {
+  document.addEventListener('selectionchange',()=>{
+    const btn=document.getElementById('quoteSelection'),sel=window.getSelection();
+    if (!btn) return;
+    const parent=node=>node?.nodeType===1 ? node : node?.parentElement;
+    const scene=parent(sel?.anchorNode)?.closest('#readingBoard [data-scene]');
+    if (!scene || sel.isCollapsed || !session.displayedScript || !scene.contains(sel.focusNode)) {btn.hidden=true; return;}
+    session.selectedQuote=`《${session.projectData.manifest.project.title}》 ${session.displayedScript.version} · ${scene.dataset.scene}\n${sel.toString()}`;
+    const rect=sel.getRangeAt(0).getBoundingClientRect();
+    btn.style.left=Math.max(4,Math.min(innerWidth-88,rect.left))+'px';
+    btn.style.top=Math.max(4,Math.min(innerHeight-40,rect.top-36))+'px';
+    btn.hidden=false;
+  });
+  document.getElementById('quoteSelection').onpointerdown=e=>e.preventDefault();
+  document.getElementById('quoteSelection').onclick=()=>copyText(session.selectedQuote,'已复制原句、版本和场次');
+  document.getElementById('readerDialog').addEventListener('close',()=>{
+    session.readerRequest++;
+    document.getElementById('readerDialogBody').replaceChildren();
+  });
+}

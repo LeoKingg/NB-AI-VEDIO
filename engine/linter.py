@@ -6,7 +6,10 @@ from pathlib import Path
 from typing import Any, Callable
 
 from .project_state import is_approved_file_missing, abstract_entity_ids, known_asset_ids
-from .registry import KNOWN_MODEL_SLUG_RE, STYLE_MATRIX_MODEL_RE, load_common_advisories, REGISTRY_ROOT, RegistryError, load_models, validate_model_patterns
+from .registry import (
+    KNOWN_MODEL_SLUG_RE, REGISTRY_ROOT, RegistryError, load_common_advisories, load_models,
+    rule_patterns, style_matrix_model, validate_model_patterns,
+)
 
 
 PLACEHOLDER_RE = re.compile(r"\b(?:TODO|TBD|FIXME)\b|\[待填[^\]]*\]|<<[^>]+>>", re.IGNORECASE)
@@ -360,14 +363,10 @@ def lint_manifest(
                     findings.append(
                         Finding("P0", "ENG-REF-NOT-APPROVED", f"Reference has no approved version: {ref}", unit_id)
                     )
-            elif project_root is not None:
-                relative = record.get("file")
-                base = project_root.resolve()
-                target = (base / str(relative)).resolve() if relative else None
-                if target is None or (target != base and base not in target.parents) or not target.is_file():
-                    findings.append(
-                        Finding("P0", "ENG-REF-NOT-ON-DISK", f"Approved reference file is missing: {ref}", unit_id)
-                    )
+            elif is_approved_file_missing(referenced, project_root):
+                findings.append(
+                    Finding("P0", "ENG-REF-NOT-ON-DISK", f"Approved reference file is missing: {ref}", unit_id)
+                )
 
         speaker_id = str(unit.get("speaker_id") or "").strip()
         if speaker_id:
@@ -401,15 +400,14 @@ def lint_manifest(
                 )
 
         for rule in [*common_rules, *card.get("soft_warning_patterns", [])]:
-            if rule.get("layers") and unit.get("layer") not in rule["layers"]:
+            selectors = [
+                unit.get(field) in rule[values]
+                for field, values in (("layer", "layers"), ("entity_group", "entity_groups"))
+                if values in rule
+            ]
+            if selectors and not any(selectors):
                 continue
-            if rule.get("entity_groups") and unit.get("entity_group") not in rule["entity_groups"]:
-                continue
-            pattern = str(rule.get("pattern", ""))
-            try:
-                matched = all(re.search(p, prompt, re.IGNORECASE) for p in rule.get("all_patterns", [pattern]))
-            except re.error as exc:
-                raise RegistryError(f"Invalid regex in model '{model_id}' rule '{rule.get('rule_id', 'MODEL-SOFT')}': {exc}") from exc
+            matched = all(re.search(p, prompt, re.IGNORECASE) for p in rule_patterns(rule))
             if matched:
                 findings.append(
                     Finding("P1", str(rule.get("rule_id", "MODEL-SOFT")), str(rule.get("message", "Model advisory")), unit_id)
@@ -463,19 +461,16 @@ def lint_manifest(
                 None,
             )
         )
-    if project_root is not None and default_img:
-        sm_path = project_root / "00_style_matrix.md"
-        if sm_path.is_file():
-            sm_match = STYLE_MATRIX_MODEL_RE.search(sm_path.read_text(encoding="utf-8", errors="replace"))
-            if sm_match and sm_match.group(1).lower() != default_img.lower():
-                findings.append(
-                    Finding(
-                        "P1",
-                        "ADV-MODEL-DRIFT",
-                        f"00_style_matrix.md 声明主力生图={sm_match.group(1)}，与 manifest.project.default_image_model={default_img} 不一致",
-                        None,
-                    )
-                )
+    matrix_model = style_matrix_model(project_root) if project_root is not None and default_img else None
+    if matrix_model and matrix_model != default_img.lower():
+        findings.append(
+            Finding(
+                "P1",
+                "ADV-MODEL-DRIFT",
+                f"00_style_matrix.md 声明主力生图={matrix_model}，与 manifest.project.default_image_model={default_img} 不一致",
+                None,
+            )
+        )
 
     findings.extend(
         observation_preflight_findings(

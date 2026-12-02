@@ -1,4 +1,6 @@
-function unitDisplayName(unit, entities = {}) {
+import { icon } from '../icons.js';
+
+export function unitDisplayName(unit, entities = {}) {
   if (!unit) return '';
   if (unit.id === 'HERO-LOOKDEV' || unit.layer === 'hero') return '全片定调图';
   if (unit.layer === 'entity') {
@@ -18,8 +20,7 @@ function unitDisplayName(unit, entities = {}) {
   return ({actors:'角色底图',spaces:'场景底图',props:'道具底图'}[unit.entity_group] || '参考底图');
 }
 
-/* Pipeline layout is a presentation preference. Edges always come from project data. */
-const StudioCanvas = (() => {
+export const StudioCanvas = (() => {
   const nodeWidth = 212, nodeHeight = 154, columnSpacing = 268, rowSpacing = 198;
   const minZoom = 0.25, maxZoom = 2;
   const svgNS = 'http://www.w3.org/2000/svg';

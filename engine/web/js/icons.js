@@ -1,4 +1,3 @@
-// The workbench uses one stroke weight at every size.
 const iconPaths = {
   mark: '<path d="M3 7.8 19.2 3l1 3.4L4 11.2zM4 11h16.5v9H4zM7.3 6.7l3.7 2.5m2-4.2 3.7 2.5"/><path d="M8 16h5"/>',
   plus: '<path d="M12 5v14M5 12h14"/>',
@@ -32,10 +31,12 @@ const iconPaths = {
   compare: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="M12 2v20"/>',
   maximize: '<path d="M3 9V3h6m6 0h6v6M3 15v6h6m6 0h6v-6"/>'
 };
-iconPaths.x = iconPaths.close;
-iconPaths.pencil = iconPaths.edit;
-function icon(name, size = 18) {
+
+export function icon(name, size = 18) {
   return '<svg aria-hidden="true" focusable="false" width="' + Number(size) + '" height="' + Number(size) +
     '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">' +
     (iconPaths[name] || '') + '</svg>';
 }
+
+iconPaths.x = iconPaths.close;
+iconPaths.pencil = iconPaths.edit;

@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import socket
 import subprocess
@@ -12,9 +11,10 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .registry import STYLE_MATRIX_MODEL_RE
+from .registry import style_matrix_model
 from .cli_probe import find_external_cli, jimeng_connection
-from .project_state import load_manifest, phase4_by_act, project_dir
+from .storage import project_dir
+from .project_state import load_manifest, phase4_by_act
 
 
 PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "GFLOW_CLI_BROWSER_PROXY")
@@ -168,19 +168,12 @@ def _inspect_project(slug: str, projects_root: Path | None) -> tuple[dict[str, A
             f"项目 {slug} manifest.project.default_image_model={default_img!r} 与实际单元模型 {actual_img_models} 不一致；请运行 studio.py set-project {slug} --image-model <model>"
         )
 
-    style_matrix_path = root / "00_style_matrix.md"
-    style_matrix_model: str | None = None
-    style_matrix_drift = False
-    if style_matrix_path.is_file():
-        sm_text = style_matrix_path.read_text(encoding="utf-8", errors="replace")
-        match = STYLE_MATRIX_MODEL_RE.search(sm_text)
-        if match:
-            style_matrix_model = match.group(1).lower()
-            if default_img and style_matrix_model != default_img.lower():
-                style_matrix_drift = True
-                warnings.append(
-                    f"项目 {slug} 00_style_matrix.md 声明主力生图={style_matrix_model}，与 default_image_model={default_img} 不一致"
-                )
+    matrix_model = style_matrix_model(root)
+    style_matrix_drift = bool(matrix_model and default_img and matrix_model != default_img.lower())
+    if style_matrix_drift:
+        warnings.append(
+            f"项目 {slug} 00_style_matrix.md 声明主力生图={matrix_model}，与 default_image_model={default_img} 不一致"
+        )
 
     geo_path = root / "00_geometry_fact_card.md"
     geo_info: dict[str, Any] = {"exists": geo_path.is_file()}
@@ -216,7 +209,7 @@ def _inspect_project(slug: str, projects_root: Path | None) -> tuple[dict[str, A
             "default_video_model": str(proj.get("default_video_model") or "").strip(),
             "actual_image_models": actual_img_models,
             "model_drift": model_drift,
-            "style_matrix_model": style_matrix_model,
+            "style_matrix_model": matrix_model,
             "style_matrix_drift": style_matrix_drift,
             "geometry_fact_card": geo_info,
             "phase4_by_act": phase4_by_act(data, project_root=root),

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="color-scheme" content="dark">
   <title>电影暗房 · 项目大厅</title>
-  <style>/*__STYLES__*/</style>
+  <link rel="stylesheet" href="/static/styles.css">
 </head>
 <body>
 <div id="gallery">
@@ -43,7 +43,7 @@
     <button data-view="assets" aria-label="角色与定调"><span>角色与定调</span></button>
     <button data-view="create" aria-label="分镜"><span>分镜</span></button>
     <button id="tabVideos" data-view="videos" aria-label="视频与成片"><span>视频与成片</span></button>
-    <details class="rail-more"><summary>更多</summary><button id="toolsNav" onclick="openMakingTools()">制作工具</button><button data-view="ledger"><span data-icon="shield"></span>项目体检</button></details>
+    <details class="rail-more"><summary>更多</summary><button id="toolsNav" data-action="openMakingTools">制作工具</button><button data-view="ledger"><span data-icon="shield"></span>项目体检</button></details>
   </nav>
   <header class="studio-bar">
     <button id="breadcrumbHome" class="quiet" title="返回项目大厅">项目大厅</button>
@@ -89,7 +89,7 @@
     </div>
     <div id="scriptToolbar" class="toolbar"></div>
   </div>
-  <div id="scriptContainer"></div><div id="mediaTools"><div class="toolbar online-only"><label>归档到 <select id="videoGroup"></select></label><label id="groupNameLabel" hidden>分组名称 <input type="text" id="groupName" placeholder="例如 E01" maxlength="64"></label><label class="file-button">上传视频<input id="videoUpload" type="file" accept=".mp4,.mov,.webm,.mkv"></label></div><div class="toolbar online-only"><label>绑定角色 <select id="audioActor"></select></label><label class="file-button">上传干声<input id="audioUpload" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg"></label></div><label class="file-button online-only">上传情绪板<input id="moodUpload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif"></label></div></div>
+  <div id="scriptContainer"></div></div>
 </section>
 <section id="assets" class="work-panel" hidden>
   <div class="room-title"><h2>角色与定调</h2><span id="assetCount" class="muted"></span></div>
@@ -100,11 +100,13 @@
   </section>
   <div class="asset-section">
     <div class="asset-heading"><h3>情绪板</h3></div>
-    <div id="moodboardBox" class="asset-gallery"></div>
+    <label class="file-button online-only">上传情绪板<input id="moodUpload" type="file" accept=".png,.jpg,.jpeg,.webp,.gif,.avif"></label>
+  <div id="moodboardBox" class="asset-gallery"></div>
   </div>
   <div class="asset-section">
     <div class="asset-heading"><h3>角色参考干声</h3></div>
-    <div id="audioLibrary" class="audio-library"></div>
+    <div class="toolbar online-only"><label>绑定角色 <select id="audioActor"></select></label><label class="file-button">上传干声<input id="audioUpload" type="file" accept=".wav,.mp3,.m4a,.aac,.flac,.ogg"></label></div>
+  <div id="audioLibrary" class="audio-library"></div>
   </div>
 
 </section>
@@ -113,6 +115,7 @@
   <div class="room-title"><h2>视频与成片</h2>
     
   </div>
+  <div class="toolbar online-only"><label>归档到 <select id="videoGroup"></select></label><label id="groupNameLabel" hidden>分组名称 <input type="text" id="groupName" placeholder="例如 E01" maxlength="64"></label><label class="file-button">上传视频<input id="videoUpload" type="file" accept=".mp4,.mov,.webm,.mkv"></label></div>
   <div id="videosToolbar" class="toolbar"></div>
   
   <div id="videosLintBox"></div><div id="videosFinalBox"></div><div id="videosClipsBox"></div><div id="videosQaBox"></div>
@@ -124,7 +127,7 @@
   <div class="toolbar asset-section">
     <label>选镜范围 <select id="ledgerScope"></select></label>
     <label>挑片状态 <select id="ledgerStatus"><option value="all">全部状态</option><option value="pending">待挑片</option><option value="todo">待出图 / 返工</option><option value="rework">微调 / 换法</option><option value="approved">已定稿</option><option value="dirty">上游改版</option></select></label>
-    <button id="ledgerFastReview" onclick="openFastReview()">逐镜快审</button>
+    <button id="ledgerFastReview" data-action="reviewAllShots">逐镜快审</button>
   </div>
   <div id="ledgerGrid" class="ledger-grid"></div>
 </section>
@@ -136,7 +139,7 @@
 <dialog id="deleteMediaDialog" class="media-dialog">
   <h3>删除这个文件？</h3>
   <p id="deleteMediaName"></p><p class="muted">文件及其在本剧目中的关联会一并移除。</p>
-  <div class="toolbar"><button autofocus onclick="document.querySelector('#deleteMediaDialog').close()">取消</button><button class="btn-bad" id="deleteMediaConfirm">删除文件</button></div>
+  <div class="toolbar"><button autofocus data-action="closeDialog">取消</button><button class="btn-bad" id="deleteMediaConfirm">删除文件</button></div>
 </dialog>
 
 <dialog id="player">
@@ -175,8 +178,8 @@
     <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
       <label class="muted">左侧 <select id="cmpLeftSel"></select></label>
       <label class="muted">右侧 <select id="cmpRightSel"></select></label>
-      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">安全区</button>
-      <button type="button" onclick="document.querySelector('#compareModal').close()">关闭 (Esc)</button>
+      <button type="button" class="safe-toggle-btn" data-action="toggleSafeZone">安全区</button>
+      <button type="button" data-action="closeDialog">关闭 (Esc)</button>
     </div>
   </div>
   <div class="compare-stage" id="compareStage">
@@ -211,8 +214,8 @@
     <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
       <button type="button" id="frCompareBtn" style="display:none">滑块对比 (C)</button>
       <button type="button" id="frScribbleBtn">涂鸦</button>
-      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">安全区 (S)</button>
-      <button type="button" onclick="document.querySelector('#fastReviewModal').close()">关闭 (Esc)</button>
+      <button type="button" class="safe-toggle-btn" data-action="toggleSafeZone">安全区 (S)</button>
+      <button type="button" data-action="closeDialog">关闭 (Esc)</button>
     </div>
   </div>
   <div class="fast-stage">
@@ -248,8 +251,8 @@
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:8px">
     <strong id="lightboxCaption"></strong>
     <div style="display:flex;gap:6px">
-      <button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">安全区</button>
-      <button onclick="document.querySelector('#lightbox').close()">关闭</button>
+      <button type="button" class="safe-toggle-btn" data-action="toggleSafeZone">安全区</button>
+      <button data-action="closeDialog">关闭</button>
     </div>
   </div>
   <div class="frame-box" style="max-height:78vh">
@@ -272,7 +275,7 @@
       <button type="button" id="scUndo">撤销</button>
       <button type="button" id="scClear">清空重写</button>
       <button type="button" id="scSave" class="btn-ok">保存并挂为涂鸦</button>
-      <button type="button" onclick="document.querySelector('#scribbleModal').close()">取消</button>
+      <button type="button" data-action="closeDialog">取消</button>
     </div>
   </div>
   <div class="scribble-wrap">
@@ -302,8 +305,8 @@
   </dialog>
   <dialog id="refImportDialog" aria-labelledby="refImportTitle">
     <div class="dialog-title"><h2 id="refImportTitle">导入参考片</h2><button data-close="refImportDialog">关闭</button></div>
-    <label id="refVideoDropzone" class="dropzone drop-file" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropReferenceVideo(event,this)">
-      拖入视频或选择文件<input type="file" accept=".mp4,.mov,.webm,.mkv,video/*" onchange="uploadReferenceVideo(this.files[0]);this.value=''">
+    <label id="refVideoDropzone" class="dropzone drop-file" data-dragover-action="dragOver" data-dragleave-action="dragLeave" data-drop-action="dropReferenceVideo">
+      拖入视频或选择文件<input type="file" accept=".mp4,.mov,.webm,.mkv,video/*" data-change-action="uploadReferenceVideo">
     </label>
   </dialog>
 </div>
@@ -321,6 +324,6 @@
   </form>
 </dialog>
 <div id="toast" role="status" aria-live="polite"></div>
-<script>/*__SCRIPT__*/</script>
+<script type="module" src="/static/main.js"></script>
 </body>
 </html>

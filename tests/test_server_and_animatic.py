@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import graphlib
 import json
 import re
 import shutil
@@ -90,6 +91,12 @@ class ServerTests(unittest.TestCase):
         cards = {p["slug"]: p for p in json.load(self.request("/api/projects"))["projects"]}
         self.assertFalse(cards["legacy"]["has_script_body"])
         self.assertTrue(cards["demo"]["has_script_body"])
+
+    def test_manual_save_to_unknown_project_leaves_no_directory(self):
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            self.post_json("/api/script", project="unused", content="# 草稿")
+        self.assertEqual(400, caught.exception.code)
+        self.assertFalse((self.projects / "unused").exists())
 
     def test_saving_manual_script_from_outline_reopens_body(self):
         project = self.post_json("/api/projects", title="手写故事")["slug"]
@@ -337,7 +344,7 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(403, caught.exception.code)
 
     def test_upload_reference_video(self):
-        html = self.request("/").read().decode("utf-8")
+        html = self.workbench_sources()
         self.assertIn("refVideoDropzone", html)
         self.assertIn("uploadReferenceVideo", html)
 
@@ -371,7 +378,7 @@ class ServerTests(unittest.TestCase):
         self.assertNotIn(version, json.load(self.request("/api/state"))["available_version_files"])
 
     def test_ui_has_animatic_and_safe_zone(self):
-        html = self.request("/").read().decode("utf-8")
+        html = self.workbench_sources()
         for token in (
             "Animatic",
             "safeToggle",
@@ -387,17 +394,50 @@ class ServerTests(unittest.TestCase):
             self.assertIn(token, html)
 
 
+    def workbench_sources(self):
+        with self.request("/") as response:
+            shell = response.read().decode()
+        self.assertIn('<script type="module" src="/static/main.js"></script>', shell)
+        self.assertIn('href="/static/styles.css"', shell)
+        graph = {}
+        sources = [shell]
+        pending = ["/static/main.js"]
+        while pending:
+            url = pending.pop()
+            if url in graph:
+                continue
+            with self.request(url) as response:
+                self.assertEqual(200, response.status)
+                self.assertEqual("text/javascript; charset=utf-8", response.headers["Content-Type"])
+                self.assertEqual("no-store", response.headers["Cache-Control"])
+                source = response.read().decode()
+            sources.append(source)
+            dependencies = re.findall(r"""(?:from\s+|^import\s+)['"](\.[^'"]+)['"]""", source, re.MULTILINE)
+            graph[url] = [urllib.parse.urljoin(url, item) for item in dependencies]
+            pending.extend(graph[url])
+        list(graphlib.TopologicalSorter(graph).static_order())
+        web = Path(__file__).resolve().parents[1] / "engine/web"
+        self.assertEqual({"/static/" + f.relative_to(web).as_posix() for f in web.rglob("*.js")}, set(graph))
+        with self.request("/static/styles.css") as response:
+            self.assertEqual("text/css; charset=utf-8", response.headers["Content-Type"])
+            sources.append(response.read().decode())
+        return "\n".join(sources)
+
+    def test_static_files_and_traversal(self):
+        self.workbench_sources()
+        for path in ("/static/../server.py", "/static/%2e%2e/server.py", "/static/index.html",
+                     "/static/js/%2e%2e/main.js", "/static/%5c..%5cserver.py"):
+            with self.subTest(path=path), self.assertRaises(urllib.error.HTTPError) as caught:
+                self.request(path)
+            self.assertIn(caught.exception.code, (403, 404))
+
     @unittest.skipUnless(shutil.which("node"), "node is optional")
     def test_rendered_javascript_syntax_is_valid(self):
-        live_html = self.request("/").read().decode("utf-8")
-        self.assertEqual(1, live_html.count("<script>"))
-        self.assertEqual(1, live_html.count("</script>"))
-        match = re.search(r"<script>(.*)</script>", live_html, re.DOTALL)
-        self.assertIsNotNone(match, "Missing script block in live HTML")
-        js_file = Path(self.temp.name) / "live.js"
-        js_file.write_text(match.group(1), encoding="utf-8")
-        proc = subprocess.run([shutil.which("node"), "--check", str(js_file)], text=True, capture_output=True, check=False)
-        self.assertEqual(0, proc.returncode, f"JS syntax error in live HTML: {proc.stderr}")
+        web = Path(__file__).resolve().parents[1] / "engine/web"
+        for script in web.rglob("*.js"):
+            with self.subTest(script=script):
+                result = subprocess.run([shutil.which("node"), "--check", str(script)], capture_output=True, text=True)
+                self.assertEqual(0, result.returncode, result.stderr)
 
     def test_multi_project_hub_empty_create_switch_and_scoped_files(self):
         empty_projects = Path(self.temp.name) / "empty_projects"
@@ -472,7 +512,7 @@ class ServerTests(unittest.TestCase):
         (proj / "out" / "old" / "E01.1.mp4").write_bytes(b"IGNORED-OLD")
         (proj / "out" / "E01.seams.png").write_bytes(b"SEAMS-PNG")
 
-        html = self.request("/").read().decode("utf-8")
+        html = self.workbench_sources()
         for token in (
             "tabScript",
             "nextActionBar",
@@ -611,7 +651,7 @@ class ServerTests(unittest.TestCase):
         from copy import deepcopy
         from tests.test_reference_breakdown_v2 import SAMPLE_BREAKDOWN_V21_JSON
 
-        html = self.request("/").read().decode("utf-8")
+        html = self.workbench_sources()
         for token in (
             "bd-table-section",
             "bdEvidenceCard",

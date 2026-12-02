@@ -98,3 +98,7 @@ def atomic_write_text(path: Path, text: str) -> None:
             os.close(directory_fd)
     except OSError:
         pass
+
+
+def write_script(root: Path, content: str) -> None:
+    atomic_write_text(sandbox_path(root, "01_script_pack.md"), content)

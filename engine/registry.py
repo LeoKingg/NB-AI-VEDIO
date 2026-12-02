@@ -6,19 +6,26 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
 
-
 from .storage import REPO_ROOT
 
 STYLE_MATRIX_MODEL_RE = re.compile(
     r"主力生图[^\n]*?\b(seedream-5\.5|nano-banana-2\.1|chatgpt-image)\b",
     re.IGNORECASE,
 )
-KNOWN_MODEL_SLUG_RE = re.compile('\\b(?:nano-banana-2\\.1|seedream-5\\.5|seedance-2\\.5|seedance-2\\.0|chatgpt-image)\\b', re.IGNORECASE)
+KNOWN_MODEL_SLUG_RE = re.compile(r"\b(?:nano-banana-2\.1|seedream-5\.5|seedance-2\.5|seedance-2\.0|chatgpt-image)\b", re.IGNORECASE)
 REGISTRY_ROOT = REPO_ROOT / "registry"
 
 
 class RegistryError(ValueError):
     pass
+
+
+def style_matrix_model(root: Path) -> str | None:
+    path = root / "00_style_matrix.md"
+    if not path.is_file():
+        return None
+    match = STYLE_MATRIX_MODEL_RE.search(path.read_text(encoding="utf-8", errors="replace"))
+    return match.group(1).lower() if match else None
 
 
 def _load_json(path: Path) -> dict[str, Any]:
@@ -31,16 +38,23 @@ def _load_json(path: Path) -> dict[str, Any]:
     return data
 
 
+def rule_patterns(rule: dict[str, Any]) -> list[str]:
+    patterns = rule.get("all_patterns", [])
+    if not isinstance(patterns, list) or ("all_patterns" in rule and not patterns):
+        raise RegistryError(f"Expected nonempty all_patterns in rule {rule.get('rule_id')!r}")
+    if "pattern" in rule:
+        patterns = [rule["pattern"], *patterns]
+    if not patterns or not all(isinstance(p, str) and p for p in patterns):
+        raise RegistryError(f"Missing regex in rule {rule.get('rule_id')!r}")
+    return patterns
+
+
 def validate_model_patterns(card: dict[str, Any], source: str = "") -> None:
     model_id = str(card.get("id") or source or "<unknown>")
     for bucket in ("hard_forbidden_patterns", "soft_warning_patterns"):
         for rule in card.get(bucket, []) or []:
-            pattern = str(rule.get("pattern", ""))
             try:
-                patterns = rule.get("all_patterns", [pattern])
-                if not isinstance(patterns, list) or not patterns or not all(isinstance(p, str) and p for p in patterns):
-                    raise RegistryError(f"Missing regex in model {model_id!r} rule {rule.get('rule_id')!r}")
-                for expression in patterns:
+                for expression in rule_patterns(rule):
                     re.compile(expression, re.IGNORECASE)
             except re.error as exc:
                 rule_id = rule.get("rule_id", bucket)
@@ -50,7 +64,9 @@ def validate_model_patterns(card: dict[str, Any], source: str = "") -> None:
 def load_common_advisories(root: Path | None = None) -> list[dict[str, Any]]:
     path = (root or REGISTRY_ROOT) / "common_advisories.json"
     if not path.is_file():
-        return []
+        path = REGISTRY_ROOT / "common_advisories.json"
+        if not path.is_file():
+            return []
     rules = _load_json(path)
     validate_model_patterns(rules, str(path))
     return rules.get("soft_warning_patterns", [])

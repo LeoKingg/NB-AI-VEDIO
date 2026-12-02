@@ -1,7 +1,5 @@
 """Shared use cases for CLI and HTTP writers."""
 from copy import deepcopy
-from .parser import parse_document
-from .project_state import sync_units
 from pathlib import Path
 from typing import Any
 
@@ -9,13 +7,16 @@ from .adaptation_config import (
     apply_direction_to_selections, clean_adaptation_text, disable_replica, get_replica,
     save_linkage_review, save_replica_config,
 )
-from .project_state import MANIFEST_LOCK, ManifestError, load_manifest, project_dir, save_manifest
-from .reference_breakdown import load_breakdown
-from .script_workshop import (
+from .storage import MANIFEST_LOCK, ManifestError, project_dir
+from .parser import parse_document
+from .project_state import load_manifest, save_manifest, sync_units
+from .breakdown import load_breakdown
+from .workshop import (
     lock_project_script, read_workshop_script, read_workshop_state, save_manual_script, save_workshop_state,
 )
 from .linter import lint_manifest, summary
 from .video_linter import lint_video_file
+
 
 def _sync_workshop_brief_from_replica(
     state: dict[str, Any],

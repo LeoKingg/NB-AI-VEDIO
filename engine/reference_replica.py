@@ -20,3 +20,4 @@ from .adaptation_config import (
     save_replica_config,
 )
 from .services import replica_action
+from .adaptation_checks import LINKAGE_SEMANTIC_DIMENSIONS
