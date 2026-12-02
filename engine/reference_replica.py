@@ -17,10 +17,6 @@ from .manifest import (
 )
 from .reference_breakdown import breakdown_report_version, load_breakdown
 from .script_workshop import (
-    PLAYBOOK_PATH,
-    TEMPLATE_PATH,
-    VISUAL_BIBLE_PATH,
-    _read_guide,
     _read_script,
     _read_state,
     _save_state,
@@ -653,59 +649,6 @@ def _confirmed_adaptation_summary(replica: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_replica_author_prompt(
-    project: dict[str, Any],
-    platform: dict[str, Any],
-    breakdown: dict[str, Any],
-    replica: dict[str, Any],
-    current_script: str = "",
-) -> str:
-    """Build a director-grade pure-text prompt with lossless V2.1 breakdown + structured adaptation config."""
-    template = _read_guide(TEMPLATE_PATH)
-    playbook = _read_guide(PLAYBOOK_PATH)
-    bible = _read_guide(VISUAL_BIBLE_PATH)
-
-    profile = replica.get("profile", "faithful")
-    overrides = replica.get("overrides") or {}
-    dialogue_rules = DIALOGUE_RULES[overrides.get("dialogue_policy", "keep")]
-    payload = {
-        "片名": project.get("title", ""),
-        "目标平台": platform.get("name", project.get("platform", "")),
-        "画幅": platform.get("aspect_ratio", ""),
-        "创作路径": profile,
-        "已确认结构化改编配置": _confirmed_adaptation_summary(replica),
-        "原片V2.1完整拆解情报（纯文本，严禁引用原片帧）": _sanitize_breakdown_for_prompt(breakdown),
-        "已有剧本草稿（如在精修）": current_script if current_script.strip() else "",
-    }
-
-    if profile == "reskin":
-        return (
-            "你是院线级情感短剧编剧策划。当前为【入口 A · 换设定与原创二创】路径，必须先交付 Step 2《结构化故事蓝图》供创作者审核确认，严禁直接跳过蓝图去写完整剧本。\n"
-            "核心创作铁律：\n"
-            "1. 严格遵守创作者已确认的结构化改编配置（整体方向、逐项选择、自定义替换、保留/放弃的叙事功能与联动调整），绝不擅自覆盖创作者选择，也绝不做机械换皮；\n"
-            "2. 迁移原片可复用的情绪驱动力、信息差、冲突递进与情绪释放机制，重塑独立自洽的人物身份、关系、欲望动机、核心物证与结局因果；\n"
-            "3. 人物收敛为 1–2 位主角 + 1 位功能对手，复杂复合空间拆为各自独立的单空间设定；\n"
-            f"4. 对白策略：{dialogue_rules}\n"
-            "5. 【锁本阶段硬边界】此时严禁设计新片逐镜分镜、新片镜号、景别、机位、运镜、镜组归并时长、正式视觉资产或任何生图/视频提示词；\n"
-            "6. 【纯文本复刻护栏】绝不引用原片画面帧或画面水印/UI 元词；\n"
-            "请按剧本工坊 Step 2 蓝图 JSON 结构输出，供 `studio.py save-outline` 落盘。\n\n"
-            + playbook + "\n" + bible + "\n"
-            + "输入资料：\n" + json.dumps(payload, ensure_ascii=False)
-        )
-
-    return (
-        "你是院线级 AI 短片总编剧兼复刻导演。请真正吃透下面原片拆解情报，撰写一部有血有肉、电影感饱满的拍摄定稿剧本（`01_script_pack.md`）。\n"
-        "【原味高保真复刻（faithful 快捷路径）】吃透原片的人物气质、核心关系、场景空间、光影质感、情绪递进与台词节奏，写出一部真正有血有���、可实拍的中文复刻剧本。\n"
-        "核心写作铁律（严禁机械填表/生硬照抄碎切点）：\n"
-        "1. **绝不机械照搬 30 个碎切流水账**：不要写「核心角色1」「起始物理状态」这类占位空话！依据原片细节把每个角色、独立单空间与道具 S0→S1 写活；\n"
-        "2. **严守锁本阶段硬边界**：锁本只锁故事与定调，锁本前严禁设计新片逐镜镜号、景别、机位、运镜、具体拍摄镜组归并时长或生成生图/视频提示词（原片 1 秒碎切如何归并为 Seedance 精干镜组留到锁本后正式制片阶段处理）；\n"
-        f"3. **台词与表演**：{dialogue_rules}\n"
-        "4. **纯文本复刻护栏**：绝不依赖或提及引用原片画面/视频帧，不写原片水印、字幕区或 UI 元词；\n"
-        "5. **严格遵循下方全 6 章拍摄剧本模板**：必须含确切的「全片固定风格句：」与「纯灰底资产风格句：」、人物 `ACT-` 表、空间 `SPC-` 拓扑、道具 `PRP-` 表、动作化分段拍摄剧本，以及第 4 章《参考视频改编对照与确认记录》（不重复抄录四张原片拆解表）；\n"
-        "6. 只输出纯 Markdown 原文，不包裹代码围栏，不生成生图/视频提示词，不声明已锁本。\n\n"
-        + template + "\n" + playbook + "\n" + bible + "\n"
-        + "输入资料：\n" + json.dumps(payload, ensure_ascii=False)
-    )
 
 
 def build_agent_replica_handoff(slug: str, project_title: str, replica: dict[str, Any]) -> str:

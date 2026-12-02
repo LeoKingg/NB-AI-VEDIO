@@ -45,7 +45,7 @@
 python3 studio.py serve --open                                             # 启动本地多剧目暗房并自动打开浏览器
 python3 studio.py doctor [my_short] --json                                 # 环境、代理、外部 CLI 与剧目 SSOT 一键体检
 python3 studio.py set-project my_short --image-model nano-banana-2.1       # 原子切换剧目默认生图/视频模型或平台
-python3 studio.py qa-sheet --out qa.jpg --images s04.jpg --base master.jpg # 生成 50% 叠图 + 4x4 网格视觉 QA 拼图
+python3 studio.py qa-sheet --out qa.jpg --images s04.jpg --base master.jpg # 生成 50% 叠图 + 4x4 网格视觉 QA 拼图（仅限 Windows，依赖 PowerShell System.Drawing）
 python3 studio.py init my_short --title "夜雨出租车"                        # 初始化剧目（自动建 shots/ out/ assets/audio/）
 python3 studio.py save-breakdown my_short reference/ref.mp4 --json-file bd.json  # 落盘参考片 V2.1 五模块四表拆解
 python3 studio.py workshop-status my_short                                 # 查看三步剧本工坊状态、过期提示与交接

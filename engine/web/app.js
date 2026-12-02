@@ -189,7 +189,7 @@ function scriptPage(sub, step) {
 }
 function showHandoff(prompt) {
   byId('agentText').textContent = prompt;
-  byId('syncHint').textContent = isOffline() ? '当前是离线审片包，回到本机暗房查看助手保存的作品。' : '助手保存作品后，回到暗房即可自动同步。';
+  byId('syncHint').textContent = '助手保存作品后，回到暗房即可自动同步。';
   if (!byId('handoffDialog').open) byId('handoffDialog').showModal();
 }
 function computeNextStep() {
@@ -211,25 +211,24 @@ function computeNextStep() {
       return step('保存剧本修改','正在编辑正文',prefix+'协助整理并检查剧本正文。',saveProjectScript);
     if (ws.saved_draft) {
       const canEdit = view === 'script' && scriptSubView === 'workshop' && byId('generatedScript') &&
-        !isOffline() && ws.active_job?.status !== 'running';
+        ws.active_job?.status !== 'running';
       return step(canEdit ? '修改这版剧本' : '查看已生成的剧本','上次保存的草稿仍在',ws.handoff_prompts?.script,
         ()=>canEdit ? toggleScriptEdit() : scriptPage('workshop',3));
     }
     if (ws.active_job?.kind === 'script' && ws.active_job.status === 'ready')
       return step('审阅候选剧本','新稿已就绪',ws.handoff_prompts?.script,()=>scriptPage('workshop',3));
     if (state.script_pack?.has_body) {
-      const reading = view === 'script' && scriptSubView === 'workshop' && (isOffline() || showGeneratedScript || ws.step === 3);
+      const reading = view === 'script' && scriptSubView === 'workshop' && (showGeneratedScript || ws.step === 3);
       return step(reading ? '确认定稿并锁本' : '审阅定稿剧本','正文已保存',prefix+'按当前正文检查人物、场景和分幕节奏，等我确认锁本。',
         ()=>reading ? lockProjectScript() : scriptPage('workshop',3));
     }
     if (ws.active_job?.status === 'running') return step('查看起草进度','AI 助手正在起草',ws.handoff_prompts?.script,()=>scriptPage('workshop',ws.step));
-    if (!isOffline() && view === 'script' && scriptSubView === 'breakdown' && replicaDraft?.dirty && replicaDraft.profile !== 'free') {
+    if (view === 'script' && scriptSubView === 'breakdown' && replicaDraft?.dirty && replicaDraft.profile !== 'free') {
       const route = replicaDraft.profile === 'reskin' ? '换设定复刻' : '原味复刻';
       return step('保存并交给 AI 助手',route+'要求待保存',
         prefix+'按'+route+'的要求起草剧本。\n'+replicaDraft.note,()=>createReplicaFromBreakdown(replicaDraft.file));
     }
     if (activeReplica()) return step('交接复刻要求','复刻要求已保存',activeReplica().handoff_prompt);
-    if (isOffline()) return step('查看剧本草稿','离线审片',prefix+'和我一起完善剧本。',()=>scriptPage('workshop',3));
     const file = selectedRefFile || state.reference_videos?.[0]?.file;
     if (file && !ws.brief?.premise && !ws.brief?.direction_id && !ws.outline && scriptSubView !== 'workshop') {
       const done = state.reference_breakdowns?.[file]?.has_breakdown || getCachedAnalysis(file)?.breakdown;
@@ -316,9 +315,8 @@ function render() {
     renderGallery();
     return;
   }
-  byId('homeBtn').disabled = byId('breadcrumbHome').disabled = isOffline();
   byId('currentTitle').textContent = state.manifest.project.title;
-  byId('projectFormat').textContent = [state.platform?.aspect_ratio, isOffline() ? '离线审片' : ''].filter(Boolean).join(' · ');
+  byId('projectFormat').textContent = state.platform?.aspect_ratio || '';
   for (const button of document.querySelectorAll('[data-view]')) {
     const selected = button.dataset.view === view;
     button.classList.toggle('active',selected);
@@ -336,7 +334,7 @@ function render() {
   renderWorkbench(view);
   if (view === 'create' && creationMode === 'canvas') {
     StudioCanvas.render(byId('pipelineCanvas'),state,{
-      fileUrl,isOffline:isOffline(),openUnit:openUnitInspector,openScript:()=>activateTab('script'),
+      fileUrl,openUnit:openUnitInspector,openScript:()=>activateTab('script'),
       openVideo:clip=>clip ? openVideo(clip) : activateTab('videos'),copyPrompt:copyUnitPrompt,fastReview:openFastReview,
       approve:(id,v)=>submitReview(id,'approved',v),uploadImage,uploadReference:uploadReferenceVideo,
       uploadVideo:(file,group)=>uploadMedia('video',file,{group}), notify:toast
@@ -364,16 +362,6 @@ function busyForRefresh() {
 }
 async function load(slug = currentSlug, background = false, initialView = undefined) {
   const request = ++loadSerial;
-  if (isOffline()) {
-    if (!state) {
-      state = EMBEDDED_STATE;
-      currentSlug = state.manifest.project.slug;
-      restoreOfflineDraft();
-      view = 'script';
-    }
-    render();
-    return;
-  }
   if (!background) foregroundLoads++;
   try {
     const data = await readApi(slug ? '/api/state?project=' + encodeURIComponent(slug) : '/api/projects');
@@ -401,12 +389,11 @@ async function openProject(slug, initialView=null, initialScriptSub=null) {
   topOfWork();
 }
 async function returnHome() {
-  if (isOffline()) return;
   resetWorkbench();
   await load(null);
 }
 async function pollRevision() {
-  if (isOffline() || polling || foregroundLoads || !state || busyForRefresh()) return;
+  if (polling || foregroundLoads || !state || busyForRefresh()) return;
   polling = true;
   const slug = currentSlug;
   const serial = loadSerial;
@@ -482,7 +469,7 @@ function bindShell() {
   document.addEventListener('dragleave',e=>{ if (!e.relatedTarget) dropping=false; });
   shellAction(async () => {
     const project = new URLSearchParams(location.search).get('project');
-    if (!isOffline() && project && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(project)) {
+    if (project && /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(project)) {
       try {
         await openProject(project, Object.hasOwn(viewNames,location.hash.slice(1)) ? location.hash.slice(1) : null);
         return;
@@ -490,9 +477,7 @@ function bindShell() {
     }
     await load();
   });
-  if (!isOffline()) {
     setInterval(pollRevision,2500);
-  }
 }
 
 let selectedAct = null;
@@ -537,18 +522,10 @@ let frIdx = 0;
 let frSelectedVer = null;
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
-const isOffline = () => EMBEDDED_STATE !== null;
 const fileUrl = p => {
-  if (EMBEDDED_ASSETS && Object.prototype.hasOwnProperty.call(EMBEDDED_ASSETS, p)) return EMBEDDED_ASSETS[p];
-  if (!isOffline() && currentSlug) return projectAssetUrl(currentSlug, p, state?.revision);
+  if (currentSlug) return projectAssetUrl(currentSlug, p, state?.revision);
   const encoded = p.split('/').map(encodeURIComponent).join('/');
-  if (isOffline()) return OFFLINE_ASSET_PREFIX + encoded;
   return '/files/' + encoded;
-};
-const hasPlayableVideo = p => {
-  if (!isOffline()) return true;
-  if (!EMBEDDED_ASSETS) return true;
-  return Object.prototype.hasOwnProperty.call(EMBEDDED_ASSETS, p);
 };
 
 function clipPosterFile(clip) {
@@ -590,69 +567,6 @@ function clipPosterFile(clip) {
 }
 
 
-function draftStorageKey() {
-  return currentSlug ? 'nb_ai_vedio_draft_' + currentSlug : '';
-}
-
-function saveOfflineDraft() {
-  if (!isOffline() || !state?.manifest) return;
-  try {
-    const key = draftStorageKey();
-    if (!key) return;
-    const unitReviews = {};
-    Object.entries(state.manifest.units || {}).forEach(([uid, u]) => {
-      unitReviews[uid] = {
-        review_status: u.review_status,
-        approved_version: u.approved_version,
-        review_note: u.review_note,
-        fallback_route: u.fallback_route,
-        dirty: u.dirty,
-      };
-    });
-    localStorage.setItem(key, JSON.stringify({
-      script_locked: state.manifest.project?.script_locked,
-      script_content: state.script_pack?.content,
-      unitReviews,
-      video_reviews: state.manifest.video_reviews || {},
-    }));
-  } catch (_err) {
-    // Sandboxed iframes may disallow localStorage; in-memory state still works cleanly.
-  }
-}
-
-function restoreOfflineDraft() {
-  if (!isOffline() || !state?.manifest) return;
-  try {
-    const key = draftStorageKey();
-    if (!key) return;
-    const raw = localStorage.getItem(key);
-    if (!raw) return;
-    const saved = JSON.parse(raw);
-    if (typeof saved.script_locked === 'boolean') state.manifest.project.script_locked = saved.script_locked;
-    if (typeof saved.script_content === 'string' && state.script_pack) {
-      state.script_pack.content = saved.script_content;
-      state.script_pack.has_body = Boolean(saved.script_content.trim());
-    }
-    if (saved.unitReviews) {
-      Object.entries(saved.unitReviews).forEach(([uid, rec]) => {
-        const u = state.manifest.units?.[uid];
-        if (u) Object.assign(u, rec);
-      });
-    }
-    if (saved.video_reviews) {
-      state.manifest.video_reviews = saved.video_reviews;
-      const v = state.videos || {};
-      [...(v.finals || []), ...(v.clips || [])].forEach(item => {
-        const cid = item.clip_id || item.name;
-        const rec = saved.video_reviews[cid];
-        if (rec && (!rec.media_version || rec.media_version === item.media_version)) item.review = rec;
-      });
-    }
-    recomputePhase4Local();
-  } catch (_err) {
-    // Ignore storage access or parse errors safely.
-  }
-}
 
 function isTypingTarget(el) {
   if (!el) return false;
@@ -946,8 +860,6 @@ function renderFastReviewCurrent() {
     : '<span class="muted">暂无候选版本</span>';
 
   document.querySelector('#frLiveControls').style.display = 'flex';
-  const offNote = document.querySelector('#frOfflineNote');
-  offNote.style.display = 'none';
   document.querySelector('#frNote').value = u.review_note || '';
   document.querySelector('#frFallback').value = u.fallback_route || 'scribble';
   const appBtn = document.querySelector('#frApproveBtn');
@@ -1099,7 +1011,7 @@ function seekReferenceVideo(seconds) {
 }
 
 async function fetchReferenceBreakdown(file, { forceRefresh = false } = {}) {
-  if (!currentSlug || !file || isOffline()) return null;
+  if (!currentSlug || !file) return null;
   const key = analysisCacheKey(currentSlug, file);
   if (refAnalysisBusy.has(key) && !forceRefresh) return getCachedAnalysis(file);
   refAnalysisBusy.add(key);
@@ -1151,7 +1063,7 @@ function jumpToShotInBreakdown(shotId) {
 }
 
 async function confirmBreakdownFactsUi(file) {
-  if (!currentSlug || !file || isOffline()) return;
+  if (!currentSlug || !file) return;
   const note = byId('bdFactSupplementNote')?.value?.trim() || '';
   if (!note) return toast('人工确认原片事实时必须填写具体补充事实说明');
   const resolveConflict = Boolean(byId('bdFactResolveConflict')?.checked);
@@ -1350,7 +1262,7 @@ function selectReferenceFile(file) {
   scriptPage('breakdown');
 }
 async function chooseReferenceRoute(profile) {
-  if (routeSaving || isOffline() || state.manifest.project.script_locked) return;
+  if (routeSaving || state.manifest.project.script_locked) return;
   const file = selectedRefFile || activeReplica()?.source_file, slug = currentSlug;
   const draft = referenceDraft(file);
   captureReplicaDraft();
@@ -1378,7 +1290,7 @@ async function chooseReferenceRoute(profile) {
 async function applyReferenceDirection(indexOrId, overwriteCustom = false) {
   const dirs = getCachedAnalysis(selectedRefFile)?.breakdown?.adaptation_blueprint?.directions || [];
   const direction = typeof indexOrId === 'number' ? dirs[indexOrId] : dirs.find(d => d.id === indexOrId);
-  if (!direction || !currentSlug || isOffline()) return;
+  if (!direction || !currentSlug) return;
   captureReplicaDraft();
   const draft = referenceDraft(selectedRefFile);
   try {
@@ -1462,7 +1374,7 @@ function findReplicaShot({ shotId = '', unitId = '', clipName = '', shotOrder = 
 }
 
 async function saveReplicaConfig(file, { confirm = false, goWorkshop = false } = {}) {
-  if (!currentSlug || !file || isOffline()) return null;
+  if (!currentSlug || !file) return null;
   if (routeSaving || state.script_workshop?.active_job?.status === 'running') return null;
   const slug = currentSlug;
   captureReplicaDraft();
@@ -1534,11 +1446,11 @@ function renderActiveReplicaBanner() {
       ${rep.is_report_stale ? '<span class="pill bad" style="margin-left:6px">拆解报告已更新 · 需复核</span>' : ''}
       <div class="muted" style="font-size:12px">${rep.profile === 'reskin' ? '原创二创必经 Step 2 故事蓝图确认后再生成 Step 3 完整剧本。' : '原味复刻可直进 Step 3 撰写剧本，原片画面可在导演台并排对照。'}</div>
     </div>
-    ${!isOffline() ? `<div class="toolbar">
+    <div class="toolbar">
       ${!locked ? `<button type="button" onclick="scriptPage('breakdown')">回到改编工作台</button>` : ''}
       ${!locked ? `<button type="button" onclick="copyText(state.reference_replica?.handoff_prompt || '', '已复制原片改编/复刻指令给对话中的 AI 助手')">复制 AI 交接指令</button>` : ''}
       ${!locked ? `<button type="button" onclick="chooseReferenceRoute('free')">退出复刻模式</button>` : ''}
-    </div>` : ''}
+    </div>
   </div>`;
 }
 
@@ -1593,7 +1505,6 @@ function renderLinkageCheckPanel(rep) {
 }
 
 function renderReplicaPanel(file, bd) {
-  if (isOffline()) return '';
   const locked = Boolean(state.manifest.project.script_locked);
   const savedRep = state.reference_replica?.source_file === file ? state.reference_replica : null;
   if (locked) {
@@ -1750,7 +1661,7 @@ const dialogueHelp = {
   silent:'角色全程不说话，用动作、眼神和现场声音讲故事。'
 };
 async function postWorkshop(payload, successToast = '') {
-  if (!currentSlug || isOffline()) return null;
+  if (!currentSlug) return null;
   const slug = currentSlug;
   try {
     const res = await readApi('/api/script-workshop', {
@@ -2004,26 +1915,24 @@ function renderBreakdownRoom() {
   </div>`;
 
   const tsLabel = transcriptSourceLabels[bd?.transcript_source || evidence?.transcript_source || 'none'] || '仅画面证据';
-  if (!analysis && !isOffline()) fetchReferenceBreakdown(activeVid.file);
+  if (!analysis) fetchReferenceBreakdown(activeVid.file);
 
   const leftRail = `<aside class="breakdown-rail">
     <div class="card" style="display:grid;gap:10px">
       <h3><span>原片监视器</span><span>${deleteButton(activeVid.file)}</span></h3>
-      ${hasPlayableVideo(activeVid.file)
-        ? `<video id="refMainPlayer" controls playsinline preload="metadata" style="width:100%;max-height:260px;background:#000;border-radius:8px" src="${fileUrl(activeVid.file)}"></video>`
-        : `<div class="muted" style="padding:12px;border:1px solid var(--line);border-radius:8px">当前视频不可播，可对照右侧逐镜拉片记录。</div>`}
+        <video id="refMainPlayer" controls playsinline preload="metadata" style="width:100%;max-height:260px;background:#000;border-radius:8px" src="${fileUrl(activeVid.file)}"></video>
       <div class="muted" style="font-size:12px">${esc(activeVid.name)} ${activeVid.size_bytes ? '· ' + formatBytes(activeVid.size_bytes) : ''} · ${esc(tsLabel)}</div>
       ${bd ? `<div class="pills">
         <span class="pill info">${esc(bd.schema_version || '2.0')}</span>
         ${bd.report_version ? `<span class="pill">版本 ${esc(bd.report_version)}</span>` : ''}
         <span class="pill ${bd.validation?.evidence_complete ? 'ok' : 'warn'}">${esc(bd.review_status_label || summary.review_status_label || '待审阅')}</span>
       </div>` : ''}
-      ${!isOffline() ? `
+
         <div class="toolbar">
           <button type="button" class="btn-accent" onclick="showHandoff(getCachedAnalysis(selectedRefFile)?.handoff_prompt || computeNextStep().prompt)">交给 AI 助手拆解</button>
         </div>
         <p class="muted" style="font-size:12.5px;margin:0" role="status">${esc(bd ? '已同步拆解报告。点击任意镜号或时间码可直接跳播原片；支持四表折叠审阅、结构化纠错与人工事实确认。' : status === 'loading' ? '正在读取拆解记录…' : '请在对话中发给 AI 直接观看听审并落盘 V2.1 四表拆解报告，暗房会自动刷新。')}</p>
-      ` : ''}
+
     </div>
   </aside>`;
 
@@ -2053,9 +1962,9 @@ function renderBreakdownRoom() {
         <div class="toolbar">
           <span class="pill ${val.structural_valid !== false ? 'ok' : 'bad'}">${val.structural_valid !== false ? '结构校验通过' : '结构待补齐'}</span>
           <span class="pill ${val.evidence_complete ? 'ok' : 'warn'}">${val.evidence_complete ? '证据完整' : '证据受限/待确认'}</span>
-          ${!isOffline() ? `<button type="button" onclick="breakdownMdMode=false;breakdownEditMode=!breakdownEditMode;if(breakdownEditMode){bdSectionOpen.t1=true;bdSectionOpen.t2=true;}renderScriptRoom()">${breakdownEditMode ? '取消结构化纠错' : '结构化行内纠错'}</button>` : ''}
-          ${!isOffline() && breakdownEditMode ? `<button type="button" class="btn-ok" onclick="saveBreakdownInlineEdits(selectedRefFile)">保存结构化修订</button>` : ''}
-          ${!isOffline() ? `<button type="button" onclick="breakdownEditMode=false;breakdownMdMode=!breakdownMdMode;renderScriptRoom()">${breakdownMdMode ? '返回四表视图' : '编辑 Markdown 原文'}</button>` : ''}
+          <button type="button" onclick="breakdownMdMode=false;breakdownEditMode=!breakdownEditMode;if(breakdownEditMode){bdSectionOpen.t1=true;bdSectionOpen.t2=true;}renderScriptRoom()">${breakdownEditMode ? '取消结构化纠错' : '结构化行内纠错'}</button>
+          ${breakdownEditMode ? `<button type="button" class="btn-ok" onclick="saveBreakdownInlineEdits(selectedRefFile)">保存结构化修订</button>` : ''}
+          <button type="button" onclick="breakdownEditMode=false;breakdownMdMode=!breakdownMdMode;renderScriptRoom()">${breakdownMdMode ? '返回四表视图' : '编辑 Markdown 原文'}</button>
           <button type="button" onclick="copyText(getCachedAnalysis(selectedRefFile)?.report || '', '已复制完整 Markdown 拉片报告')">复制报告</button>
         </div>
       </div>
@@ -2096,10 +2005,10 @@ function renderBreakdownRoom() {
         ${cov.has_unresolved_plot_conflict ? `<div class="bd-warning-bar danger"><strong>未解决剧情冲突：</strong>${esc(cov.unresolved_conflict_note || '请创作者核对原片后补充事实确认。')}</div>` : ''}
         ${cov.creator_fact_confirmation_invalidated ? `<div class="bd-warning-bar"><strong>先前的人工事实确认已失效：</strong>原片核心诊断或镜头事实发生实质变更，请复核并重新确认。</div>` : ''}
         ${cov.creator_supplement_note ? `<div style="font-size:12.5px"><strong>创作者已补充事实：</strong>${esc(cov.creator_supplement_note)} ${cov.creator_fact_confirmed_at ? `<span class="muted">(${esc(cov.creator_fact_confirmed_at.slice(0, 16).replace('T', ' '))})</span>` : ''}</div>` : ''}
-        ${!isOffline() ? `<div class="toolbar">
+        <div class="toolbar">
           <button type="button" id="toggleFactConfirmBtn" onclick="bdFactFormOpen=!bdFactFormOpen;if(!bdFactFormOpen)bdFactDirty=false;renderScriptRoom()">${bdFactFormOpen ? '收起人工事实确认' : (cov.creator_fact_confirmed ? '更新人工补充事实' : '人工补充原片事实并确认')}</button>
-        </div>` : ''}
-        ${!isOffline() && bdFactFormOpen ? `<div id="bdFactConfirmForm" style="display:grid;gap:8px;padding-top:6px;border-top:1px solid var(--line)">
+        </div>
+        ${bdFactFormOpen ? `<div id="bdFactConfirmForm" style="display:grid;gap:8px;padding-top:6px;border-top:1px solid var(--line)">
           <label class="ws-field">补充原片关键事实（必填，如缺失的对白、音效、隐藏人物关系或冲突裁定）
             <textarea id="bdFactSupplementNote" rows="3" placeholder="例如：已亲耳核对 00:18 对白为“别回头”，画面外母亲轻咳声触发反转…" oninput="bdFactDirty=true">${esc(cov.creator_supplement_note || '')}</textarea>
           </label>
@@ -2298,7 +2207,7 @@ function renderReferenceQuickDrawer() {
   const refFile = ws.brief?.reference_file || activeReplica()?.source_file || selectedRefFile || refVids[0]?.file || '';
   if (!refFile) return '<aside class="ws-drawer"><div class="card"><p class="muted">本剧目暂未上传对标原片。</p></div></aside>';
   const cached = getCachedAnalysis(refFile);
-  if (!cached && !isOffline()) fetchReferenceBreakdown(refFile);
+  if (!cached) fetchReferenceBreakdown(refFile);
   const bd = cached?.breakdown;
   if (!bd) {
     return `<aside class="ws-drawer"><div class="card">
@@ -2342,7 +2251,7 @@ function renderWorkshopStep1(ws) {
   const refVids = state.reference_videos || [];
   const refFile = brief.reference_file || '';
   const refAnalysis = refFile ? getCachedAnalysis(refFile) : null;
-  if (refFile && !refAnalysis && !isOffline()) fetchReferenceBreakdown(refFile);
+  if (refFile && !refAnalysis) fetchReferenceBreakdown(refFile);
   const refBd = refAnalysis?.breakdown || null;
   const keepPool = [...new Set([
     ...((refBd?.adaptation_blueprint?.keep_skeleton) || []),
@@ -2446,7 +2355,7 @@ function renderStalenessBanner(ws) {
 }
 
 async function confirmOutlineUi() {
-  if (isOffline() || !currentSlug) return;
+  if (!currentSlug) return;
   if (outlineDraftDirty || [...(byId('scriptContainer')?.querySelectorAll('input,select,textarea') || [])].some(hasEditedField)) {
     const saved = await postWorkshop({ action: 'save_outline', outline: collectOutlineFromDom() });
     if (!saved) return;
@@ -2525,7 +2434,7 @@ function renderWorkshopStep2(ws) {
         ? `已确认版本 ${esc(ws.outline_confirmation?.confirmed_outline_version || '')}，可进入 Step 3 撰写拍摄剧本。`
         : '请核对人物、单空间、道具变化与节拍转折；确认前系统将拦截直接跳转或生成 Step 3 完整剧本。'}</div>
     </div>
-    ${!isOffline() && !ws.script_locked ? `<button type="button" id="confirmOutlineBtn" class="${bpConfirmed ? '' : 'primary'}" onclick="confirmOutlineUi()">${bpConfirmed ? '重新���认当前蓝图' : '确认故事蓝图并解锁 Step 3'}</button>` : ''}
+    ${!ws.script_locked ? `<button type="button" id="confirmOutlineBtn" class="${bpConfirmed ? '' : 'primary'}" onclick="confirmOutlineUi()">${bpConfirmed ? '重新���认当前蓝图' : '确认故事蓝图并解锁 Step 3'}</button>` : ''}
   </div>`;
 
   return `<div class="card" style="display:grid;gap:14px">
@@ -2612,7 +2521,7 @@ function renderWorkshopStep2(ws) {
     </div>
     <div class="toolbar">
       <button type="button" onclick="postWorkshop({action:'save_outline',outline:collectOutlineFromDom()},'故事蓝图已保存')">保存蓝图修改</button>
-      ${!isOffline() && !ws.script_locked && !bpConfirmed ? `<button type="button" class="primary" onclick="confirmOutlineUi()">确认故事蓝图并解锁 Step 3</button>` : ''}
+      ${!ws.script_locked && !bpConfirmed ? `<button type="button" class="primary" onclick="confirmOutlineUi()">确认故事蓝图并解锁 Step 3</button>` : ''}
       <button type="button" class="btn-accent" ${requiresBp && !bpConfirmed ? 'disabled title="请先确认故事蓝图"' : ''} onclick="(async()=>{const r=await postWorkshop({action:'save_outline',outline:collectOutlineFromDom()});if(r)copyText(r.handoff_prompts.script,'已保存蓝图并复制指令，发给对话中的 AI 助手 即可生成完整拍摄剧本');})()">交给 AI 助手写剧本</button>
       <button type="button" style="margin-left:auto" ${requiresBp && !bpConfirmed ? 'disabled title="原创二创需先确认故事蓝图"' : ''} onclick="postWorkshop({action:'set_step',step:3})">进入 Step 3 拍摄剧本</button>
     </div>
@@ -2635,7 +2544,7 @@ function renderWorkshopStep3(ws) {
     <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
       <strong>已生成的剧本${saved ? ' · '+esc(saved.version_id) : ''}</strong>
       <div class="segmented">
-        ${!locked && !isOffline() ? '<button type="button" onclick="toggleScriptEdit()" '+(isRunning || job.outdated ? 'disabled' : '')+'>修改这版剧本</button>' : ''}
+        ${!locked ? '<button type="button" onclick="toggleScriptEdit()" '+(isRunning || job.outdated ? 'disabled' : '')+'>修改这版剧本</button>' : ''}
         <button type="button" class="${workshopCandidateTab === 'preview' ? 'active' : ''}" onclick="workshopCandidateTab='preview';renderScriptRoom()">排版预览</button>
         ${hasCandidate && sp.has_body ? `<button type="button" class="${workshopCandidateTab === 'diff' ? 'active' : ''}" onclick="workshopCandidateTab='diff';renderScriptRoom()">与当前正文对比</button>` : ''}
       </div>
@@ -2646,12 +2555,12 @@ function renderWorkshopStep3(ws) {
       ? renderDiffHtml(ws.candidate_diff)
       : `<div class="md-doc" style="max-height:460px;overflow:auto;padding-right:6px">${renderMarkdown(draftContent)}</div>`}
     <div class="toolbar">
-      ${hasCandidate && !isOffline() ? `<button type="button" class="btn-ok" ${(job.outdated || ws.candidate_validation?.p0?.length) ? 'disabled' : ''} onclick="postWorkshop({action:'accept_candidate',job_id:'${esc(job.job_id)}'},'已采用这版剧本，请审阅后锁本')">采用这版剧本</button>` : ''}
+      ${hasCandidate ? `<button type="button" class="btn-ok" ${(job.outdated || ws.candidate_validation?.p0?.length) ? 'disabled' : ''} onclick="postWorkshop({action:'accept_candidate',job_id:'${esc(job.job_id)}'},'已采用这版剧本，请审阅后锁本')">采用这版剧本</button>` : ''}
       <button type="button" onclick="copyText(state.script_workshop.active_job?.content || state.script_workshop.saved_draft?.content, '已复制剧本全文')">复制这版剧本</button>
     </div>
   </div>` : '';
 
-  const localReviseCard = sp.has_body && !isOffline() && !scriptEditMode ? `<div class="card" style="display:grid;gap:10px">
+  const localReviseCard = sp.has_body && !scriptEditMode ? `<div class="card" style="display:grid;gap:10px">
     <h3><span>${locked ? `追加第 ${esc(ws.next_act_id)} 幕或交接续写` : '局部定向改稿（仅改选中范围，其余章节原样保护）'}</span></h3>
     ${locked
       ? `<div class="toolbar">
@@ -2680,7 +2589,7 @@ function renderWorkshopStep3(ws) {
         ${job.message && job.kind === 'script' ? `<p class="muted" style="margin:0;font-size:12.5px" role="status">${esc(job.message)}</p>` : ''}`}
   </div>` : '';
 
-  const versionCard = !isOffline() && versions.length ? `<div class="card" style="display:grid;gap:10px">
+  const versionCard = versions.length ? `<div class="card" style="display:grid;gap:10px">
     <div class="ws-version-bar">
       <strong>版本历史与回退（${versions.length} 版）</strong>
       <select id="wsDiffLeft">
@@ -2735,21 +2644,11 @@ function renderScriptWorkshop() {
     </button>
   </div>`;
 
-  const bodyHtml = isOffline()
-    ? renderWorkshopStep3(ws)
-    : (step === 1 ? renderWorkshopStep1(ws) : step === 2 ? renderWorkshopStep2(ws) : renderWorkshopStep3(ws));
+  const bodyHtml = step === 1 ? renderWorkshopStep1(ws) : step === 2 ? renderWorkshopStep2(ws) : renderWorkshopStep3(ws);
 
-  const offlineNote = isOffline() ? `<div class="card">
-    <h3><span>导演审阅批注</span><span class="pill">${ws.script_locked ? '已定本' : '改稿 / 确认'}</span></h3>
-    <textarea id="scriptFeedbackNote" placeholder="写下你想调整的场景、角色或台词修改意见…"></textarea>
-    <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
-      <button onclick="copyScriptFeedback()">复制修改意见给 Agent</button>
-      ${!ws.script_locked && state.script_pack?.has_body ? `<button class="btn-ok" onclick="lockProjectScript()">满意，立即锁本</button>` : ''}
-    </div>
-  </div>` : '';
 
   return `<div class="ws-shell ${refDrawerOpen && hasRefs ? 'with-drawer' : ''}">
-    <div class="ws-main">${renderActiveReplicaBanner()}${renderStalenessBanner(ws)}${!isOffline() ? stepper : ''}${bodyHtml}${offlineNote}</div>
+    <div class="ws-main">${renderActiveReplicaBanner()}${renderStalenessBanner(ws)}${stepper}${bodyHtml}</div>
     ${refDrawerOpen && hasRefs ? renderReferenceQuickDrawer() : ''}
   </div>`;
 }
@@ -2783,7 +2682,7 @@ function renderScriptRoom() {
 
   const tb = [
     `<span class="pill ${locked ? 'ok' : 'warn'}">${locked ? '已锁本' + (m.project.script_locked_at ? ' · ' + esc(m.project.script_locked_at.slice(0, 16).replace('T', ' ')) : '') : (sp.has_body ? '待审阅锁本' : '草稿')}</span>`,
-    !isOffline() ? `<button type="button" class="quiet" onclick="byId('refImportDialog').showModal()">+ 导入参考片</button>` : '',
+    `<button type="button" class="quiet" onclick="byId('refImportDialog').showModal()">+ 导入参考片</button>`,
     scriptSubView === 'workshop' && refVids.length ? `<button type="button" onclick="refDrawerOpen=!refDrawerOpen;renderScriptRoom()">${refDrawerOpen ? '收起原片速查' : '原片速查抽屉'}</button>` : '',
     !locked && !scriptEditMode && sp.has_body && state.script_workshop?.step !== 3 ? `<button id="lockScriptBtn" onclick="lockProjectScript()">确认定稿并锁本</button>` : '',
     !locked && scriptSubView === 'workshop' ? `<button onclick="toggleScriptEdit()">${scriptEditMode ? '取消本次修改' : '编辑剧本'}</button>` : '',
@@ -2831,7 +2730,7 @@ function renderVideos() {
     reshootCnt ? `<span class="pill err">重拍 ${reshootCnt}</span>` : '',
     makingTools ? lintPill : '',
     `<button type="button" class="safe-toggle-btn" onclick="toggleSafeZone()">安全区线框</button>`,
-    makingTools && !isOffline() && scripts.length ? `<button id="runVideoLintBtn" onclick="runVideoLint()">检查视频提示词门禁 (${esc(scripts[0])})</button>` : '',
+    makingTools && scripts.length ? `<button id="runVideoLintBtn" onclick="runVideoLint()">检查视频提示词门禁 (${esc(scripts[0])})</button>` : '',
     makingTools && allItems.length ? `<button id="copyVideoSummary" class="btn-accent" onclick="copyVideoSummary()">复制视频审片/返工单给 Agent</button>` : '',
   ].filter(Boolean).join('');
 
@@ -2851,7 +2750,7 @@ function renderVideos() {
   const safeLbl = esc(safeLabelText());
 
   const rep = activeReplica();
-  const repMonitor = rep && rep.source_file && hasPlayableVideo(rep.source_file)
+  const repMonitor = rep && rep.source_file
     ? `<details class="card" style="margin-bottom:14px"><summary style="cursor:pointer;font-weight:600">原片对照 · ${esc(rep.source_file.split('/').pop())}（${rep.profile === 'reskin' ? '换设定复刻' : '高保真'} · ${rep.shot_map?.length || 0} 镜）</summary><div style="margin-top:10px"><video controls playsinline preload="metadata" style="width:100%;max-height:300px;background:#000;border-radius:8px" src="${esc(fileUrl(rep.source_file))}"></video></div></details>`
     : '';
 
@@ -2860,7 +2759,6 @@ function renderVideos() {
       const st = f.review?.status || 'pending';
       const [stLabel, stCls] = videoStatusMeta(st);
       const cid = f.clip_id || f.name;
-      const playable = hasPlayableVideo(f.file);
       return `
       <div class="video-theater" data-media-version="${esc(f.media_version)}" data-video-card="1" data-clip-id="${esc(cid)}">
         <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;margin-bottom:10px">
@@ -2871,13 +2769,13 @@ function renderVideos() {
           </div>
         </div>
         <div class="video-stage">
-          ${playable ? `<video controls playsinline preload="metadata" src="${fileUrl(f.file)}"></video>` : `<div class="muted" style="padding:36px 16px;text-align:center">独立文件未内嵌此视频。完整离线审片包可播放原片。</div>`}
+          <video controls playsinline preload="metadata" src="${fileUrl(f.file)}"></video>
           <div class="safe-overlay video-safe-overlay"><div class="safe-inner" style="${safeStyle}"><span class="safe-label">${safeLbl}</span></div></div>
         </div>
         <div style="margin-top:10px;display:flex;flex-direction:column;gap:8px">
           <textarea class="vnote-input" placeholder="记录成片验收意见（如：00:25 字幕偏晚 0.2s、01:05 车铃切点很棒）…">${esc(f.review?.note || '')}</textarea>
           <div style="display:flex;flex-wrap:wrap;gap:8px">
-            ${playable ? `<a class="btn-link-secondary" href="${esc(fileUrl(f.file))}" download="${esc(f.filename)}">下载视频</a>` : ''}
+            <a class="btn-link-secondary" href="${esc(fileUrl(f.file))}" download="${esc(f.filename)}">下载视频</a>
             <button class="btn-ok" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'approved')">确认成片定稿</button> ${deleteButton(f.file)}
             <button class="btn-warn" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'revise')">需后期微调</button>
             <button class="btn-err" data-clip-id="${esc(cid)}" onclick="submitVideoReview(this, 'reshoot')">需返工重剪</button>
@@ -2904,14 +2802,8 @@ function renderVideos() {
         const st = c.review?.status || 'pending';
         const [stLabel, stCls] = videoStatusMeta(st);
         const cid = c.clip_id || c.name;
-        const playable = hasPlayableVideo(c.file);
-        const poster = playable ? null : clipPosterFile(c);
         const refShot = findReplicaShot({ clipName: c.name, shotId: c.name });
-        const mediaHtml = playable
-          ? `<video controls playsinline preload="metadata" src="${fileUrl(c.file)}"></video>`
-          : (poster
-              ? `<img src="${fileUrl(poster)}" alt="${esc(c.name)}" style="width:100%;max-height:220px;object-fit:contain;display:block;cursor:zoom-in" data-zoom-src="${esc(fileUrl(poster))}" data-zoom-caption="${esc(cid)} · 首帧参考" onclick="openZoomEl(this)">`
-              : `<div class="muted" style="padding:28px 12px;text-align:center">片头/片尾卡 · 请看上方完整成片</div>`);
+          const mediaHtml = `<video controls playsinline preload="metadata" src="${fileUrl(c.file)}"></video>`;
         return `
         <article class="card video-card" data-media-version="${esc(c.media_version)}" data-video-card="1" data-clip-id="${esc(cid)}">
           <h3>
@@ -2963,8 +2855,8 @@ function toggleScriptEdit(bodyOnly = false) {
   if (scriptEditMode) {
     const ws = state.script_workshop || {};
     const job = ws.active_job || {};
-    const candidate = !bodyOnly && !isOffline() && job.kind === 'script' && job.status === 'ready' && job.content;
-    const saved = !bodyOnly && !isOffline() && ws.saved_draft;
+    const candidate = !bodyOnly && job.kind === 'script' && job.status === 'ready' && job.content;
+    const saved = !bodyOnly && ws.saved_draft;
     const source = candidate ? {job_id:job.job_id} : saved ? {version_id:saved.version_id} : null;
     scriptEditDraft = {source, text:candidate || saved?.content || state.script_pack?.content || ''};
   } else {
@@ -2993,18 +2885,6 @@ async function saveProjectScript() {
     toast('修改稿已保存，可继续修改或采用这版剧本。');
     return;
   }
-  if (isOffline()) {
-    if (state?.script_pack) {
-      state.script_pack.content = content;
-      state.script_pack.has_body = Boolean(content.trim());
-    }
-    scriptEditMode = false;
-    scriptEditDraft = null;
-    saveOfflineDraft();
-    render();
-    copyText(content, ' 已暂存剧本修改并复制全文，可粘贴发给 Agent 同步落盘');
-    return;
-  }
   const r = await fetch('/api/script', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -3027,17 +2907,6 @@ async function lockProjectScript(confirmed = false) {
     byId('lockConfirmDialog').showModal();
     return;
   }
-  if (isOffline()) {
-    if (state?.manifest?.project) {
-      state.manifest.project.script_locked = true;
-      state.manifest.project.script_locked_at = new Date().toISOString();
-    }
-    recomputePhase4Local();
-    saveOfflineDraft();
-    render();
-    copyText(`《${state?.manifest?.project?.title || ''}》剧本已审阅确认，请正式锁本并启动阶段 0 定调。`, '已标记锁本并复制确认指令，发回对话即可立即开机');
-    return;
-  }
   const r = await fetch('/api/lock-script', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -3049,14 +2918,6 @@ async function lockProjectScript(confirmed = false) {
   activateTab('assets');
 }
 
-function copyScriptFeedback() {
-  const m = state?.manifest;
-  const note = document.querySelector('#scriptFeedbackNote')?.value?.trim() || '';
-  const msg = note
-    ? `## 剧本修改意见 · 《${m?.project?.title || ''}》(${m?.project?.slug || ''})\n${note}`
-    : `《${m?.project?.title || ''}》剧本已审阅确认，可以锁本并进入阶段 0 定调。`;
-  copyText(msg, '已复制剧本审阅意见，可直接发给 Agent');
-}
 
 
 function copyUnitPrompt(id) { copyText(state.manifest.units[id]?.prompt || '', `已复制 ${id} 纯净提示词`); }
@@ -3096,7 +2957,7 @@ function dropImage(e, unitId, el) {
 }
 
 async function uploadImage(id, file) {
-  if (!file || isOffline()) return;
+  if (!file) return;
   const pv = document.querySelector(`#pv-${CSS.escape(id)}`)?.value || '';
   const mk = document.querySelector(`#mk-${CSS.escape(id)}`)?.value || '';
   const params = new URLSearchParams({ unit_id: id, filename: file.name });
@@ -3111,7 +2972,7 @@ async function uploadImage(id, file) {
 }
 
 async function uploadMarkup(id, file) {
-  if (!file || isOffline()) return;
+  if (!file) return;
   const params = new URLSearchParams({ unit_id: id, filename: file.name });
   if (currentSlug) params.set('project', currentSlug);
   const r = await fetch('/api/upload-markup?' + params.toString(), { method: 'POST', body: file });
@@ -3128,7 +2989,7 @@ function dropReferenceVideo(e, el) {
 }
 
 async function uploadReferenceVideo(file) {
-  if (!file || isOffline()) return;
+  if (!file) return;
   const slug = currentSlug;
   toast('正在导入参考片…');
   const params = new URLSearchParams({ filename: file.name });
@@ -3156,34 +3017,6 @@ async function submitReview(id, status, version) {
 
 async function saveUnitReview(id, status, version, note, fallbackRoute) {
   const project = currentSlug;
-  if (isOffline()) {
-    const units = state.manifest.units;
-    const u = units[id];
-    if (status === 'approved' && !u.versions?.some(v => v.version === version)) {
-      toast('请选择已入账的版本');
-      return false;
-    }
-    const previous = u.approved_version;
-    u.review_status = status;
-    u.review_note = note;
-    u.approved_version = status === 'approved' ? version : null;
-    u.fallback_route = status === 'fallback' ? fallbackRoute : null;
-    if (status === 'approved') {
-      u.dirty = false;
-      if (['entity','hero'].includes(u.layer) && previous && previous !== version) {
-        for (const other of Object.values(units)) {
-          if (other.id !== id && (other.refs?.includes(id) || other.depends_on?.includes(id))) {
-            Object.assign(other, {dirty:true, review_status:'pending', approved_version:null});
-          }
-        }
-      }
-    }
-    recomputePhase4Local();
-    saveOfflineDraft();
-    render();
-    toast(`${id} · ${workLabel(status)}。离线审阅已暂存，可在门禁与总账复制挑片摘要。`);
-    return true;
-  }
   const r = await fetch('/api/review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -3197,7 +3030,6 @@ async function saveUnitReview(id, status, version, note, fallbackRoute) {
 }
 
 async function runLint(mode) {
-  if (isOffline()) return toast('独立审片页已附最新门禁结果；需重跑时在对话里通知我即可');
   const r = await fetch('/api/lint', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -3215,19 +3047,6 @@ async function submitVideoReview(btn, status) {
   const mediaVersion = card?.dataset.mediaVersion;
   if (status === 'approved' && !card?.querySelector('video')) return toast('请先打开可播放的视频');
   const note = card?.querySelector('.vnote-input')?.value || '';
-  if (isOffline()) {
-    const rec = { clip_id: clipId, media_version: mediaVersion, status, note, updated_at: new Date().toISOString() };
-    if (!state.manifest.video_reviews) state.manifest.video_reviews = {};
-    state.manifest.video_reviews[clipId] = rec;
-    const v = state.videos || {};
-    [...(v.finals || []), ...(v.clips || [])].forEach(item => {
-      if ((item.clip_id || item.name) === clipId && item.media_version === mediaVersion) item.review = rec;
-    });
-    saveOfflineDraft();
-    render();
-    toast(`${clipId} 的离线审片意见已保存`);
-    return;
-  }
   const r = await fetch('/api/video-review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -3241,7 +3060,6 @@ async function submitVideoReview(btn, status) {
 }
 
 async function runVideoLint() {
-  if (isOffline()) return toast('离线快照无法运行视频门禁');
   const r = await fetch('/api/lint-video', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -3524,24 +3342,6 @@ document.querySelector('#scUndo').onclick = () => { scOps.pop(); scRedraw(); };
 document.querySelector('#scClear').onclick = () => { scOps = []; scRedraw(); };
 document.querySelector('#scSave').onclick = () => {
   if (!scUnitId) return;
-  if (isOffline()) {
-    const dataUrl = scCanvas.toDataURL('image/png');
-    const key = `assets/markups/${scUnitId}_scribble_${Date.now()}.png`;
-    if (EMBEDDED_ASSETS) EMBEDDED_ASSETS[key] = dataUrl;
-    const u = state?.manifest?.units?.[scUnitId];
-    if (u) {
-      if (!u.aux_inputs) u.aux_inputs = [];
-      u.aux_inputs.push(key);
-    }
-    const a = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `${scUnitId}_scribble.png`;
-    a.click();
-    document.querySelector('#scribbleModal').close();
-    render();
-    toast(`${scUnitId} 涂鸦已下载到本地，直接拖进对话框发给我即可按涂鸦精修`);
-    return;
-  }
   scCanvas.toBlob(async blob => {
     if (!blob) return toast('生成涂鸦失败');
     const params = new URLSearchParams({ unit_id: scUnitId, filename: `${scUnitId}_scribble.png` });
@@ -3597,7 +3397,6 @@ function resetWorkbench() {
 
 function renderWorkbench(view) {
   if (!state?.manifest) return;
-  document.querySelectorAll('.online-only').forEach(el => { el.hidden = isOffline(); });
   if (view === 'script' || !view) { if (makingTools) { renderAssetLibrary(); renderScreeningRoom(); } renderScriptRoom(); }
   if (view === 'assets' || !view) renderAssetLibrary();
   if (view === 'create' || !view) renderDirector();
@@ -3690,13 +3489,13 @@ function renderInspector() {
       <pre>${esc(unit.prompt || '尚无提示词')}</pre>
       ${unit.prompt ? '<button data-action="copy">复制纯净提示词</button>' : ''}${lang}
     </div>
-    ${isOffline() ? '' : `<div class="inspector-block"><h3>上传下一版</h3>
+    <div class="inspector-block"><h3>上传下一版</h3>
       <div class="upload-options"><label>父版本<select id="pv-${uid}"><option value="">接续最新版</option>${versionOptions(versions)}</select></label>
       <label>参考涂鸦<select id="mk-${uid}"><option value="">不关联涂鸦</option>${aux.map((path,i) => `<option value="${esc(path)}">涂鸦 ${i+1} · ${esc(path.split('/').pop())}</option>`).join('')}</select></label></div>
       <div class="dropzone" ondragover="dragOver(event,this)" ondragleave="dragLeave(this)" ondrop="dropImage(event,this.closest('[data-unit]').dataset.unit,this)">
         <label class="drop-file">拖入候选图或选择文件<input type="file" accept=".png,.jpg,.jpeg,.webp" onchange="uploadImage(this.closest('[data-unit]').dataset.unit,this.files[0])"></label>
       </div><label class="file-button">挂载本地涂鸦<input type="file" accept=".png,.jpg,.jpeg,.webp" onchange="uploadMarkup(this.closest('[data-unit]').dataset.unit,this.files[0])"></label>
-    </div>`}
+    </div>
     <div class="inspector-block"><h3>挑片意见</h3>
       <textarea id="note-${uid}" aria-label="挑片意见" placeholder="写下需要调整的画面和位置">${esc(unit.review_note || '')}</textarea>
       <div class="toolbar"><button class="btn-accent" data-action="approve" ${version ? '' : 'disabled'}>锁定 ${esc(version?.version || '当前版')}</button><button data-action="revise">退回微调</button></div>
@@ -3826,7 +3625,6 @@ function changeAct(act) {
 byId('actSelect').onchange = event => changeAct(event.target.value);
 
 function deleteButton(file) {
-  if (isOffline()) return '';
   return `<button class="media-delete" data-file="${esc(file)}" aria-label="删除 ${esc(file.split('/').pop())}" title="删除文件" onclick="confirmMediaDelete(this.dataset.file)">${icon('trash')}</button>`;
 }
 
@@ -3875,7 +3673,7 @@ function renderAssetLibrary() {
   document.getElementById('audioLibrary').innerHTML = audio.map(item => {
     const names = Object.entries(actors).filter(([,a]) => a.voice_profile?.ref_audio_path === item.file).map(([id,a]) => a.name || id);
     return `<div class="audio-row"><div><strong>${esc(item.name || item.file.split('/').pop())}</strong><small>${esc(names.join('、') || '未绑定角色')}</small></div>
-      ${hasPlayableVideo(item.file) ? `<audio controls preload="none" src="${esc(fileUrl(item.file))}"></audio>` : '<span class="muted">完整离线包内可试听</span>'}${deleteButton(item.file)}</div>`;
+      <audio controls preload="none" src="${esc(fileUrl(item.file))}"></audio>${deleteButton(item.file)}</div>`;
   }).join('') || '<p class="muted">可上传 WAV、MP3、M4A、AAC、FLAC 或 OGG 干声。</p>';
   document.getElementById('baseLibrary').innerHTML = bases.map(u => {
     const file = latestFile(u);
@@ -3892,7 +3690,7 @@ async function showResponseError(response, label) {
 }
 
 async function uploadMedia(kind, file, extra = {}) {
-  if (!file || isOffline()) return;
+  if (!file) return;
   const labels = {audio: '参考干声', moodboard: '情绪板', video: '视频'};
   if (!Object.hasOwn(labels, kind)) return;
   if (kind === 'video' && file.size > 256 * 1024 * 1024) return toast('视频超过 256 MiB 上传上限');
@@ -3949,40 +3747,5 @@ document.getElementById('ledgerStatus').onchange = renderLedger;
 document.getElementById('closeInspector').innerHTML = icon('x');
 document.getElementById('player').addEventListener('close', () => clearTimeout(timer));
 
-// A local review draft can change decisions. File availability stays tied to the exported snapshot.
-function recomputePhase4Local() {
-  if (!isOffline() || !state?.manifest) return;
-  const manifest = state.manifest;
-  const units = manifest.units || {};
-  const files = new Set(state.available_version_files || Object.keys(EMBEDDED_ASSETS || {}));
-  const check = act => {
-    const blockers = manifest.project.script_locked ? [] : ['script-not-locked'];
-    const shots = Object.values(units).filter(u => u.layer === 'shot' && (u.kind || 'image') === 'image' && (!act || workAct(u.act) === workAct(act)));
-    if (!shots.length) blockers.push(act ? 'no-shot-keyframes:' + act : 'no-shot-keyframes');
-    const required = new Set(['HERO-LOOKDEV', ...shots.map(u => u.id)]);
-    const visited = new Set();
-    const queue = [...required];
-    while (queue.length) {
-      const id = queue.pop();
-      if (visited.has(id)) continue;
-      visited.add(id);
-      const unit = units[id];
-      if (!unit) continue;
-      if (unit.layer === 'entity') required.add(id);
-      queue.push(...(unit.refs || []), ...(unit.depends_on || []));
-    }
-    for (const id of required) {
-      const unit = units[id];
-      if (!unit || unit.review_status !== 'approved' || unit.dirty || !unit.approved_version) blockers.push(id);
-      else if (unit.lint_status !== 'PASS') blockers.push(id + ':lint');
-      else if (!unit.versions?.some(v => v.version === unit.approved_version && files.has(String(v.file || '').replaceAll('\\','/')))) blockers.push(id + ':file-missing');
-    }
-    return {ready: blockers.length === 0, blockers};
-  };
-  const whole = check(null);
-  state.phase4_ready = whole.ready;
-  state.phase4_blockers = whole.blockers;
-  for (const act of Object.keys(state.phase4_by_act || {})) state.phase4_by_act[act] = check(act);
-}
 
 bindShell();

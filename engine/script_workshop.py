@@ -38,9 +38,6 @@ WORKSHOP_DIR = "script_workshop"
 STATE_REL = f"{WORKSHOP_DIR}/state.json"
 VERSIONS_REL = f"{WORKSHOP_DIR}/versions"
 MAX_TEXT = 192 * 1024
-TEMPLATE_PATH = REPO_ROOT / "skills/visual-storyboard-director/references/script-pack-template.md"
-PLAYBOOK_PATH = REPO_ROOT / "skills/visual-storyboard-director/references/story-craft-playbook.md"
-VISUAL_BIBLE_PATH = REPO_ROOT / "skills/visual-storyboard-director/references/visual-bible-starter.md"
 
 _CHINESE_NUMS = {
     "一": 1, "二": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
@@ -630,55 +627,8 @@ def diff_texts(before: str, after: str, from_label: str = "当前稿", to_label:
     return rows
 
 
-def _extract_section_span(content: str, scope: str) -> tuple[int, int] | None:
-    """Locate line indices [start, end) of a markdown section for guarded local revision."""
-    lines = content.splitlines(keepends=True)
-    if scope == "full":
-        return (0, len(lines))
-
-    if scope.startswith("act:"):
-        act_id = normalize_act_id(scope.split(":", 1)[1]) or "01"
-        start = next((i for i, ln in enumerate(lines) if _act_heading_matches(ln, act_id)), None)
-        if start is None:
-            return None
-        end = len(lines)
-        for i in range(start + 1, len(lines)):
-            if re.match(r"^#{2,3}\s+", lines[i]):
-                end = i
-                break
-        return (start, end)
-
-    patterns = {
-        "style": r"^##\s*(?:1\.|定调卡)",
-        "cast_space": r"^##\s*(?:2\.|人物)",
-        "adaptation_table": r"^##\s*(?:4\.|.*改编对照)",
-    }
-    pat = patterns.get(scope)
-    if not pat:
-        return None
-    start = next((i for i, ln in enumerate(lines) if re.search(pat, ln.strip())), None)
-    if start is None:
-        return None
-    end = len(lines)
-    for i in range(start + 1, len(lines)):
-        if re.match(r"^##\s+", lines[i]):
-            end = i
-            break
-    return (start, end)
 
 
-def _splice_section(content: str, scope: str, replacement: str) -> str:
-    if scope == "full":
-        return replacement.strip() + "\n"
-    span = _extract_section_span(content, scope)
-    if span is None:
-        return content.rstrip() + "\n\n" + replacement.strip() + "\n"
-    lines = content.splitlines(keepends=True)
-    start, end = span
-    prefix = "".join(lines[:start])
-    suffix = "".join(lines[end:])
-    body = replacement.strip() + "\n\n"
-    return (prefix + body + suffix.lstrip("\n")).rstrip() + "\n"
 
 
 def _default_brief(script_locked: bool, nxt_act: str) -> dict[str, Any]:
@@ -1131,8 +1081,6 @@ def get_workshop(slug: str, projects_root: Path | None = None) -> dict[str, Any]
         return _present_workshop(root, slug, manifest, state, script_text)
 
 
-def _read_guide(path: Path) -> str:
-    return path.read_text(encoding="utf-8-sig") if path.is_file() else ""
 
 
 def _unfence(text: str) -> str:

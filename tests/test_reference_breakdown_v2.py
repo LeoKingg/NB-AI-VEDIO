@@ -14,7 +14,6 @@ from engine.reference_breakdown import (
     audit_breakdown,
     breakdown_paths,
     build_agent_breakdown_handoff,
-    build_breakdown_llm_prompt,
     cleanup_breakdown,
     confirm_breakdown_facts,
     is_legacy_breakdown,
@@ -705,7 +704,7 @@ class ReferenceBreakdownV2Tests(unittest.TestCase):
         ):
             self.assertIn(expected, codes, f"Missing expected structural issue code: {expected}")
 
-    def test_agent_handoff_and_llm_prompt_target_v21_without_prepare_ref(self):
+    def test_agent_handoff_targets_v21_without_prepare_ref(self):
         prompt = build_agent_breakdown_handoff("demo", "全家福", self.video, None)
         self.assertIn("save-breakdown", prompt)
         self.assertIn("demo", prompt)
@@ -713,15 +712,6 @@ class ReferenceBreakdownV2Tests(unittest.TestCase):
         self.assertIn("四张固定核心表", prompt)
         self.assertNotIn("prepare-ref", prompt)
 
-        llm_prompt = build_breakdown_llm_prompt(
-            {"title": "全家福", "platform": "douyin-9x16"},
-            {"name": "抖音竖屏", "aspect_ratio": "9:16"},
-            "仅画面",
-            [{"shot_id": "S01", "start_sec": 0.0, "end_sec": 3.0, "duration_sec": 3.0}],
-        )
-        self.assertIn("story_elements", llm_prompt)
-        self.assertIn("decision_menu", llm_prompt)
-        self.assertIn("evidence_coverage", llm_prompt)
 
     def test_validate_requires_one_liner_and_checks_trusted_evidence_coverage(self):
         with self.assertRaises(ManifestError):

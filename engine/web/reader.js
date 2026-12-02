@@ -94,7 +94,7 @@ function renderReadingBoard() {
   if (append && doc?.digest !== ws.reader.candidate.digest) controls.push('<button onclick="readLatest(true)">查看追加幕 · 待审</button>');
   if (doc && previousVersion(doc)) controls.push('<button onclick="readerCompare()">与上一版对比</button>');
   if (doc && !changed && !doc.history && (!state.manifest.project.script_locked || (append && doc.digest === ws.reader.candidate.digest)))
-    controls.push(`<button class="primary" onclick="readerConfirm()">${isOffline() ? '记录离线审阅' : append ? '确认追加幕' : '将 '+esc(doc.version)+' 定为正式剧本'}</button>`);
+    controls.push(`<button class="primary" onclick="readerConfirm()">${append ? '确认追加幕' : '将 '+esc(doc.version)+' 定为正式剧本'}</button>`);
   const html = controls.join('');
   if (actions.dataset.controls !== html) {actions.innerHTML = html; actions.dataset.controls = html;}
 }
@@ -114,7 +114,6 @@ function readerModal(title) {
 }
 
 async function versionText(record) {
-  if (isOffline()) return state.script_workshop?.history_texts?.[record.version_id];
   return (await postWorkshop({action:'read_version',version_id:record.version_id}))?.content;
 }
 
@@ -201,15 +200,13 @@ async function readerCompare() {
 
 function readerReferences() {
   const body = readerModal('参考片');
-  if (!isOffline()) {
     const add=document.createElement('button'); add.textContent='导入参考片';
     add.onclick=()=>byId('refImportDialog').showModal();body.append(add);
-  }
   const files=state.reference_videos || [];
   if (!files.length) {body.insertAdjacentHTML('beforeend','<p>还没有参考片。</p>'); return;}
   for (const ref of files) {
     const section=document.createElement('section'); body.append(section);
-    section.innerHTML=`<h3>${esc(ref.name || ref.file.split('/').pop())}</h3>`+(hasPlayableVideo(ref.file)?`<video controls playsinline preload="metadata" src="${esc(fileUrl(ref.file))}"></video>`:'<p>完整审片包中可播放。</p>');
+    section.innerHTML=`<h3>${esc(ref.name || ref.file.split('/').pop())}</h3>`+`<video controls playsinline preload="metadata" src="${esc(fileUrl(ref.file))}"></video>`;
     const notes=document.createElement('div'); section.append(notes);
     const paint=(bd,report)=>{
       if (report) {notes.innerHTML=renderMarkdown(report); return;}
@@ -217,29 +214,24 @@ function readerReferences() {
       notes.innerHTML=`<p>${esc(bd.core_diagnosis?.one_liner || '')}</p>`+
         (bd.shots||[]).map(s=>`<p><strong>${esc(s.shot_id)}</strong> ${esc(s.visual_action||s.shot_size||'')}</p>`).join('');
     };
-    if (isOffline()) paint(null,state.script_workshop?.reference_notes?.[ref.file]);
-    else fetchReferenceBreakdown(ref.file).then(data=>paint(data?.breakdown,data?.report));
+    fetchReferenceBreakdown(ref.file).then(data=>paint(data?.breakdown,data?.report));
   }
 }
 
 function readerConfirm() {
   const doc=displayedScript, project=currentSlug, locked=state.manifest.project.script_locked;
-  const body=readerModal((isOffline()?'离线审阅 · ':'确认定稿 · ')+doc.version);
+  const body=readerModal(('确认定稿 · ')+doc.version);
   const p=document.createElement('p');
   const missing=state.script_workshop?.validation?.p0||[];
-  p.textContent=isOffline()?'保存本机审阅记录。正式定稿请在在线暗房确认。':locked?'将此追加幕并入正式剧本，已锁定的前幕继续保留。':`锁定《${state.manifest.project.title}》的 ${doc.version}，随后可以按这版剧本开始分镜。`;
+  p.textContent=locked?'将此追加幕并入正式剧本，已锁定的前幕继续保留。':`锁定《${state.manifest.project.title}》的 ${doc.version}，随后可以按这版剧本开始分镜。`;
   body.append(p);
   if (!state.script_workshop?.reader?.candidate && missing.length) {
     const list=document.createElement('p');list.textContent='尚可补齐：'+missing.map(scriptCheckMessage).join('、');body.append(list);
   }
-  const ok=document.createElement('button');ok.className='primary';ok.textContent=isOffline()?'保存审阅记录':'确认 '+doc.version;
+  const ok=document.createElement('button');ok.className='primary';ok.textContent='确认 '+doc.version;
   ok.onclick=()=>shellAction(async ()=>{
     ok.disabled=true;
     try {
-      if (isOffline()) {
-        localStorage.setItem(draftStorageKey()+':script-review',JSON.stringify({version:doc.version,digest:doc.digest}));
-        toast('已记录这版剧本的离线审阅'); byId('readerDialog').close(); return;
-      }
       const res=await readApi('/api/script-workshop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({project,action:'confirm_reader_version',key:doc.key,digest:doc.digest})});
       if (currentSlug!==project) return;
       byId('readerDialog').close();

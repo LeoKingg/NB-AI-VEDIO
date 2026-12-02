@@ -6,7 +6,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from engine.channels.dreamina_cli import DreaminaCLIChannel
 from engine.ingest import ingest_bytes
 from engine.manifest import init_project, load_manifest, lock_script, save_manifest, set_review, sync_units
 from engine.registry import load_models
@@ -210,10 +209,6 @@ S01: --ref 音1=file:assets/audio/a1.wav --ref 音2=file:assets/audio/a2.wav --r
         res_cap = lint_video_text(over_ref_md, project_root=proj2, manifest=manifest2, act="01")
         self.assertIn("VID-MAX-REFS", {f["rule_id"] for f in res_cap["findings"]})
 
-    def test_dreamina_cli_channel_probe(self):
-        cap = DreaminaCLIChannel().probe_capabilities()
-        self.assertIn("available", cap)
-        self.assertIn("cli", cap)
 
     def test_studio_cli_lint_video_and_video_review_persist(self):
         proj, manifest = self._prepare_approved_project(

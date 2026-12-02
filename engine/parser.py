@@ -247,8 +247,3 @@ def parse_document(path: Path) -> tuple[list[dict[str, Any]], dict[str, list[str
         return parse_document_text(path.read_text(encoding="utf-8"))
     except OSError as exc:
         raise ParseError(f"Cannot read storyboard {path}: {exc}") from exc
-
-
-def parse_storyboard(path: Path) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
-    units, arcs, _ = parse_document(path)
-    return units, arcs

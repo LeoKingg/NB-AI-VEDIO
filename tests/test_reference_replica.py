@@ -16,7 +16,6 @@ from engine.manifest import ManifestError, init_project, load_manifest
 from engine.reference_breakdown import load_breakdown, save_breakdown
 from engine.reference_replica import (
     apply_direction_to_selections,
-    build_replica_author_prompt,
     create_replica,
     get_replica,
     replica_action,
@@ -75,31 +74,6 @@ class ReferenceReplicaTests(unittest.TestCase):
         self.assertIn("老修表匠父女", res["handoff_prompt"])
         self.assertIn("Step 2", res["handoff_prompt"])
 
-        # Reskin author prompt targets Step 2 Story Blueprint with full V2.1 text-only data & ZERO image paths
-        bd, _ = load_breakdown(self.root, self.ref_video)
-        prompt = build_replica_author_prompt(
-            load_manifest("rep", self.projects)["project"],
-            {"name": "抖音竖屏", "aspect_ratio": "9:16"},
-            bd,
-            res["replica"],
-        )
-        self.assertIn("Step 2《结构化故事蓝图》", prompt)
-        self.assertIn("老修表匠父女", prompt)
-        self.assertIn("story_elements", prompt)
-        self.assertIn("decision_menu", prompt)
-        self.assertNotIn("frames/S01.jpg", prompt)
-
-        # Faithful author prompt keeps direct screenplay fast-track & anti-mechanical instructions
-        faithful_res = create_replica("rep", self.ref_video, profile="faithful", note="忠实原片情绪", projects_root=self.projects)
-        faithful_prompt = build_replica_author_prompt(
-            load_manifest("rep", self.projects)["project"],
-            {"name": "抖音竖屏", "aspect_ratio": "9:16"},
-            bd,
-            faithful_res["replica"],
-        )
-        self.assertIn("绝不机械照搬 30 个碎切流水账", faithful_prompt)
-        self.assertIn("原味高保真复刻", faithful_prompt)
-        self.assertNotIn("frames/S01.jpg", faithful_prompt)
 
     def test_pure_text_guardrail_strips_reference_frames_and_preserves_v21_shot_fields(self):
         create_replica(

@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from engine.channels import dreamina_cli as jimeng
+from engine import cli_probe as jimeng
 
 
 class JimengStatusTests(unittest.TestCase):
@@ -34,7 +34,7 @@ class JimengStatusTests(unittest.TestCase):
             executable = directory / ("jimeng-novel.exe" if os.name == "nt" else "jimeng-novel")
             executable.write_bytes(b"")
             executable.chmod(0o755)
-            repo = Path(jimeng.__file__).resolve().parents[2]
+            repo = Path(jimeng.__file__).resolve().parents[1]
             with patch.object(jimeng, "_cli_directories", return_value=[".", str(repo), str(directory)]):
                 self.assertEqual(executable.resolve(), jimeng._find_cli("jimeng-novel"))
                 self.assertIsNone(jimeng._find_cli("studio.py"))

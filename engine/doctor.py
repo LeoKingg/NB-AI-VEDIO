@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
-from .channels.dreamina_cli import find_external_cli, jimeng_connection
+from .cli_probe import find_external_cli, jimeng_connection
 from .manifest import load_manifest, phase4_by_act, project_dir
 
 

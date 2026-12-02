@@ -74,8 +74,6 @@ const StudioCanvas = (() => {
     for (const r of references) put(0,{key:'@ref:'+r.file, type:'reference', title:r.name, caption:'对标视频', glyph:'film', status:'media'});
     const files = new Map();
     const units = Object.values(m.units || {});
-    // The storyboard carries the server's act / shot / keyframe ordering. Offline
-    // review edits update manifest.units, so read the actual records from there.
     const shotRank = new Map((data.storyboard || []).map((shot, index) => [shot.id, index]));
     const rank = unit => unit.layer === 'shot' ? shotRank.get(unit.id) ?? units.length : -1;
     const ordered = units.sort((a, b) => rank(a) - rank(b));
@@ -124,22 +122,10 @@ const StudioCanvas = (() => {
     return {nodes,links,columns,lanes,xs};
   }
 
-  function persisted(c) {
-    if (!c.opts.isOffline) return c.data.canvas_layout || {};
-    try {
-      const local = localStorage.getItem('studio-canvas:'+c.slug);
-      return local ? JSON.parse(local) || {} : c.data.canvas_layout || {};
-    } catch { return c.data.canvas_layout || {}; }
-  }
 
   function save(c) {
     const layout = {...c.layout};
     c.data.canvas_layout = layout;
-    if (c.opts.isOffline) {
-      try { localStorage.setItem('studio-canvas:'+c.slug, JSON.stringify(layout)); }
-      catch { c.opts.notify('浏览器无法保存画布位置'); }
-      return;
-    }
     pendingWrites++;
     writeChain = writeChain.then(async () => {
       const r = await fetch('/api/canvas-layout',{method:'POST',headers:{'Content-Type':'application/json'},
@@ -292,7 +278,6 @@ const StudioCanvas = (() => {
   }
 
   async function drop(c,n,file) {
-    if (c.opts.isOffline) return c.opts.notify('请在本地暗房上传素材');
     const video = /\.(mp4|mov|webm|mkv)$/i.test(file.name);
     const image = /\.(png|jpe?g|webp|gif|avif)$/i.test(file.name);
     if (video && ['script','reference'].includes(n.type)) await c.opts.uploadReference(file);
@@ -458,7 +443,7 @@ const StudioCanvas = (() => {
       viewMode:old?.viewMode || 'initial', ignoreClickUntil:0, laneBoxes:new Map(),
     };
     active=c;
-    c.layout={...persisted(c)};
+    c.layout={...c.data.canvas_layout};
     c.world=el('div','cv-world',host);
     c.wires=svg('svg',{class:'cv-wires','aria-hidden':'true',width:1,height:1},c.world);
     for (const n of c.nodes.values()) {

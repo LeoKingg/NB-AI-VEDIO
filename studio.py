@@ -398,7 +398,7 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_doctor)
 
-    item = sub.add_parser("qa-sheet", help="build labeled visual QA contact or 50%% alpha overlay alignment sheet")
+    item = sub.add_parser("qa-sheet", help="build labeled visual QA contact or 50%% alpha overlay alignment sheet (Windows PowerShell System.Drawing only)")
     item.add_argument("--spec", default=None, help="JSON spec file describing tiles and layout")
     item.add_argument("--out", default=None, help="output .jpg or .png path")
     item.add_argument("--images", nargs="+", default=None, help="input image paths in quick mode")

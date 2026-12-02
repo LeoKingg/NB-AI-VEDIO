@@ -14,7 +14,6 @@ from pathlib import Path
 
 from engine.manifest import init_project, lock_script, sync_units, upsert_entity
 from engine.server import make_server
-from engine.ui_template import render_workbench
 
 
 class ServerTests(unittest.TestCase):
@@ -387,17 +386,6 @@ class ServerTests(unittest.TestCase):
         ):
             self.assertIn(token, html)
 
-    def test_embedded_values_remain_data_in_a_single_script(self):
-        marker = "</sCrIpT><p>剧本原文</p>"
-        state = {"script_pack": {"content": marker}}
-        html = render_workbench(state, marker, {marker: marker})
-        scripts = re.findall(r"<script>(.*?)</script>", html, re.IGNORECASE | re.DOTALL)
-        self.assertEqual(1, len(scripts))
-        self.assertNotIn(marker, html)
-        for name, expected in (("EMBEDDED_STATE", state), ("OFFLINE_ASSET_PREFIX", marker),
-                               ("EMBEDDED_ASSETS", {marker: marker})):
-            line = next(line for line in scripts[0].splitlines() if line.startswith(f"const {name}="))
-            self.assertEqual(expected, json.loads(line.removeprefix(f"const {name}=").removesuffix(";")))
 
     @unittest.skipUnless(shutil.which("node"), "node is optional")
     def test_rendered_javascript_syntax_is_valid(self):
