@@ -44,7 +44,9 @@
 | `planned_camera_move` | `shot` | 推荐 | `locked` / `dolly-in` / `dolly-out` / `pan` / `track` / `follow` / `crane` / `arc` / `handheld` / `rack-focus` |
 | `audio_bridge` | `shot` | 推荐 | `none` / `j-cut` / `l-cut`（`parser.py` 保留 `"none"` 为字面字符串） |
 | `cut_note` / `motion_intent` | `shot` | 推荐 | 剪辑衔接意图 / 动态演进描述（供阶段 4 专家 2 继承） |
-| `state_tags` | `shot` | 按需 | 道具状态校验 `{PRP-PHONE: S0}`（键与值均须已在 `entities.props` 登记） |
+| `state_tags` | `shot` | 按需 | 道具当前终态校验 `{PRP-PHONE: S0}`（键与值均须已在 `entities.props` 登记；若前面镜头已改状态，后续无事件跳变或复位将被 `lint` 报 P0 拦截） |
+| `state_transitions` | `shot` | 可选 | 道具本镜变更事件 `{PRP-PHONE: "S0->S1 \| A递给B并松手"}`（支持 `->` 或 `→`，值内勿用英文逗号；老剧目不填 100% 向后兼容） |
+| `ref_excludes` | `hero` / `shot` | 可选 | 声明绑定参考**不继承项** `{ENT-LIN-FACE: "不继承定妆照背景与旧手持物"}`（道具状态变化后引用含旧道具的演员卡时建议填写或在正文写明排除） |
 | `prompt` | 全部 | 是 | 多行 `prompt: \|`；单通道纯净写法（网页写 `图1/图2`，CLI 写占位符，绝不混写；严禁写入 UI 安全区/字幕区/否定尾缀） |
 | `prompt_cn` | 英文模型 | 英文必填 | 多行 `prompt_cn: \|`；**纯中文提示词直接省略本字段，严禁在块内放占位说明文字** |
 

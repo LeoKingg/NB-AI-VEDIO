@@ -49,6 +49,25 @@ EDIT_INTENT_RE = re.compile(
 EDIT_MISREF_RE = re.compile(r"参考\s*@?(?:视频|Video)\s*\d*", re.IGNORECASE)
 GLOW_EYE_TRIGGER_RE = re.compile(r"(?:狂热膜拜|狂热|极度惊骇|双眼放光|眼神炽热|fanatical|extremely shocked)", re.IGNORECASE)
 GLOW_EYE_GUARD_RE = re.compile(r"(?:眼睛不发光|双目不发光|正常人眼|normal human eyes|no glowing eyes|eyes do not glow)", re.IGNORECASE)
+SHOT_CLAUSE_SPLIT_RE = re.compile(
+    r"(?=(?:镜头|分镜)\s*\d+|^\s*\d+(?:\.\d+)?s\s*-\s*\d+(?:\.\d+)?s)",
+    re.MULTILINE,
+)
+LOCKED_CAM_RE = re.compile(
+    r"固定机位|机位固定|机位保持静止|相机保持静止|镜头保持静止|\blocked\s+(?:shot|camera|medium|wide|close)\b",
+    re.IGNORECASE,
+)
+ACTIVE_CAM_MOVE_RE = re.compile(
+    r"(?<!不)(?<!无)(?<!非)(?<!不要)(?<!避免)"
+    r"(?:缓慢前推|缓推|推近|拉远|缓拉|横移|移轨|环绕|小弧绕|弧形绕|跟拍|升降|摇摄|上摇|下摇|左摇|右摇"
+    r"|\bdolly(?:\s+in|\s+out)?\b|\borbit\b|\bcrane\s+(?:up|down)\b)",
+    re.IGNORECASE,
+)
+ACTIVE_CAM_NEGATED_RE = re.compile(
+    r"(?:不要|不|无|避免|绝不|not|no)\s*(?:移动|推近|拉远|摇摄|环绕|横移|变焦)",
+    re.IGNORECASE,
+)
+SEQ_CONNECTOR_RE = re.compile(r"随后|然后|接着|之后|停住后|停顿后|转而|先[^，。；\n]{0,12}再|\bthen\b", re.IGNORECASE)
 
 AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".aac", ".flac", ".ogg"}
 VIDEO_EXTS = {".mp4", ".mov", ".webm", ".mkv"}
@@ -714,6 +733,26 @@ def lint_video_text(
                     sid,
                 )
             )
+
+        clauses = [c.strip() for c in SHOT_CLAUSE_SPLIT_RE.split(body_no_dialogue) if c and c.strip()]
+        if not clauses:
+            clauses = [body_no_dialogue]
+        for clause in clauses:
+            cleaned_clause = ACTIVE_CAM_NEGATED_RE.sub(" ", clause)
+            if (
+                LOCKED_CAM_RE.search(cleaned_clause)
+                and ACTIVE_CAM_MOVE_RE.search(cleaned_clause)
+                and not SEQ_CONNECTOR_RE.search(cleaned_clause)
+            ):
+                findings.append(
+                    Finding(
+                        "P1",
+                        "VID-CAMERA-MOTION-CONFLICT",
+                        "同一分镜子句同时写了“固定机位/静止”与“推拉/摇移/环绕”等主动运镜且缺少先后衔接词，易使视频模型运动矛盾；请拆分先后或保留一种机位意图",
+                        sid,
+                    )
+                )
+                break
 
         # 7. Dialogue pacing & model long-dialogue advisory
         dmin, dmax, dchars = _estimate_dialogue_bounds(dialogues)

@@ -7,7 +7,7 @@ from pathlib import Path
 
 from engine.linter import active_observations_for_models, lint_manifest, summary
 from engine.parser import parse_document_text, parse_storyboard_text
-from engine.registry import RegistryError, load_models, validate_model_patterns
+from engine.registry import RegistryError, load_models, load_platforms, validate_model_patterns
 
 
 def model_card(model_id="mock-model-z", max_refs=1):
@@ -447,6 +447,159 @@ prompt_cn: |
         # Compliant SHOT-GOOD must NOT trigger any of the four unit-level advisories.
         for rule in ("ADV-PROP-META-WORDS", "ADV-GLASS-CURLED-CONFLICT", "ADV-EDIT-OVERLOAD", "ADV-TIME-ANCHOR-MISSING"):
             self.assertNotIn(rule, by_unit.get("SHOT-GOOD", set()))
+
+    def test_cinema_239x1_platform_and_ai_plastic_advisory(self):
+        platforms = load_platforms()
+        self.assertIn("cinema-239x1", platforms)
+        self.assertEqual("21:9", platforms["cinema-239x1"]["aspect_ratio"])
+        self.assertEqual("2.39:1", platforms["cinema-239x1"]["target_cinema_ratio"])
+
+        data = {
+            "schema_version": "1.0",
+            "project": {"script_locked": True, "default_image_model": "nano-banana-2.1", "platform": "cinema-239x1"},
+            "entities": {"actors": {}, "spaces": {}, "props": {}},
+            "units": {
+                "HERO-LOOKDEV": {
+                    "id": "HERO-LOOKDEV",
+                    "layer": "hero",
+                    "act": "00",
+                    "model": "nano-banana-2.1",
+                    "aspect_ratio": "21:9",
+                    "resolution": "2K",
+                    "refs": [],
+                    "prompt": "Live-action 35mm still, subtle chromatic aberration on window frames, realistic skin.",
+                    "prompt_cn": "真人实拍 35mm 静帧，窗框边缘极轻微色散，自然肤质。",
+                },
+                "SHOT-PLASTIC": {
+                    "id": "SHOT-PLASTIC",
+                    "layer": "shot",
+                    "act": "01",
+                    "model": "nano-banana-2.1",
+                    "aspect_ratio": "21:9",
+                    "resolution": "2K",
+                    "refs": [],
+                    "prompt": "Unreal Engine look masterpiece, raw chromatic aberration everywhere.",
+                    "prompt_cn": "虚幻引擎质感，全局色散。",
+                },
+            },
+        }
+        findings = lint_manifest(data, mode="plan", observations_path=Path(self.temp.name) / "missing_obs.md")
+        by_unit: dict[str, set[str]] = {}
+        for f in findings:
+            by_unit.setdefault(str(f.unit_id), set()).add(f.rule_id)
+        self.assertNotIn("ADV-AI-PLASTIC-TERMS", by_unit.get("HERO-LOOKDEV", set()))
+        self.assertIn("ADV-AI-PLASTIC-TERMS", by_unit.get("SHOT-PLASTIC", set()))
+
+    def test_prop_state_machine_continuity_and_ref_excludes(self):
+        doc = """
+<!-- ENTITY_START: ACT-A -->
+group: actors
+name: 旅人甲
+anchors: [ENT-A-ROOT]
+<!-- ENTITY_END -->
+
+<!-- ENTITY_START: PRP-UMBRELLA -->
+group: props
+name: 黑油纸伞
+anchor_asset: ENT-UMB-REF
+states: {S0: 甲独持, S1: 乙独持且甲空手}
+<!-- ENTITY_END -->
+
+<!-- PROMPT_START: ENT-A-ROOT -->
+layer: entity
+entity_group: actors
+entity_id: ACT-A
+act: 00
+model: seedream-5.5
+aspect_ratio: 16:9
+resolution: 2K
+refs: []
+prompt: 纯灰底双视图，旅人甲身穿深青布袍，右手握着闭合黑油纸伞。
+<!-- PROMPT_END -->
+
+<!-- PROMPT_START: ACT01-S01-START -->
+layer: shot
+act: 01
+shot_id: ACT01-S01
+shot_order: 1
+keyframe_slot: start
+model: seedream-5.5
+aspect_ratio: 16:9
+resolution: 2K
+refs: [ENT-A-ROOT]
+state_tags: {PRP-UMBRELLA: S0}
+prompt: 图1提供旅人甲站于檐下持伞。
+<!-- PROMPT_END -->
+
+<!-- PROMPT_START: ACT01-S02-START -->
+layer: shot
+act: 01
+shot_id: ACT01-S02
+shot_order: 2
+keyframe_slot: start
+model: seedream-5.5
+aspect_ratio: 16:9
+resolution: 2K
+refs: [ENT-A-ROOT]
+state_tags: {PRP-UMBRELLA: S1}
+state_transitions: {PRP-UMBRELLA: "S0->S1 | 旅人甲递伞给旅人乙并松手"}
+ref_excludes: {ENT-A-ROOT: "仅继承旅人甲面貌与布袍，不继承旧黑油纸伞"}
+prompt: 图1仅继承旅人甲面貌与布袍，旅人甲松手后空手站在廊下。
+<!-- PROMPT_END -->
+
+<!-- PROMPT_START: ACT01-S03-START -->
+layer: shot
+act: 01
+shot_id: ACT01-S03
+shot_order: 3
+keyframe_slot: start
+model: seedream-5.5
+aspect_ratio: 16:9
+resolution: 2K
+refs: [ENT-A-ROOT]
+state_tags: {PRP-UMBRELLA: S1}
+prompt: 图1提供旅人甲在桥头回望。
+<!-- PROMPT_END -->
+"""
+        units, _, entities = parse_document_text(doc)
+        actors = {e["id"]: e for e in entities if e["group"] == "actors"}
+        props = {e["id"]: e for e in entities if e["group"] == "props"}
+        manifest = {
+            "schema_version": "1.0",
+            "project": {"script_locked": True, "default_image_model": "seedream-5.5"},
+            "entities": {"actors": actors, "spaces": {}, "props": props},
+            "units": {u["id"]: u for u in units},
+        }
+        # Valid transition S0->S1 passes 0 P0, and S03 triggers P1 ADV-REF-PROP-CARRYOVER (since ENT-A-ROOT mentions 黑油纸伞 without ref_excludes).
+        res_ok = summary(lint_manifest(manifest, mode="plan", observations_path=Path(self.temp.name) / "missing_obs.md"))
+        self.assertEqual("PASS", res_ok["status"], res_ok["findings"])
+        s02_rules = {f["rule_id"] for f in res_ok["findings"] if f["unit_id"] == "ACT01-S02-START"}
+        s03_rules = {f["rule_id"] for f in res_ok["findings"] if f["unit_id"] == "ACT01-S03-START"}
+        self.assertNotIn("ADV-REF-PROP-CARRYOVER", s02_rules)
+        self.assertIn("ADV-REF-PROP-CARRYOVER", s03_rules)
+
+        # Adding ref_excludes to S03 clears ADV-REF-PROP-CARRYOVER.
+        manifest["units"]["ACT01-S03-START"]["ref_excludes"] = {"ENT-A-ROOT": "不继承定妆照手持黑油纸伞"}
+        res_clean = summary(lint_manifest(manifest, mode="plan", observations_path=Path(self.temp.name) / "missing_obs.md"))
+        s03_rules_clean = {f["rule_id"] for f in res_clean["findings"] if f["unit_id"] == "ACT01-S03-START"}
+        self.assertNotIn("ADV-REF-PROP-CARRYOVER", s03_rules_clean)
+
+        # Unexplained state reset S1 -> S0 in S03 triggers P0 ENG-STATE-CONTINUITY.
+        manifest["units"]["ACT01-S03-START"]["state_tags"] = {"PRP-UMBRELLA": "S0"}
+        res_reset = summary(lint_manifest(manifest, mode="plan", observations_path=Path(self.temp.name) / "missing_obs.md"))
+        self.assertEqual("FAIL", res_reset["status"])
+        self.assertIn("ENG-STATE-CONTINUITY", {f["rule_id"] for f in res_reset["findings"] if f["unit_id"] == "ACT01-S03-START"})
+
+        # Explicit return transition S1->S0 clears ENG-STATE-CONTINUITY.
+        manifest["units"]["ACT01-S03-START"]["state_transitions"] = {"PRP-UMBRELLA": "S1->S0 | 旅人乙将伞归还旅人甲"}
+        res_return = summary(lint_manifest(manifest, mode="plan", observations_path=Path(self.temp.name) / "missing_obs.md"))
+        self.assertEqual("PASS", res_return["status"], res_return["findings"])
+
+        # Same-shot conflict between state_tags and state_transitions target triggers P0 ENG-STATE-TRANSITION.
+        manifest["units"]["ACT01-S03-START"]["state_tags"] = {"PRP-UMBRELLA": "S1"}
+        res_conflict = summary(lint_manifest(manifest, mode="plan", observations_path=Path(self.temp.name) / "missing_obs.md"))
+        self.assertEqual("FAIL", res_conflict["status"])
+        self.assertIn("ENG-STATE-TRANSITION", {f["rule_id"] for f in res_conflict["findings"] if f["unit_id"] == "ACT01-S03-START"})
 
 
 if __name__ == "__main__":

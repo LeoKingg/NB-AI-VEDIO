@@ -21,6 +21,15 @@
         "Image\\s*2[\\s\\S]{0,260}Image\\s*3|图\\s*2[\\s\\S]{0,160}图\\s*3",
         "\\b(?:place|add|set)\\b[^.\\n]{0,50}\\b(?:tabletop|table|props?|objects?|furnishings|bowls?|dishes)\\b|桌面[^，。\\n]{0,20}(?:摆|放|换)"
       ]
+    },
+    {
+      "rule_id": "ADV-AI-PLASTIC-TERMS",
+      "message": "提示词包含易诱发 AI 塑料/游戏/滤镜感的裸用高危词（如 hyperreal / Unreal Engine / masterpiece / RGB split / 裸 chromatic aberration），建议替换为具体物理光源、材质与克制边缘光学描述",
+      "layers": [
+        "hero",
+        "shot"
+      ],
+      "pattern": "\\b(?:hyperreal(?:istic)?|unreal\\s+engine|game\\s+cinematic|concept\\s+art|masterpiece|ultra\\s+detailed|razor\\s+sharp|rgb\\s+split|vintage\\s+filter|dramatic\\s+neon)\\b|(?<!subtle\\s)(?<!mild\\s)(?<!edge\\s)\\bchromatic\\s+aberration\\b"
     }
   ]
 }

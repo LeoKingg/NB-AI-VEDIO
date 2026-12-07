@@ -37,6 +37,8 @@ KNOWN_UNIT_KEYS = {
     "cut_note",
     "motion_intent",
     "state_tags",
+    "state_transitions",
+    "ref_excludes",
     "prompt",
     "prompt_cn",
     "notes",
@@ -183,6 +185,10 @@ def _parse_block(unit_id: str, body: str) -> dict[str, Any]:
     unit.setdefault("keyframe_slot", "start")
     if "state_tags" in unit and unit["state_tags"] is not None and not isinstance(unit["state_tags"], dict):
         raise ParseError(f"state_tags for {unit_id} must be a mapping like {{PRP-PHONE: S0}}")
+    if "state_transitions" in unit and unit["state_transitions"] is not None and not isinstance(unit["state_transitions"], dict):
+        raise ParseError(f"state_transitions for {unit_id} must be a mapping like {{PRP-PHONE: 'S0->S1 | event'}}")
+    if "ref_excludes" in unit and unit["ref_excludes"] is not None and not isinstance(unit["ref_excludes"], dict):
+        raise ParseError(f"ref_excludes for {unit_id} must be a mapping like {{ENT-LIN-FACE: '不继承旧道具'}}")
     return unit
 
 

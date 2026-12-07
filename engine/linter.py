@@ -5,7 +5,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from .project_state import is_approved_file_missing, abstract_entity_ids, known_asset_ids
+from .project_state import abstract_entity_ids, is_approved_file_missing, known_asset_ids, normalize_act_id
 from .registry import (
     KNOWN_MODEL_SLUG_RE, REGISTRY_ROOT, RegistryError, load_common_advisories, load_models,
     rule_patterns, style_matrix_model, validate_model_patterns,
@@ -43,6 +43,12 @@ ACTIVE_OBS_STATUSES = {"hypothesis", "observing", "ready-for-candidate"}
 GENERIC_STAGE_HINT_RE = re.compile(r"Stage\s*[01]|分镜|00_geometry_fact_card", re.IGNORECASE)
 CLOCK_MENTION_RE = re.compile(r"\bwall\s+clock\b|挂钟", re.IGNORECASE)
 CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b|\d{1,2}\s*点(?:半|\d{1,2}分?)?")
+STATE_TRANSITION_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(?:->|→)\s*([A-Za-z0-9_.-]+)(?:\s*\|\s*(.+?))?\s*$")
+REF_EXCLUDE_HINT_RE = re.compile(
+    r"不继承|不含|去除|移除|空手|不再持|已交出|without|exclude|do\s+not\s+inherit|empty[\s-]hand",
+    re.IGNORECASE,
+)
+SLOT_RANK = {"start": 0, "mid": 1, "end": 2}
 
 
 def active_observations_for_models(
@@ -205,6 +211,133 @@ HOOK_REGISTRY: dict[str, Callable[[str, dict[str, Any], dict[str, Any], dict[str
     "camera_prestaging_advisory": _hook_camera_prestaging_advisory,
     "space_asset_clarity_advisory": _hook_space_asset_clarity_advisory,
 }
+
+
+def _shot_sort_key(item: tuple[str, dict[str, Any]]) -> tuple[float, str, int, str]:
+    uid, unit = item
+    raw_order = unit.get("shot_order")
+    try:
+        order_num = float(raw_order) if raw_order is not None and not isinstance(raw_order, bool) else float("inf")
+    except (TypeError, ValueError):
+        order_num = float("inf")
+    slot_rank = SLOT_RANK.get(str(unit.get("keyframe_slot") or "start").strip().lower(), 3)
+    return (order_num, str(unit.get("shot_id") or uid), slot_rank, uid)
+
+
+def _check_prop_state_continuity(data: dict[str, Any], unit_ids: set[str] | None) -> list[Finding]:
+    """Verify cross-shot prop state continuity and warn when changed props collide with old actor cards."""
+    findings: list[Finding] = []
+    units_map = data.get("units", {})
+    entities = data.get("entities", {})
+    props_bucket = entities.get("props", {})
+    actors_bucket = entities.get("actors", {})
+
+    actor_unit_ids: set[str] = set()
+    for actor in actors_bucket.values():
+        if isinstance(actor, dict):
+            for aid in actor.get("anchors") or []:
+                actor_unit_ids.add(str(aid))
+    for uid, u in units_map.items():
+        if u.get("layer") == "entity" and u.get("entity_group") == "actors":
+            actor_unit_ids.add(uid)
+
+    shots_by_act: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for uid, unit in units_map.items():
+        if unit.get("layer") == "shot":
+            act_key = normalize_act_id(unit.get("act")) or "00"
+            shots_by_act.setdefault(act_key, []).append((uid, unit))
+
+    for act_items in shots_by_act.values():
+        act_items.sort(key=_shot_sort_key)
+        current_state: dict[str, tuple[str, str]] = {}
+        initial_seen: dict[str, str] = {}
+
+        for uid, unit in act_items:
+            emit = unit_ids is None or uid in unit_ids
+            state_tags = unit.get("state_tags")
+            state_transitions = unit.get("state_transitions")
+            handled_props: set[str] = set()
+
+            if isinstance(state_transitions, dict):
+                for prop_id, raw_spec in state_transitions.items():
+                    prop_entry = props_bucket.get(prop_id)
+                    if not isinstance(prop_entry, dict):
+                        continue
+                    states = prop_entry.get("states") or {}
+                    match = STATE_TRANSITION_RE.match(str(raw_spec))
+                    if not match:
+                        continue
+                    from_st, to_st, _ = match.groups()
+                    if from_st not in states or to_st not in states:
+                        continue
+                    if isinstance(state_tags, dict) and prop_id in state_tags and state_tags[prop_id] != to_st:
+                        continue
+                    prev = current_state.get(prop_id)
+                    if prev is not None and prev[0] != from_st and emit:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "ENG-STATE-CONTINUITY",
+                                f"道具 {prop_id} 状态链断裂：前序镜头 {prev[1]} 终态为 {prev[0]}，本镜 state_transitions 却从 {from_st} 起算",
+                                uid,
+                            )
+                        )
+                    initial_seen.setdefault(prop_id, from_st)
+                    current_state[prop_id] = (to_st, uid)
+                    handled_props.add(prop_id)
+
+            if isinstance(state_tags, dict):
+                for prop_id, cur_st in state_tags.items():
+                    if prop_id in handled_props:
+                        continue
+                    prop_entry = props_bucket.get(prop_id)
+                    if not isinstance(prop_entry, dict):
+                        continue
+                    if cur_st not in (prop_entry.get("states") or {}):
+                        continue
+                    prev = current_state.get(prop_id)
+                    if prev is not None and prev[0] != cur_st and emit:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "ENG-STATE-CONTINUITY",
+                                f"道具 {prop_id} 状态无事件跳变或复位：前序镜头 {prev[1]} 为 {prev[0]}，本镜未登记 state_transitions 却变为 {cur_st}",
+                                uid,
+                            )
+                        )
+                    initial_seen.setdefault(prop_id, str(cur_st))
+                    current_state[prop_id] = (str(cur_st), uid)
+
+            if not emit:
+                continue
+
+            ref_excludes = unit.get("ref_excludes") if isinstance(unit.get("ref_excludes"), dict) else {}
+            prompt_text = str(unit.get("prompt") or "")
+            refs = [str(r) for r in (unit.get("refs") or [])]
+            for prop_id, (cur_st, _) in current_state.items():
+                if cur_st == initial_seen.get(prop_id):
+                    continue
+                prop_name = str((props_bucket.get(prop_id) or {}).get("name") or "").strip()
+                if not prop_name:
+                    continue
+                for ref_id in refs:
+                    if ref_id not in actor_unit_ids:
+                        continue
+                    ref_prompt = str((units_map.get(ref_id) or {}).get("prompt") or "")
+                    if prop_name not in ref_prompt:
+                        continue
+                    excluded = bool(str(ref_excludes.get(ref_id) or "").strip()) or bool(REF_EXCLUDE_HINT_RE.search(prompt_text))
+                    if not excluded:
+                        findings.append(
+                            Finding(
+                                "P1",
+                                "ADV-REF-PROP-CARRYOVER",
+                                f"道具 {prop_id}（{prop_name}）已变更至 {cur_st}，但参考图 {ref_id} 正文含「{prop_name}」且未在 ref_excludes 或提示词中排除旧道具继承",
+                                uid,
+                            )
+                        )
+
+    return findings
 
 
 def lint_manifest(
@@ -384,6 +517,73 @@ def lint_manifest(
                 if state_id not in states:
                     findings.append(Finding("P0", "ENG-STATE", f"Unknown state {prop_id}:{state_id}", unit_id))
 
+        state_transitions = unit.get("state_transitions")
+        if state_transitions is not None:
+            if not isinstance(state_transitions, dict):
+                findings.append(Finding("P0", "ENG-STATE-TRANSITION", "state_transitions must be a prop->transition mapping", unit_id))
+            else:
+                props_bucket = data.get("entities", {}).get("props", {})
+                for prop_id, raw_spec in state_transitions.items():
+                    if prop_id not in props_bucket:
+                        findings.append(Finding("P0", "ENG-STATE-TRANSITION", f"Unknown prop in state_transitions: {prop_id}", unit_id))
+                        continue
+                    match = STATE_TRANSITION_RE.match(str(raw_spec))
+                    if not match:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "ENG-STATE-TRANSITION",
+                                f"Invalid state_transitions syntax for {prop_id}: {raw_spec!r} (expected 'S0->S1 | event')",
+                                unit_id,
+                            )
+                        )
+                        continue
+                    from_st, to_st, event_desc = match.groups()
+                    states = props_bucket.get(prop_id, {}).get("states", {})
+                    if from_st not in states or to_st not in states:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "ENG-STATE-TRANSITION",
+                                f"Unknown state in state_transitions for {prop_id}: {from_st}->{to_st}",
+                                unit_id,
+                            )
+                        )
+                        continue
+                    if not (event_desc or "").strip():
+                        findings.append(
+                            Finding(
+                                "P1",
+                                "ADV-STATE-EVENT-MISSING",
+                                f"道具 {prop_id} 状态变更 {from_st}->{to_st} 建议补充 `| 触发事件` 说明（如递交/归还/损坏）",
+                                unit_id,
+                            )
+                        )
+                    if isinstance(state_tags, dict) and prop_id in state_tags and state_tags[prop_id] != to_st:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "ENG-STATE-TRANSITION",
+                                f"道具 {prop_id} 同镜 state_tags={state_tags[prop_id]} 与 state_transitions 目标态 {to_st} 冲突",
+                                unit_id,
+                            )
+                        )
+
+        ref_excludes = unit.get("ref_excludes")
+        if ref_excludes is not None:
+            if not isinstance(ref_excludes, dict):
+                findings.append(Finding("P0", "ENG-REF-EXCLUDES", "ref_excludes must be a ref_id->note mapping", unit_id))
+            else:
+                for ref_id, note in ref_excludes.items():
+                    if ref_id not in refs:
+                        findings.append(
+                            Finding("P1", "ADV-REF-EXCLUDE-UNBOUND", f"ref_excludes 中的 {ref_id} 不在当前镜头 refs 列表中", unit_id)
+                        )
+                    elif not str(note).strip():
+                        findings.append(
+                            Finding("P1", "ADV-REF-EXCLUDE-EMPTY", f"ref_excludes 中 {ref_id} 的不继承说明为空", unit_id)
+                        )
+
         requires_cn = bool(caps.get("require_cn_translation_when_en"))
         if requires_cn and _is_english_prompt(prompt, card) and not str(unit.get("prompt_cn") or "").strip():
             findings.append(Finding("P0", "ENG-BILINGUAL", "English prompt requires a Chinese translation", unit_id))
@@ -472,6 +672,7 @@ def lint_manifest(
             )
         )
 
+    findings.extend(_check_prop_state_continuity(data, unit_ids))
     findings.extend(
         observation_preflight_findings(
             used_models,

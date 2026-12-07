@@ -1,0 +1,16 @@
+{
+  "id": "cinema-239x1",
+  "name": "宽银幕电影 2.39:1（生成规格 21:9 · 院线叙事）",
+  "aspect_ratio": "21:9",
+  "target_cinema_ratio": "2.39:1",
+  "recommended_resolution": "2560x1080",
+  "last_verified": "2026-11-27",
+  "stale_after_days": 90,
+  "safe_zone_margins_pct": {
+    "top": 6,
+    "right": 6,
+    "bottom": 14,
+    "left": 6
+  },
+  "notes": "生图模型原生规格为 21:9（7:3 ≈ 2.33:1），目标成片 2.39:1 需在剪映加轻微上下遮幅；人物双眼与手部动作须避开上下 6% 与底部 14% 字幕区，充分用横向关系、门廊/窗框负空间与画外延伸叙事。"
+}

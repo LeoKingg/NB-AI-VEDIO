@@ -476,6 +476,8 @@ def _preserve_runtime_fields(incoming: dict[str, Any], old: dict[str, Any] | Non
         )
         meta_unchanged = (
             old.get("state_tags") == merged.get("state_tags")
+            and old.get("state_transitions") == merged.get("state_transitions")
+            and old.get("ref_excludes") == merged.get("ref_excludes")
             and old.get("layer") == merged.get("layer")
             and old.get("entity_group") == merged.get("entity_group")
             and old.get("entity_id") == merged.get("entity_id")

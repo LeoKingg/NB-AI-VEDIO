@@ -288,6 +288,42 @@ S01: --ref 音1=file:assets/audio/a1.wav --ref 音2=file:assets/audio/a2.wav --r
         self.assertIn("VID-EDIT-MISREF", rules20)
         self.assertNotIn("VID-25-TIMELINE-GAP", rules20)
 
+    def test_video_camera_motion_conflict_per_clause_without_false_positives(self):
+        # 1. Conflicting locked + active orbit inside the same clause -> P1 VID-CAMERA-MOTION-CONFLICT.
+        conflict_doc = """# 《运镜冲突》E01（Seedance 2.5）
+
+| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |
+|---|---|---|---|---|---|---|
+| S01 | 5s | 对峙 | 固定 | 林晚 | 房间 | 无 |
+
+## S01
+
+基础视觉风格：35mm 胶片电影质感。
+0s-5s：固定机位中景，摄影机缓缓环绕林晚移动，画面中所有出镜角色全程不说话。
+声音只有环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。
+"""
+        res_bad = lint_video_text(conflict_doc, model_id="seedance-2.5")
+        self.assertEqual("PASS", res_bad["status"])
+        self.assertIn("VID-CAMERA-MOTION-CONFLICT", {f["rule_id"] for f in res_bad["findings"]})
+
+        # 2. Multi-clause (S1 locked, S2 dolly) + sequential connector + negated camera move -> 0 conflict warning.
+        clean_doc = """# 《运镜清晰》E01（Seedance 2.5）
+
+| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |
+|---|---|---|---|---|---|---|
+| S01 | 9s | 过渡 | 复合 | 林晚 | 房间 | 无 |
+
+## S01
+
+基础视觉风格：35mm 胶片电影质感。
+镜头1｜0s-4s：固定机位中景，不推近不环绕，林晚静立窗边，画面中所有出镜角色全程不说话。
+镜头2｜4s-9s：缓慢前推至近景，焦点停在她的手，画面中所有出镜角色全程不说话。
+声音只有环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。
+"""
+        res_ok = lint_video_text(clean_doc, model_id="seedance-2.5")
+        self.assertEqual("PASS", res_ok["status"])
+        self.assertNotIn("VID-CAMERA-MOTION-CONFLICT", {f["rule_id"] for f in res_ok["findings"]})
+
 
 if __name__ == "__main__":
     unittest.main()
