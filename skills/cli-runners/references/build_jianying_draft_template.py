@@ -105,13 +105,14 @@ def build_draft(args: argparse.Namespace) -> None:
         maintrack_adsorb=False,
         allow_replace=True,
     )
-    script.append_tracks(
-        [
-            TrackSpec(TrackType.audio, "bgm"),
-            TrackSpec(TrackType.video, "main_video"),
-            TrackSpec(TrackType.text, "ending_card"),
-        ]
-    )
+    tracks = [
+        TrackSpec(TrackType.audio, "bgm"),
+        TrackSpec(TrackType.video, "main_video"),
+        TrackSpec(TrackType.text, "ending_card"),
+    ]
+    if args.ending_subtext:
+        tracks.append(TrackSpec(TrackType.text, "ending_card_sub"))
+    script.append_tracks(tracks)
 
     timeline_rows: list[tuple[str, str, str, str, str]] = []
     cursor = 0
@@ -176,14 +177,30 @@ def build_draft(args: argparse.Namespace) -> None:
             timeline_rows.append(("BLACK_GAP_END", "(black)", "-", f"{fmt_sec(cursor)} -> {fmt_sec(cursor + end_gap_us)}", fmt_sec(end_gap_us)))
             cursor += end_gap_us
         end_dur_us = int(round(args.ending_dur * 1_000_000))
+        color_map = {"white": (1.0, 1.0, 1.0), "red": (0.92, 0.16, 0.16)}
+        main_color = color_map.get(args.ending_color.lower(), (1.0, 1.0, 1.0))
+        main_y = 0.14 if args.ending_subtext else 0.0
         ending_seg = TextSegment(
             args.ending_text,
             Timerange(cursor, end_dur_us),
-            style=TextStyle(size=9.0, color=(1.0, 1.0, 1.0), align=1, letter_spacing=4),
-            clip_settings=ClipSettings(transform_y=0.0),
+            style=TextStyle(size=args.ending_size, color=main_color, align=1, letter_spacing=4),
+            clip_settings=ClipSettings(transform_y=main_y),
         )
         script.add_segment(ending_seg, "ending_card")
-        timeline_rows.append(("ENDING_CARD", f"Text: {args.ending_text}", "-", f"{fmt_sec(cursor)} -> {fmt_sec(cursor + end_dur_us)}", fmt_sec(end_dur_us)))
+        timeline_rows.append(("ENDING_CARD", f"Text({args.ending_color}): {args.ending_text}", "-", f"{fmt_sec(cursor)} -> {fmt_sec(cursor + end_dur_us)}", fmt_sec(end_dur_us)))
+
+        if args.ending_subtext:
+            sub_delay_us = int(round(args.ending_sub_delay * 1_000_000))
+            sub_start = cursor + sub_delay_us
+            sub_dur_us = max(500_000, end_dur_us - sub_delay_us)
+            sub_seg = TextSegment(
+                args.ending_subtext,
+                Timerange(sub_start, sub_dur_us),
+                style=TextStyle(size=args.ending_sub_size, color=(1.0, 1.0, 1.0), align=1, letter_spacing=6),
+                clip_settings=ClipSettings(transform_y=-0.16),
+            )
+            script.add_segment(sub_seg, "ending_card_sub")
+            timeline_rows.append(("ENDING_CARD_SUB", f"Text(white): {args.ending_subtext}", "-", f"{fmt_sec(sub_start)} -> {fmt_sec(sub_start + sub_dur_us)}", fmt_sec(sub_dur_us)))
         cursor += end_dur_us
 
     script.save()
@@ -207,7 +224,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--open-gap", type=float, default=0.5, help="black gap after opening hook in seconds")
     parser.add_argument("--end-gap", type=float, default=1.0, help="black gap before ending title card in seconds")
     parser.add_argument("--ending-text", default="", help="optional ending title card text")
+    parser.add_argument("--ending-color", default="white", choices=["white", "red"], help="ending main text color")
+    parser.add_argument("--ending-size", type=float, default=9.0, help="ending main text font size")
     parser.add_argument("--ending-dur", type=float, default=3.0, help="ending title card duration in seconds")
+    parser.add_argument("--ending-subtext", default="", help="optional second-beat ending punchline text (white)")
+    parser.add_argument("--ending-sub-delay", type=float, default=1.0, help="delay in seconds before second-beat text appears")
+    parser.add_argument("--ending-sub-size", type=float, default=14.0, help="second-beat text font size")
     parser.add_argument("--width", type=int, default=1920)
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--fps", type=int, default=24)
