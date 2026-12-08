@@ -28,6 +28,7 @@ from engine.manifest import (
     resolve_approved_unit_file,
     save_manifest,
     save_video_qa,
+    select_video_clip_version,
     set_review,
     set_unit_qa_tags,
     set_video_blind_audit,
@@ -48,6 +49,7 @@ from engine.runners import (
     extract_video_tail_frame,
     run_dreamina_batch,
     run_flow_batch,
+    upscale_unit_2k,
 )
 from engine.script_workshop import confirm_outline_direct, get_workshop, save_outline_direct, save_script_draft_direct, save_semantic_review_direct
 from engine.server import make_server
@@ -303,8 +305,33 @@ def command_lint_video(args) -> None:
 
 
 def command_video_review(args) -> None:
-    data = set_video_review(args.slug, args.clip_id, args.status, note=args.note)
+    data = set_video_review(
+        args.slug,
+        args.clip_id,
+        args.status,
+        note=args.note,
+        trim_start=args.trim_start,
+        trim_end=args.trim_end,
+    )
     emit({"status": "updated", "review": data["video_reviews"][args.clip_id.strip().strip("/")]})
+
+
+def command_select_video_version(args) -> None:
+    rec = select_video_clip_version(args.slug, args.clip_id, args.version)
+    emit({"status": "selected", "clip": rec}, True)
+
+
+def command_upscale_2k(args) -> None:
+    emit(
+        upscale_unit_2k(
+            args.slug,
+            args.unit_id,
+            version=args.version,
+            dry_run=bool(args.dry_run),
+            flow_project_id=args.flow_project,
+        ),
+        bool(args.json),
+    )
 
 
 def command_save_breakdown(args) -> None:
@@ -421,10 +448,13 @@ def command_run_dreamina(args) -> None:
             args.file,
             act=args.act,
             model=args.model,
+            resolution=args.resolution,
             quote_only=bool(args.quote_only),
             confirm_ceiling=args.confirm_ceiling,
             canvas_id=args.canvas_id,
             live_quote=bool(args.live_quote),
+            force_resubmit=bool(args.force_resubmit),
+            strict_ratio=bool(args.strict_ratio),
             dry_run=bool(args.dry_run),
         ),
         bool(args.json),
@@ -432,11 +462,29 @@ def command_run_dreamina(args) -> None:
 
 
 def command_extract_tail(args) -> None:
-    emit(extract_video_tail_frame(args.slug, args.clip, args.unit), True)
+    emit(
+        extract_video_tail_frame(
+            args.slug,
+            args.clip,
+            args.unit,
+            allow_deep_chain=bool(args.allow_deep_chain),
+        ),
+        True,
+    )
 
 
 def command_extract_voice(args) -> None:
-    emit(extract_actor_voice_anchor(args.slug, args.clip, args.actor, start_sec=args.start, duration_sec=args.dur), True)
+    emit(
+        extract_actor_voice_anchor(
+            args.slug,
+            args.clip,
+            args.actor,
+            start_sec=args.start,
+            duration_sec=args.dur,
+            strict_qa=bool(args.strict_qa),
+        ),
+        True,
+    )
 
 
 def command_inspect_video(args) -> None:
@@ -491,8 +539,11 @@ def command_assemble(args) -> None:
             bgm_volume=args.bgm_volume,
             ending_card=args.ending_card or "",
             ending_subtext=args.ending_subtext or "",
+            burn_subtitles=bool(args.burn_subtitles),
             export_jianying=not bool(args.no_jianying),
             draft_name=args.draft_name,
+            draft_root=args.draft_root,
+            allow_overwrite_draft=bool(args.allow_overwrite_draft),
             allow_draft_preview=bool(args.draft_preview),
         ),
         bool(args.json),
@@ -655,7 +706,15 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("clip_id")
     item.add_argument("--status", required=True, choices=["pending", "approved", "revise", "reshoot"])
     item.add_argument("--note", default="")
+    item.add_argument("--trim-start", type=float, default=None, help="optional lossless trim start in seconds")
+    item.add_argument("--trim-end", type=float, default=None, help="optional lossless trim end in seconds")
     item.set_defaults(func=command_video_review)
+
+    item = sub.add_parser("select-video-version", help="switch the selected take version (e.g. v1/v2) for a video segment")
+    item.add_argument("slug")
+    item.add_argument("clip_id")
+    item.add_argument("--version", required=True)
+    item.set_defaults(func=command_select_video_version)
 
     item = sub.add_parser("serve", help="start the local darkroom workbench (multi-project hub or specific slug)")
     item.add_argument("slug", nargs="?", default=None)
@@ -762,31 +821,45 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_run_flow)
 
+    item = sub.add_parser("upscale-2k", help="post-approval 2K upscale strictly for the creator-selected approved version")
+    item.add_argument("slug")
+    item.add_argument("unit_id")
+    item.add_argument("--version", default=None)
+    item.add_argument("--flow-project", default=None)
+    item.add_argument("--dry-run", action="store_true")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_upscale_2k)
+
     item = sub.add_parser("run-dreamina", help="built-in Dreamina video batch runner with quote gate")
     item.add_argument("slug")
     item.add_argument("--file", default="shots/E01.md")
     item.add_argument("--act", default=None)
     item.add_argument("--model", default=None)
+    item.add_argument("--resolution", default=None, choices=["480p", "720p", "1080p"])
     item.add_argument("--quote-only", action="store_true")
     item.add_argument("--confirm-ceiling", type=int, default=None)
     item.add_argument("--canvas-id", default=None)
     item.add_argument("--live-quote", action="store_true")
+    item.add_argument("--force-resubmit", action="store_true", help="ignore completed/inflight resume guard and submit a new take")
+    item.add_argument("--strict-ratio", action="store_true", help="block cross-aspect-ratio reference images instead of warning")
     item.add_argument("--dry-run", action="store_true")
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_run_dreamina)
 
-    item = sub.add_parser("extract-tail", help="zero-cost extract last frame from an approved clip as next-unit anchor")
+    item = sub.add_parser("extract-tail", help="zero-cost smart extract last clean frame from an approved clip as next-unit anchor")
     item.add_argument("slug")
     item.add_argument("clip")
     item.add_argument("--unit", required=True)
+    item.add_argument("--allow-deep-chain", action="store_true", help="override 2-generation tail relay guardrail")
     item.set_defaults(func=command_extract_tail)
 
-    item = sub.add_parser("extract-voice", help="zero-cost extract 3-5s WAV voice anchor from an approved clip")
+    item = sub.add_parser("extract-voice", help="zero-cost extract 3-5s WAV voice anchor from an approved clip with QA & backup")
     item.add_argument("slug")
     item.add_argument("clip")
     item.add_argument("--actor", required=True)
     item.add_argument("--start", type=float, default=0.0)
     item.add_argument("--dur", type=float, default=4.0)
+    item.add_argument("--strict-qa", action="store_true", help="reject near-silent or clipping audio instead of warning")
     item.set_defaults(func=command_extract_voice)
 
     item = sub.add_parser("inspect-video", help="run zero-false-positive math QA on a video clip")
@@ -828,7 +901,10 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--bgm-volume", type=float, default=0.25)
     item.add_argument("--ending-card", default="")
     item.add_argument("--ending-subtext", default="")
+    item.add_argument("--burn-subtitles", action="store_true", help="optional hard-burn SRT subtitles into master MP4")
     item.add_argument("--draft-name", default=None)
+    item.add_argument("--draft-root", default=None, help="optional custom Jianying draft directory")
+    item.add_argument("--allow-overwrite-draft", action="store_true", help="allow overwriting an existing Jianying draft of the same name")
     item.add_argument("--no-jianying", action="store_true")
     item.add_argument("--draft-preview", action="store_true", help="skip Gate-4 review lock to output a non-delivered preview MP4")
     item.add_argument("--json", action="store_true")

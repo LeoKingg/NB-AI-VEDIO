@@ -377,8 +377,20 @@ class WorkbenchHandler(MediaHandler):
                            for c in videos["clips"] + videos["finals"]):
                     self._json({"changed": True, "message": "视频已有更新，请重新播放后确认。"})
                     return
-            data = set_video_review(target_slug, clip_id, str(payload.get("status", "")),
-                                    note=str(payload.get("note", "")), projects_root=self.server.projects_root, media_version=version)
+            raw_ts = payload.get("trim_start")
+            raw_te = payload.get("trim_end")
+            trim_start = float(raw_ts) if raw_ts not in (None, "") else None
+            trim_end = float(raw_te) if raw_te not in (None, "") else None
+            data = set_video_review(
+                target_slug,
+                clip_id,
+                str(payload.get("status", "")),
+                note=str(payload.get("note", "")),
+                projects_root=self.server.projects_root,
+                media_version=version,
+                trim_start=trim_start,
+                trim_end=trim_end,
+            )
         self._json({"review": data["video_reviews"][clip_id], "video_reviews": data["video_reviews"]})
 
     def post_lint(self, parsed, query):
@@ -462,7 +474,10 @@ class WorkbenchHandler(MediaHandler):
         bgm_path = str(payload.get("bgm_path") or "").strip() or None
         ending_card = str(payload.get("ending_card") or "")
         ending_subtext = str(payload.get("ending_subtext") or "")
+        burn_subtitles = bool(payload.get("burn_subtitles", False))
         export_jy = bool(payload.get("export_jianying", True))
+        draft_name = str(payload.get("draft_name") or "").strip() or None
+        allow_overwrite_draft = bool(payload.get("allow_overwrite_draft", False))
         allow_draft_preview = bool(payload.get("allow_draft_preview", False))
         res = assemble_episode(
             target_slug,
@@ -470,7 +485,10 @@ class WorkbenchHandler(MediaHandler):
             bgm_path=bgm_path,
             ending_card=ending_card,
             ending_subtext=ending_subtext,
+            burn_subtitles=burn_subtitles,
             export_jianying=export_jy,
+            draft_name=draft_name,
+            allow_overwrite_draft=allow_overwrite_draft,
             allow_draft_preview=allow_draft_preview,
             projects_root=self.server.projects_root,
         )

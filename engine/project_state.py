@@ -1008,13 +1008,44 @@ def find_unit_by_approved_file(
     return None
 
 
-def _unit_blocker(uid: str, unit: dict[str, Any], project_root: Path | None) -> str | None:
+def _unit_has_2k(unit: dict[str, Any]) -> bool:
+    if str(unit.get("resolution") or "").strip().upper() in {"2K", "4K"}:
+        return True
+    approved = unit.get("approved_version")
+    record = next((v for v in unit.get("versions", []) if v.get("version") == approved), None)
+    if not isinstance(record, dict):
+        return False
+    if str(record.get("resolution") or "").strip().upper() in {"2K", "4K"}:
+        return True
+    if str(record.get("channel") or "").strip().lower() in {"gflow_2k", "upscale_2k"}:
+        return True
+    rel_file = str(record.get("file") or "").lower()
+    return "_2k" in rel_file or "_4k" in rel_file
+
+
+def _is_b_tier_transition_shot(unit: dict[str, Any]) -> bool:
+    if unit.get("layer") != "shot":
+        return False
+    tier = str(unit.get("asset_tier") or "").strip().upper()
+    fn = str(unit.get("shot_function") or "").strip().lower()
+    return tier == "B" and (bool(unit.get("skip_keyframe")) or fn in {"transition", "atmosphere", "b_roll"})
+
+
+def _unit_blocker(
+    uid: str,
+    unit: dict[str, Any],
+    project_root: Path | None,
+    *,
+    require_2k: bool = False,
+) -> str | None:
     if unit.get("review_status") != "approved" or unit.get("dirty") or not unit.get("approved_version"):
         return uid
     if unit.get("lint_status") != "PASS":
         return f"{uid}:lint"
     if is_approved_file_missing(unit, project_root):
         return f"{uid}:file-missing"
+    if require_2k and not _unit_has_2k(unit):
+        return f"{uid}:needs-2k-upscale"
     return None
 
 
@@ -1024,14 +1055,18 @@ def phase4_status(
     act: str | None = None,
 ) -> tuple[bool, list[str]]:
     blockers: list[str] = []
-    if not data.get("project", {}).get("script_locked"):
+    proj = data.get("project") or {}
+    if not proj.get("script_locked"):
         blockers.append("script-not-locked")
+    budget_track = str(proj.get("budget_track") or "free_preview").strip()
+    is_paid_hq = budget_track == "paid_hq"
+
     units = data.get("units", {})
     hero = units.get("HERO-LOOKDEV")
     if not hero:
         blockers.append("HERO-LOOKDEV")
     else:
-        hero_blocker = _unit_blocker("HERO-LOOKDEV", hero, project_root)
+        hero_blocker = _unit_blocker("HERO-LOOKDEV", hero, project_root, require_2k=is_paid_hq)
         if hero_blocker:
             blockers.append(hero_blocker)
     target_act = normalize_act_id(act) if act is not None else None
@@ -1042,7 +1077,7 @@ def phase4_status(
         and normalize_act_id(u.get("act")) not in (None, "00")
         for u in units.values()
     )
-    shots = [
+    all_act_shots = [
         u
         for u in units.values()
         if u.get("layer") == "shot"
@@ -1051,7 +1086,9 @@ def phase4_status(
         and (target_act is None or normalize_act_id(u.get("act")) == target_act)
         and not (target_act is None and has_formal_shots and normalize_act_id(u.get("act")) == "00")
     ]
-    if not shots:
+    # B-tier atmospheric/transition shots are exempt from Gate-3 keyframe blockers (G5-S4).
+    shots = [u for u in all_act_shots if not _is_b_tier_transition_shot(u)]
+    if not all_act_shots:
         blockers.append(f"no-shot-keyframes:{target_act}" if target_act else "no-shot-keyframes")
 
     # Collect transitive upstream entity dependencies strictly needed by the selected act's shots (plus HERO).
@@ -1078,13 +1115,16 @@ def phase4_status(
         queue.extend(str(r) for r in (dep_unit.get("depends_on") or []))
 
     for eid in sorted(required_entities):
-        ent_blocker = _unit_blocker(eid, units[eid], project_root)
+        ent_unit = units[eid]
+        ent_req_2k = is_paid_hq and str(ent_unit.get("asset_tier") or "A").upper() == "A"
+        ent_blocker = _unit_blocker(eid, ent_unit, project_root, require_2k=ent_req_2k)
         if ent_blocker and ent_blocker not in blockers:
             blockers.append(ent_blocker)
 
     for unit in shots:
         uid = str(unit.get("id"))
-        shot_blocker = _unit_blocker(uid, unit, project_root)
+        shot_req_2k = is_paid_hq and str(unit.get("shot_tier") or "").strip().lower() == "hero"
+        shot_blocker = _unit_blocker(uid, unit, project_root, require_2k=shot_req_2k)
         if shot_blocker and shot_blocker not in blockers:
             blockers.append(shot_blocker)
     return not blockers, blockers
@@ -1166,25 +1206,112 @@ def set_video_review(
     projects_root: Path | None = None,
     *,
     media_version: str | None = None,
+    trim_start: float | None = None,
+    trim_end: float | None = None,
 ) -> dict[str, Any]:
     cleaned_id = str(clip_id or "").strip().strip("/")
     if not cleaned_id or not all(valid_component(part) for part in cleaned_id.split("/")):
         raise ManifestError(f"Invalid video clip id: {clip_id!r}")
     if status not in VALID_VIDEO_REVIEW_STATUSES:
         raise ManifestError(f"Invalid video review status: {status}")
+    if trim_start is not None and float(trim_start) < 0:
+        raise ManifestError("trim_start 裁剪起点不能小于 0 秒")
+    if trim_end is not None:
+        st_val = float(trim_start) if trim_start is not None else 0.0
+        if float(trim_end) <= st_val:
+            raise ManifestError("trim_end 裁剪终点必须大于裁剪起点")
     with MANIFEST_LOCK:
         data = load_manifest(slug, projects_root)
         reviews = data.setdefault("video_reviews", {})
-        reviews[cleaned_id] = {
+        entry: dict[str, Any] = {
             "clip_id": cleaned_id,
             "status": status,
             "note": str(note or "").strip(),
             "updated_at": utcnow(),
         }
         if media_version is not None:
-            reviews[cleaned_id]["media_version"] = media_version
+            entry["media_version"] = media_version
+        if trim_start is not None:
+            entry["trim_start"] = round(float(trim_start), 3)
+        if trim_end is not None:
+            entry["trim_end"] = round(float(trim_end), 3)
+        reviews[cleaned_id] = entry
         save_manifest(slug, data, projects_root)
         return data
+
+
+def register_video_clip_version(
+    slug: str,
+    clip_id: str,
+    rel_file: str,
+    *,
+    model: str | None = None,
+    resolution: str | None = None,
+    duration_sec: float | None = None,
+    sig: str | None = None,
+    select: bool = True,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Register a versioned generated video clip (v1, v2, ...) without overwriting prior takes (G5-02)."""
+    cleaned_id = str(clip_id or "").strip().strip("/")
+    if not cleaned_id:
+        raise ManifestError("clip_id is required")
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        clips_map = data.setdefault("video_clips", {})
+        rec = clips_map.setdefault(
+            cleaned_id,
+            {"clip_id": cleaned_id, "selected_version": None, "versions": []},
+        )
+        versions = rec.setdefault("versions", [])
+        nums: list[int] = []
+        for item in versions:
+            m = re.fullmatch(r"v(\d+)", str(item.get("version") or ""))
+            if m:
+                nums.append(int(m.group(1)))
+        ver = f"v{max(nums, default=0) + 1}"
+        ver_entry: dict[str, Any] = {
+            "version": ver,
+            "file": str(rel_file).replace("\\", "/"),
+            "created_at": utcnow(),
+        }
+        if model:
+            ver_entry["model"] = str(model)
+        if resolution:
+            ver_entry["resolution"] = str(resolution)
+        if duration_sec is not None:
+            ver_entry["duration_sec"] = float(duration_sec)
+        if sig:
+            ver_entry["sig"] = str(sig)
+        versions.append(ver_entry)
+        if select or not rec.get("selected_version"):
+            rec["selected_version"] = ver
+        save_manifest(slug, data, projects_root)
+        return ver_entry
+
+
+def select_video_clip_version(
+    slug: str,
+    clip_id: str,
+    version: str,
+    *,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Switch the active selected version (e.g. v1 vs v2) for a video segment (G5-02/G6-02)."""
+    cleaned_id = str(clip_id or "").strip().strip("/")
+    ver_clean = str(version or "").strip()
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        clips_map = data.get("video_clips") or {}
+        rec = clips_map.get(cleaned_id)
+        if not isinstance(rec, dict):
+            raise ManifestError(f"未找到视频片段多版本记录：{cleaned_id}")
+        match = next((v for v in (rec.get("versions") or []) if str(v.get("version")) == ver_clean), None)
+        if not match:
+            raise ManifestError(f"片段 {cleaned_id} 不存在版本 {ver_clean}")
+        rec["selected_version"] = ver_clean
+        save_manifest(slug, data, projects_root)
+        return rec
 
 
 def archive_trial_act(slug: str, *, projects_root: Path | None = None) -> dict[str, Any]:
