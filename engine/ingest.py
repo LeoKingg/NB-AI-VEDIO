@@ -59,6 +59,7 @@ def _ingest_into_manifest(
     submit_id: str | None = None,
     remote: dict[str, Any] | None = None,
     batch_group: str | None = None,
+    reset_review: bool = False,
 ) -> dict[str, Any]:
     if clean_unit_id not in data.get("units", {}):
         raise ManifestError(f"Unknown unit: {clean_unit_id}")
@@ -72,7 +73,14 @@ def _ingest_into_manifest(
         raise ManifestError(f"Unknown parent version: {parent_version}")
     version = _next_version(unit)
     if parent_version is None and versions:
-        parent_version = versions[-1].get("version")
+        if batch_group:
+            sibling = next((item for item in versions if item.get("batch_group") == str(batch_group)), None)
+            if sibling is not None:
+                parent_version = sibling.get("parent_version")
+            else:
+                parent_version = unit.get("approved_version") or versions[-1].get("version")
+        else:
+            parent_version = versions[-1].get("version")
     ext = _extension(original_filename)
     validated_markup = _validate_markup_path(root, markup_file)
     relative = Path("assets") / "generated" / f"{clean_unit_id}_{version}{ext}"
@@ -98,7 +106,13 @@ def _ingest_into_manifest(
     if batch_group:
         record["batch_group"] = str(batch_group)
     versions.append(record)
-    unit["review_status"] = "pending"
+    already_clean_approved = (
+        unit.get("review_status") == "approved"
+        and bool(unit.get("approved_version"))
+        and not unit.get("dirty")
+    )
+    if reset_review or not already_clean_approved:
+        unit["review_status"] = "pending"
     return {"duplicate": False, "record": record}
 
 
@@ -115,6 +129,7 @@ def ingest_bytes(
     submit_id: str | None = None,
     remote: dict[str, Any] | None = None,
     batch_group: str | None = None,
+    reset_review: bool = False,
 ) -> dict[str, Any]:
     if not content:
         raise ManifestError("Uploaded image is empty")
@@ -135,6 +150,7 @@ def ingest_bytes(
             submit_id=submit_id,
             remote=remote,
             batch_group=batch_group,
+            reset_review=reset_review,
         )
         if not result.get("duplicate"):
             save_manifest(slug, data, projects_root)

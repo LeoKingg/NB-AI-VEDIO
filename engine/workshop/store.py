@@ -471,6 +471,20 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
             if has_meaningful_body(script_text):
                 record_version(root, state, script_text, source="backup", summary=f"回退到 {vid} 前备份")
             write_script(root, restored)
+            restored_qa = validate_script_pack(
+                restored,
+                mode=state["brief"].get("mode", "original"),
+                target_act=state["brief"].get("target_act", "01"),
+                entry_a_context=build_entry_a_context(root, state, restored, locked),
+            )
+            staleness = compute_staleness(root, state, restored, locked)
+            state["script_lineage"] = {
+                "report_version": staleness["current_report_version"],
+                "config_version": staleness["current_config_version"],
+                "outline_version": staleness["current_outline_version"],
+                "script_digest": text_digest(restored),
+            }
+            state["last_restored_qa"] = {"ok": restored_qa["ok"], "p0": restored_qa["p0"], "p1": restored_qa["p1"]}
             extracted = extract_fixed_style_sentence(restored)
             if extracted:
                 manifest["project"]["fixed_style_sentence"] = extracted
@@ -533,14 +547,28 @@ def save_manual_script(slug: str, content: str, projects_root: Path | None = Non
     with MANIFEST_LOCK:
         root = project_dir(slug, projects_root)
         mdata = load_manifest(slug, projects_root)
+        if mdata["project"].get("script_locked"):
+            raise ManifestError("剧本已锁本，禁止通过手动保存覆盖整本；请使用「追加新幕」模式编写后续分幕。")
         write_script(root, content)
         extracted_style = extract_fixed_style_sentence(content)
         if extracted_style:
-            if not mdata["project"].get("script_locked") or not mdata["project"].get("fixed_style_sentence"):
-                mdata["project"]["fixed_style_sentence"] = extracted_style
-                save_manifest(slug, mdata, projects_root)
+            mdata["project"]["fixed_style_sentence"] = extracted_style
+            save_manifest(slug, mdata, projects_root)
         ws_state = read_workshop_state(root, mdata, content)
         ws_state["step"] = 3
-        qa = validate_script_pack(content)
+        entry_a_ctx = build_entry_a_context(root, ws_state, content, False)
+        qa = validate_script_pack(
+            content,
+            mode=ws_state["brief"].get("mode", "original"),
+            target_act=ws_state["brief"].get("target_act", "01"),
+            entry_a_context=entry_a_ctx,
+        )
+        staleness = compute_staleness(root, ws_state, content, False)
+        ws_state["script_lineage"] = {
+            "report_version": staleness["current_report_version"],
+            "config_version": staleness["current_config_version"],
+            "outline_version": staleness["current_outline_version"],
+            "script_digest": text_digest(content),
+        }
         record_version(root, ws_state, content, source="manual", summary="手动编辑保存", qa=qa)
         save_workshop_state(root, ws_state)

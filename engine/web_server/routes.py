@@ -227,7 +227,12 @@ class WorkbenchHandler(MediaHandler):
         if not title:
             raise ManifestError("请填写短片片名")
         platform = str(payload.get("platform") or "douyin-9x16")
-        image_model = str(payload.get("image_model") or "seedream-5.5")
+        raw_img_model = payload.get("image_model")
+        image_model = str(raw_img_model).strip() if raw_img_model else None
+        budget_track = str(payload.get("budget_track") or "free_preview")
+        genre_track = str(payload.get("genre_track") or "boutique_short")
+        style_mode = str(payload.get("style_mode") or "realistic")
+        inherit_from = str(payload.get("inherit_from") or "").strip() or None
         with MANIFEST_LOCK:
             slug = str(payload.get("slug") or "").strip() or generate_project_slug(title, self.server.projects_root)
             data = init_project(
@@ -237,6 +242,10 @@ class WorkbenchHandler(MediaHandler):
                 image_model=image_model,
                 projects_root=self.server.projects_root,
                 registry_root=self.server.registry_root,
+                budget_track=budget_track,
+                genre_track=genre_track,
+                style_mode=style_mode,
+                inherit_from=inherit_from,
             )
         self._json({"slug": slug, "project": data["project"]}, HTTPStatus.CREATED)
 
@@ -420,6 +429,7 @@ class WorkbenchHandler(MediaHandler):
         ending_card = str(payload.get("ending_card") or "")
         ending_subtext = str(payload.get("ending_subtext") or "")
         export_jy = bool(payload.get("export_jianying", True))
+        allow_draft_preview = bool(payload.get("allow_draft_preview", False))
         res = assemble_episode(
             target_slug,
             act=act,
@@ -427,6 +437,7 @@ class WorkbenchHandler(MediaHandler):
             ending_card=ending_card,
             ending_subtext=ending_subtext,
             export_jianying=export_jy,
+            allow_draft_preview=allow_draft_preview,
             projects_root=self.server.projects_root,
         )
         self._json(res)

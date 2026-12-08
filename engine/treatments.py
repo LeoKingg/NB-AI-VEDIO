@@ -87,8 +87,10 @@ def save_treatment_proposals(
             "confirmed_at": prev.get("confirmed_at") if selected else None,
         }
         # Ensure each proposal's sample unit exists in manifest as a hero-layer preview slot if absent.
-        default_img_model = str(data.get("project", {}).get("default_image_model") or "nano-banana-2.1")
-        default_ratio = "16:9"
+        proj_cfg = data.get("project") or {}
+        default_img_model = str(proj_cfg.get("default_image_model") or "nano-banana-2.1")
+        platform_id = str(proj_cfg.get("platform") or "").lower()
+        default_ratio = "9:16" if "9x16" in platform_id else ("21:9" if "239x1" in platform_id else "16:9")
         for prop in normalized:
             suid = prop["sample_unit_id"]
             if suid not in data["units"]:
@@ -122,10 +124,11 @@ def select_treatment(
     selected_id: str,
     *,
     mix_note: str = "",
-    promote_to_hero: bool = True,
+    promote_to_hero: bool = False,
     projects_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Record creator blind-pick or mix preference and lock the project style/music palette."""
+    """Record creator blind-pick or mix preference and lock the project style/music palette (never auto-forges HERO)."""
+    del promote_to_hero  # Disabled in Batch 1 (G2-01): blind treatment choice must never auto-approve HERO-LOOKDEV.
     sid = str(selected_id or "").strip()
     if not sid:
         raise ManifestError("请选择一套导演视听样片方案")
@@ -139,51 +142,33 @@ def select_treatment(
             raise ManifestError(f"未找到视听提案：{sid}")
 
         now = utcnow()
+        clean_mix = str(mix_note or "").strip()
         treatments["selected_id"] = sid
-        treatments["mix_note"] = str(mix_note or "").strip()
+        treatments["mix_note"] = clean_mix
+        treatments["needs_mix_sample"] = bool(clean_mix)
         treatments["confirmed_at"] = now
         data["treatments"] = treatments
 
         proj = data.setdefault("project", {})
-        proj["fixed_style_sentence"] = str(chosen.get("style_sentence") or "").strip()
+        style_zh = str(chosen.get("style_sentence") or "").strip()
+        style_en = str(chosen.get("style_sentence_en") or "").strip()
+        proj["fixed_style_sentence"] = style_zh
+        existing_layers = proj.get("style_layers") if isinstance(proj.get("style_layers"), dict) else {}
+        proj["style_layers"] = {
+            "base_imaging_zh": style_zh,
+            "base_imaging_en": style_en,
+            "scene_moods": dict(existing_layers.get("scene_moods") or {}),
+        }
         proj["director_palette"] = {
             "proposal_id": sid,
             "archetype_id": chosen.get("archetype_id"),
             "title": chosen.get("title"),
             "camera_plan_summary": chosen.get("camera_plan_summary"),
             "hero_quota_ratio": chosen.get("hero_quota_ratio", 0.25),
-            "mix_note": treatments["mix_note"],
+            "mix_note": clean_mix,
         }
         if chosen.get("jianying_music"):
             proj["jianying_music"] = dict(chosen["jianying_music"])
-
-        # Promote sample unit approval metadata to HERO-LOOKDEV if sample already has an image and HERO-LOOKDEV is empty.
-        sample_unit = data.get("units", {}).get(str(chosen.get("sample_unit_id") or ""))
-        if promote_to_hero and sample_unit and sample_unit.get("versions"):
-            latest_ver = sample_unit["versions"][-1]["version"]
-            if sample_unit.get("review_status") != "approved":
-                sample_unit["review_status"] = "approved"
-                sample_unit["approved_version"] = latest_ver
-                sample_unit["dirty"] = False
-            hero = data.get("units", {}).get("HERO-LOOKDEV")
-            if hero is None:
-                data["units"]["HERO-LOOKDEV"] = {
-                    **sample_unit,
-                    "id": "HERO-LOOKDEV",
-                    "layer": "hero",
-                    "title": f"HERO 定调图（源自 {sid}）",
-                    "versions": [dict(v) for v in sample_unit["versions"]],
-                    "approved_version": latest_ver,
-                    "review_status": "approved",
-                    "lint_status": "PASS",
-                    "dirty": False,
-                }
-            elif not hero.get("versions"):
-                hero["versions"] = [dict(v) for v in sample_unit["versions"]]
-                hero["approved_version"] = latest_ver
-                hero["review_status"] = "approved"
-                hero["lint_status"] = "PASS"
-                hero["dirty"] = False
 
         save_manifest(slug, data, projects_root)
         return {

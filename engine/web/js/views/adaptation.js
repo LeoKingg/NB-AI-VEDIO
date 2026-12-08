@@ -52,12 +52,12 @@ export function captureReplicaDraft() {
     if (!did) return;
     const cur = session.replicaDraft.decision_selections[did] || {};
     const actEl = card.querySelector('[data-dec-field="action"]');
-    const optEl = card.querySelector('[data-dec-field="selected_option_id"]');
+    const optEl = card.querySelector('[data-dec-field="option_id"]');
     const customEl = card.querySelector('[data-dec-field="custom_value"]');
     const noteEl = card.querySelector('[data-dec-field="note"]');
     session.replicaDraft.decision_selections[did] = {
       action: actEl ? actEl.value : (cur.action || 'unconfirmed'),
-      selected_option_id: optEl ? optEl.value : (cur.selected_option_id || ''),
+      option_id: optEl ? optEl.value : (cur.option_id || cur.selected_option_id || ''),
       custom_value: customEl ? customEl.value : (cur.custom_value || ''),
       note: noteEl ? noteEl.value : (cur.note || ''),
     };
@@ -68,12 +68,13 @@ export function captureReplicaDraft() {
 export function updateDecisionField(decisionId, field, value, rerender = false) {
   const draft = referenceDraft(session.selectedRefFile);
   captureReplicaDraft();
-  const cur = draft.decision_selections[decisionId] || { action: 'unconfirmed', selected_option_id: '', custom_value: '', note: '' };
-  cur[field] = value;
-  if (field === 'action' && value === 'option' && !cur.selected_option_id) {
+  const normalizedField = field === 'selected_option_id' ? 'option_id' : field;
+  const cur = draft.decision_selections[decisionId] || { action: 'unconfirmed', option_id: '', custom_value: '', note: '' };
+  cur[normalizedField] = value;
+  if (normalizedField === 'action' && value === 'option' && !cur.option_id && !cur.selected_option_id) {
     const menu = getCachedAnalysis(session.selectedRefFile)?.breakdown?.adaptation_blueprint?.decision_menu || [];
     const item = menu.find(m => m.decision_id === decisionId);
-    cur.selected_option_id = item?.options?.[0]?.option_id || '';
+    cur.option_id = item?.options?.[0]?.option_id || '';
   }
   draft.decision_selections[decisionId] = cur;
   draft.dirty = true;
@@ -360,7 +361,8 @@ export function renderReplicaPanel(file, bd) {
       <span class="muted" style="font-size:12px">AI 推荐仅供决策参考，绝不自动确认；每项可保留、采纳备选、自定义或按权限删除</span>
     </div>
     <div class="adapt-decision-list">${menu.map(item => {
-      const sel = draft.decision_selections[item.decision_id] || { action: 'unconfirmed', selected_option_id: '', custom_value: '', note: '' };
+      const sel = draft.decision_selections[item.decision_id] || { action: 'unconfirmed', option_id: '', custom_value: '', note: '' };
+      const chosenOptId = sel.option_id || sel.selected_option_id || '';
       const opts = item.options || [];
       const recOpt = opts.find(o => o.option_id === item.ai_recommended_option);
       const canDel = item.can_delete !== false && item.attribute_type !== 'core_narrative_function';
@@ -387,8 +389,8 @@ export function renderReplicaPanel(file, bd) {
             <option value="delete" ${sel.action === 'delete' ? 'selected' : ''} ${canDel ? '' : 'disabled'}>${canDel ? '删除该设定' : '不可删除（核心叙事功能）'}</option>
           </select>
           <div style="display:grid;gap:6px">
-            ${sel.action === 'option' && opts.length ? `<select data-dec-field="selected_option_id" data-change-action="editDecision" data-field="selected_option_id" data-decision-id="${esc(item.decision_id)}">
-              ${opts.map(o => `<option value="${esc(o.option_id)}" ${sel.selected_option_id === o.option_id ? 'selected' : ''}>${esc(o.option_id)} · ${esc(o.label)}${o.detail ? ' — ' + esc(o.detail) : ''}</option>`).join('')}
+            ${sel.action === 'option' && opts.length ? `<select data-dec-field="option_id" data-change-action="editDecision" data-field="option_id" data-decision-id="${esc(item.decision_id)}">
+              ${opts.map(o => `<option value="${esc(o.option_id)}" ${chosenOptId === o.option_id ? 'selected' : ''}>${esc(o.option_id)} · ${esc(o.label)}${o.detail ? ' — ' + esc(o.detail) : ''}</option>`).join('')}
             </select>` : ''}
             ${sel.action === 'custom' ? `<input data-dec-field="custom_value" value="${esc(sel.custom_value || '')}" placeholder="输入你的原创设定（将完整继承到蓝图与剧本）" data-input-action="editDecision" data-field="custom_value" data-decision-id="${esc(item.decision_id)}">` : ''}
             <input data-dec-field="note" value="${esc(sel.note || '')}" placeholder="该项补充备注或联动说明（可选）" data-input-action="editDecision" data-field="note" data-decision-id="${esc(item.decision_id)}">

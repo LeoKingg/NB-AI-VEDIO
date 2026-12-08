@@ -332,11 +332,11 @@ class ServerTests(unittest.TestCase):
         )
         self.assertEqual("bridge-to-seedream", fb["unit"]["fallback_route"])
 
-        # Trigger live lint endpoint in plan mode and verify persisted last_lint while unit lint_status stays UNRUN.
-        lint_res = json.load(self.request("/api/lint", json.dumps({"mode": "plan"}).encode(), {"Content-Type": "application/json"}, "POST"))
-        self.assertEqual("PASS", lint_res["status"])
+        # Trigger live lint endpoint in plan mode: strictly memory-read-only, never mutates last_lint or lint_status.
+        plan_res = json.load(self.request("/api/lint", json.dumps({"mode": "plan"}).encode(), {"Content-Type": "application/json"}, "POST"))
+        self.assertEqual("PASS", plan_res["status"])
         refreshed = json.load(self.request("/api/state"))
-        self.assertEqual("PASS", refreshed["manifest"]["last_lint"]["status"])
+        self.assertIsNone(refreshed["manifest"].get("last_lint"))
         self.assertEqual("UNRUN", refreshed["manifest"]["units"]["S1-START"]["lint_status"])
 
         with self.assertRaises(urllib.error.HTTPError) as caught:
@@ -547,11 +547,22 @@ class ServerTests(unittest.TestCase):
         ):
             self.assertIn(token, html)
 
-        # Save script via /api/script and lock via /api/lock-script.
+        # Save script via /api/script and lock via /api/lock-script (Batch 1 G1-07 enforces P0 completeness).
+        valid_yuanque_script = (
+            "# 《圆缺》\n\n"
+            "## 1. 定调\n"
+            "- **全片固定风格句**：写实胶片风格。\n"
+            "- **纯灰底资产风格句**：纯灰底写实影视定妆质感。\n\n"
+            "## 2. 人物与空间\n"
+            "| 组 | 内容 |\n|---|---|\n| ACT-01 | 红砖老巷主角 |\n| SPC-01 | 红砖老巷 |\n\n"
+            "## 3. 分段拍摄剧本\n"
+            "### 第 01 幕：空巷\n"
+            "红砖老巷寂静无声。\n"
+        )
         saved = json.load(
             self.request(
                 "/api/script",
-                json.dumps({"project": "yuanque_test", "content": "# 《圆缺》\n\n## 定调\n| 组 | 内容 |\n|---|---|\n| 01 | 红砖老巷 |\n"}).encode("utf-8"),
+                json.dumps({"project": "yuanque_test", "content": valid_yuanque_script}).encode("utf-8"),
                 {"Content-Type": "application/json"},
                 "POST",
             )

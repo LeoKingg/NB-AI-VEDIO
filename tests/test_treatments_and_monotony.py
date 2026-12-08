@@ -67,13 +67,15 @@ class TreatmentsAndMonotonyTests(unittest.TestCase):
         ingest_bytes("demo_film", "TREAT-T1-SAMPLE", b"fake-t1-jpg", "t1.jpg", projects_root=self.projects)
         res = select_treatment("demo_film", "T1", mix_note="暗部保留但主角面部略提亮", projects_root=self.projects)
         self.assertEqual("T1", res["treatments"]["selected_id"])
+        self.assertTrue(res["treatments"]["needs_mix_sample"])
         self.assertEqual("冷峻悬疑电影质感，35mm高反差颗粒，冷青暗部配紧缩暖点。", res["project"]["fixed_style_sentence"])
+        self.assertEqual("冷峻悬疑电影质感，35mm高反差颗粒，冷青暗部配紧缩暖点。", res["project"]["style_layers"]["base_imaging_zh"])
         self.assertEqual("noir-pressure", res["project"]["director_palette"]["archetype_id"])
         self.assertTrue(res["project"]["jianying_music"]["search_keywords_cn"])
 
+        # Batch 1 (G2-01): selecting a treatment MUST NOT forge an approved HERO-LOOKDEV automatically.
         m_final = load_manifest("demo_film", self.projects)
-        self.assertEqual("approved", m_final["units"]["HERO-LOOKDEV"]["review_status"])
-        self.assertEqual("v1", m_final["units"]["HERO-LOOKDEV"]["approved_version"])
+        self.assertNotIn("HERO-LOOKDEV", m_final["units"])
 
         with self.assertRaises(ManifestError):
             select_treatment("demo_film", "NON_EXISTENT", projects_root=self.projects)

@@ -13,15 +13,21 @@ from engine.doctor import run_doctor
 from engine.ingest import attach_markup, scan_inbox
 from engine.manifest import (
     ManifestError,
+    archive_trial_act,
+    inherit_visual_base,
     init_project,
     load_manifest,
+    lock_actor_voice,
     lock_script,
+    open_delivery_revision,
     phase4_by_act,
     phase4_status,
     project_dir,
+    promote_trial_unit,
     resolve_approved_unit_file,
     save_manifest,
     set_review,
+    set_video_blind_audit,
     set_video_review,
     sync_units,
     update_project_config,
@@ -54,7 +60,17 @@ def emit(data, as_json: bool = False) -> None:
 
 
 def command_init(args) -> None:
-    data = init_project(args.slug, args.title, args.platform, args.image_model, video_model=args.video_model)
+    data = init_project(
+        args.slug,
+        args.title,
+        args.platform,
+        args.image_model,
+        video_model=args.video_model,
+        budget_track=args.budget_track,
+        genre_track=args.genre_track,
+        style_mode=args.style_mode,
+        inherit_from=args.inherit_from,
+    )
     emit({"status": "created", "project": data["project"]})
 
 
@@ -64,6 +80,9 @@ def command_set_project(args) -> None:
         image_model=args.image_model,
         video_model=args.video_model,
         platform=args.platform,
+        budget_track=args.budget_track,
+        genre_track=args.genre_track,
+        style_mode=args.style_mode,
     )
     emit({"status": "updated", "project": data["project"]})
 
@@ -137,6 +156,8 @@ def command_lock(args) -> None:
 
 def command_entity(args) -> None:
     payload: dict = {"name": args.name}
+    if getattr(args, "tier", None):
+        payload["tier"] = args.tier
     if args.anchors:
         payload["anchors"] = [item.strip() for item in args.anchors.split(",") if item.strip()]
     if args.tone is not None:
@@ -158,12 +179,21 @@ def command_entity(args) -> None:
             raise ManifestError("--states must be a JSON object")
         payload["states"] = parsed_states
     data = upsert_entity(args.slug, args.group, args.entity_id, payload)
+    if getattr(args, "lock_voice", False) and args.group == "actors":
+        data = lock_actor_voice(args.slug, args.entity_id)
     emit({"status": "upserted", "group": args.group, "entity_id": args.entity_id, "entity": data["entities"][args.group][args.entity_id]})
 
 
 def command_sync(args) -> None:
     units, arcs, entities = parse_document(Path(args.file))
-    data = sync_units(args.slug, units, arcs, entities=entities)
+    data = sync_units(
+        args.slug,
+        units,
+        arcs,
+        entities=entities,
+        prune_missing=bool(getattr(args, "prune", False)),
+        force_prune_approved=bool(getattr(args, "force_prune_approved", False)),
+    )
     emit(
         {
             "status": "synced",
@@ -415,9 +445,47 @@ def command_assemble(args) -> None:
             ending_subtext=args.ending_subtext or "",
             export_jianying=not bool(args.no_jianying),
             draft_name=args.draft_name,
+            allow_draft_preview=bool(args.draft_preview),
         ),
         bool(args.json),
     )
+
+
+def command_inherit_base(args) -> None:
+    data = inherit_visual_base(args.slug, args.from_project)
+    emit({"status": "inherited", "slug": args.slug, "inherited_from": args.from_project, "units": len(data.get("units") or {})}, True)
+
+
+def command_trial_archive(args) -> None:
+    data = archive_trial_act(args.slug)
+    emit({"status": "archived", "trial_acts": data.get("trial_acts")}, True)
+
+
+def command_trial_promote(args) -> None:
+    data = promote_trial_unit(args.slug, args.unit_id, args.target_act, new_unit_id=args.new_unit_id, new_shot_id=args.new_shot_id)
+    emit({"status": "promoted", "src_unit": data["units"].get(args.unit_id), "units": len(data.get("units") or {})}, True)
+
+
+def command_video_blind_audit(args) -> None:
+    data = set_video_blind_audit(
+        args.slug,
+        args.file,
+        args.status,
+        act=args.act,
+        notes=args.notes or "",
+        reviewer=args.reviewer or "independent-auditor",
+    )
+    emit({"status": "recorded", "video_blind_audits": data.get("video_blind_audits")}, True)
+
+
+def command_reopen_delivery(args) -> None:
+    rec = open_delivery_revision(
+        args.slug,
+        args.act,
+        args.reason,
+        preserve_continuity_baseline=not bool(args.update_continuity),
+    )
+    emit({"status": "revising", "delivery": rec}, True)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -428,15 +496,22 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("slug")
     item.add_argument("--title", required=True)
     item.add_argument("--platform", default="douyin-9x16")
-    item.add_argument("--image-model", default="seedream-5.5")
+    item.add_argument("--budget-track", default="free_preview", choices=["free_preview", "paid_hq"])
+    item.add_argument("--genre-track", default="boutique_short", choices=["boutique_short", "serial_drama"])
+    item.add_argument("--style-mode", default="realistic", choices=["realistic", "comic"])
+    item.add_argument("--image-model", default=None)
     item.add_argument("--video-model", default="seedance-2.5")
+    item.add_argument("--inherit-from", default=None, help="optional source project slug to inherit Gate-2 visual & voice base")
     item.set_defaults(func=command_init)
 
-    item = sub.add_parser("set-project", help="update project default image/video model or platform")
+    item = sub.add_parser("set-project", help="update project default image/video model, platform, or tracks")
     item.add_argument("slug")
     item.add_argument("--image-model", default=None)
     item.add_argument("--video-model", default=None)
     item.add_argument("--platform", default=None)
+    item.add_argument("--budget-track", default=None, choices=["free_preview", "paid_hq"])
+    item.add_argument("--genre-track", default=None, choices=["boutique_short", "serial_drama"])
+    item.add_argument("--style-mode", default=None, choices=["realistic", "comic"])
     item.set_defaults(func=command_set_project)
 
     item = sub.add_parser("doctor", help="check Python, ffmpeg, external CLIs, proxy reachability, and project SSOT")
@@ -470,9 +545,11 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("group", choices=["actors", "spaces", "props"])
     item.add_argument("entity_id")
     item.add_argument("--name", required=True)
+    item.add_argument("--tier", default=None, choices=["A", "B"])
     item.add_argument("--anchors", help="comma-separated actor anchor unit IDs")
     item.add_argument("--tone", help="voice tone description for actors")
     item.add_argument("--ref-audio", help="optional local reference audio path for actors")
+    item.add_argument("--lock-voice", action="store_true", help="lock actor voice profile at Gate 2")
     item.add_argument("--master", help="space master asset unit ID")
     item.add_argument("--angle-plates", help="comma-separated space angle plate unit IDs")
     item.add_argument("--anchor-asset", help="prop reference asset unit ID")
@@ -482,6 +559,8 @@ def build_parser() -> argparse.ArgumentParser:
     item = sub.add_parser("sync", help="incrementally sync storyboard units, arcs, and entities")
     item.add_argument("slug")
     item.add_argument("--file", required=True)
+    item.add_argument("--prune", action="store_true", help="remove stale unapproved shots absent from synced act")
+    item.add_argument("--force-prune-approved", action="store_true", help="also allow removing previously approved shots")
     item.set_defaults(func=command_sync)
 
     item = sub.add_parser("lint", help="run deterministic P0 and advisory P1 gates")
@@ -679,8 +758,42 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--ending-subtext", default="")
     item.add_argument("--draft-name", default=None)
     item.add_argument("--no-jianying", action="store_true")
+    item.add_argument("--draft-preview", action="store_true", help="skip Gate-4 review lock to output a non-delivered preview MP4")
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_assemble)
+
+    item = sub.add_parser("inherit-base", help="inherit Gate-2 approved visual & voice base from another project")
+    item.add_argument("slug")
+    item.add_argument("--from", dest="from_project", required=True)
+    item.set_defaults(func=command_inherit_base)
+
+    item = sub.add_parser("trial-archive", help="archive act 00 trial shots so they do not affect formal stats")
+    item.add_argument("slug")
+    item.set_defaults(func=command_trial_archive)
+
+    item = sub.add_parser("trial-promote", help="promote an approved act 00 trial shot unit to a formal act")
+    item.add_argument("slug")
+    item.add_argument("unit_id")
+    item.add_argument("--act", dest="target_act", required=True)
+    item.add_argument("--new-unit-id", default=None)
+    item.add_argument("--new-shot-id", default=None)
+    item.set_defaults(func=command_trial_promote)
+
+    item = sub.add_parser("video-blind-audit", help="record independent Stage-4 blind-audit result for a video script")
+    item.add_argument("slug")
+    item.add_argument("--file", default="shots/E01.md")
+    item.add_argument("--act", default=None)
+    item.add_argument("--status", required=True, choices=["PASS", "FAIL"])
+    item.add_argument("--notes", default="")
+    item.add_argument("--reviewer", default="independent-auditor")
+    item.set_defaults(func=command_video_blind_audit)
+
+    item = sub.add_parser("reopen-delivery", help="reopen a sealed Gate-4 episode delivery into controlled revision")
+    item.add_argument("slug")
+    item.add_argument("--act", default="01")
+    item.add_argument("--reason", required=True)
+    item.add_argument("--update-continuity", action="store_true", help="allow updating cross-episode continuity baseline on re-delivery")
+    item.set_defaults(func=command_reopen_delivery)
 
     return parser
 

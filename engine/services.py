@@ -206,13 +206,13 @@ def replica_action(payload: dict[str, Any], projects_root: Path | None = None, r
 def run_and_persist_lint(slug, *, mode="ready", file=None, unit_id=None, layer=None, projects_root=None, registry_root=None):
     with MANIFEST_LOCK:
         data = load_manifest(slug, projects_root)
-        persist = True
+        # Plan mode is strictly memory-read-only: never mutates manifest.json or syncs units onto disk.
+        persist = mode == "ready"
         if file:
             units, arcs, entities = parse_document(Path(file))
-            if data["project"].get("script_locked"):
+            if persist and data["project"].get("script_locked"):
                 data = sync_units(slug, units, arcs, entities=entities, projects_root=projects_root)
             else:
-                # Preview-lint unlocked storyboard in memory without writing to manifest.
                 persist = False
                 preview = deepcopy(data)
                 for ent in entities:
@@ -220,7 +220,11 @@ def run_and_persist_lint(slug, *, mode="ready", file=None, unit_id=None, layer=N
                     if group in preview["entities"]:
                         preview["entities"][group][ent["id"]] = ent
                 for unit in units:
-                    preview["units"][unit["id"]] = unit
+                    merged = dict(preview["units"].get(unit["id"]) or {})
+                    merged.update(unit)
+                    if not merged.get("model"):
+                        merged["model"] = preview["project"].get("default_image_model")
+                    preview["units"][unit["id"]] = merged
                 data = preview
 
         selected_ids: set[str] | None = None
@@ -242,11 +246,7 @@ def run_and_persist_lint(slug, *, mode="ready", file=None, unit_id=None, layer=N
             target_ids = selected_ids if selected_ids is not None else set(data.get("units", {}).keys())
             for unit_id in target_ids:
                 if unit_id in data.get("units", {}):
-                    if mode == "ready":
-                        data["units"][unit_id]["lint_status"] = "FAIL" if (has_global_p0 or unit_id in p0_by_unit) else "PASS"
-                    elif has_global_p0 or unit_id in p0_by_unit:
-                        # Planning mode never promotes lint_status to PASS (prevents bypassing phase4_ready).
-                        data["units"][unit_id]["lint_status"] = "FAIL"
+                    data["units"][unit_id]["lint_status"] = "FAIL" if (has_global_p0 or unit_id in p0_by_unit) else "PASS"
             data["last_lint"] = {"mode": mode, **result}
             save_manifest(slug, data, projects_root)
         return result

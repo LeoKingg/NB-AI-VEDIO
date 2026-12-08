@@ -9,7 +9,7 @@ from unittest import mock
 
 from engine.doctor import _find_ffmpeg
 from engine.ingest import attach_markup, ingest_bytes
-from engine.manifest import init_project, load_manifest, lock_script, set_review, sync_units
+from engine.manifest import init_project, load_manifest, lock_script, set_review, set_video_blind_audit, sync_units
 from engine.qa_visual import build_video_qa_sheet, inspect_video_clip
 from engine.runners import dreamina_runner, gflow_runner
 from engine.services import run_and_persist_lint
@@ -105,9 +105,9 @@ class RunnersAndVideoQaTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        # Without confirm_ceiling -> quote_required, zero subprocess calls.
-        quote_res = dreamina_runner.run_dreamina_batch("run_demo", "shots/E01.md", act="01", quote_only=True, projects_root=self.projects)
-        self.assertEqual("quote_required", quote_res["status"])
+        # Without confirm_ceiling and without quote_only -> quote_required, zero subprocess calls.
+        req_res = dreamina_runner.run_dreamina_batch("run_demo", "shots/E01.md", act="01", projects_root=self.projects)
+        self.assertEqual("quote_required", req_res["status"])
 
         # Pre-seed remote cache for ACT01-S01-START via sha256 to verify zero duplicate upload.
         m = load_manifest("run_demo", self.projects)
@@ -116,13 +116,22 @@ class RunnersAndVideoQaTests(unittest.TestCase):
         from engine.project_state import save_manifest
         save_manifest("run_demo", m, self.projects)
 
+        # Record independent read-only video blind audit PASS (required by G5-01 for 720p formal acts).
+        set_video_blind_audit("run_demo", "shots/E01.md", "PASS", act="01", projects_root=self.projects)
+
         ff = _find_ffmpeg()
         called_cmds: list[list[str]] = []
 
         def fake_dc(dc_bin, args, env, *, timeout=180):
             called_cmds.append(args)
-            if args[:2] == ["node", "create"]:
+            if args[:3] == ["node", "create", "video"]:
                 return 0, {"ok": True, "data": {"nodeId": "node-1", "operationRef": "op-1"}}, "{}", ""
+            if args[:2] == ["node", "quote"]:
+                return 0, {"ok": True, "data": {"credits": 40, "minimumCreditCeiling": 40}}, "{}", ""
+            if args[:2] == ["node", "confirm"]:
+                return 0, {"ok": True, "data": {"creditConfirmationToken": "tok-1"}}, "{}", ""
+            if args[:2] == ["node", "run"]:
+                return 0, {"ok": True, "data": {"operationRef": "op-1"}}, "{}", ""
             if args[:2] == ["operation", "status"]:
                 return 0, {"ok": True, "data": {"status": "succeeded"}}, "{}", ""
             if args[:2] == ["node", "show"]:
@@ -142,6 +151,9 @@ class RunnersAndVideoQaTests(unittest.TestCase):
             raise AssertionError(f"Unexpected dreamina cmd: {args}")
 
         with mock.patch("engine.runners.dreamina_runner._run_dc", side_effect=fake_dc):
+            quote_res = dreamina_runner.run_dreamina_batch("run_demo", "shots/E01.md", act="01", quote_only=True, projects_root=self.projects)
+            self.assertEqual("live_quoted", quote_res["status"])
+            self.assertEqual(40, quote_res["total_credits"])
             run_res = dreamina_runner.run_dreamina_batch(
                 "run_demo",
                 "shots/E01.md",

@@ -75,6 +75,8 @@ class PostAssemblyTests(unittest.TestCase):
             ],
             check=True,
         )
+        set_video_review(slug, "E01/S01", "approved", note="ok", projects_root=self.projects)
+        set_video_review(slug, "E01/S02", "approved", note="ok", projects_root=self.projects)
         set_video_review(slug, "E01/S03", "reshoot", note="skip me", projects_root=self.projects)
 
         # Optional free local BGM wav

@@ -213,8 +213,19 @@ def check_entry_a_lock_gate(root: Path, manifest: dict[str, Any], script_text: s
         return
     state_path = sandbox_path(root, STATE_REL)
     rep_path = sandbox_path(root, "reference_replica.json")
-    if not state_path.is_file() and not rep_path.is_file():
+    has_workshop = state_path.is_file() or rep_path.is_file()
+    if not has_workshop:
+        # Even outside Darkroom Workshop, enforce pre-lock storyboard/prompt leakage and duplicate ID boundary.
+        qa_min = validate_script_pack(script_text, mode="original")
+        hard_boundary = [
+            item["message"]
+            for item in qa_min["p0"]
+            if item["code"] in {"PRELOCK_STORYBOARD_LEAK", "PRELOCK_PROMPT_LEAK", "DUPLICATE_ENTITY_ID"}
+        ]
+        if hard_boundary:
+            raise ManifestError("锁本被拦截：" + "；".join(hard_boundary))
         return
+
     state = read_workshop_state(root, manifest, script_text)
     requires_bp = requires_blueprint_gate(root, state, False)
     ctx = build_entry_a_context(root, state, script_text, False)
@@ -227,15 +238,15 @@ def check_entry_a_lock_gate(root: Path, manifest: dict[str, Any], script_text: s
             raise ManifestError("锁本被拦截：改编配置存在未解决的硬性联动冲突。")
         if not ctx.get("blueprint_confirmed"):
             raise ManifestError("锁本被拦截：入口 A 原创二创必须先完成并确认 Step 2 故事蓝图，严禁绕过蓝图直接锁本。")
-    # Pre-lock hard boundary check (no storyboard / generation prompt leaks in 01_script_pack.md)
+    # Enforce the same P0 script validation on direct lock as on candidate adoption.
     qa = validate_script_pack(
         script_text,
         mode="adaptation" if requires_bp else state["brief"].get("mode", "original"),
+        target_act=state["brief"].get("target_act", "01"),
         entry_a_context=ctx,
     )
-    boundary_errors = [item["message"] for item in qa["p0"] if item["code"] in {"PRELOCK_STORYBOARD_LEAK", "PRELOCK_PROMPT_LEAK"}]
-    if boundary_errors:
-        raise ManifestError("锁本被拦截：" + "；".join(boundary_errors))
+    if not qa["ok"]:
+        raise ManifestError("锁本被拦截：" + "；".join(item["message"] for item in qa["p0"]))
 
 
 def normalize_semantic_review(

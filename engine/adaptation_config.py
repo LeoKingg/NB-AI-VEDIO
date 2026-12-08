@@ -139,14 +139,15 @@ def _normalize_decision_selections(
                 action, option_id, custom_value, note = "custom", "", tok, ""
         elif isinstance(raw_val, dict):
             action = str(raw_val.get("action") or "unconfirmed").strip().lower()
+            raw_option_id = raw_val.get("option_id") if raw_val.get("option_id") not in (None, "") else raw_val.get("selected_option_id")
             if action not in DECISION_ACTIONS:
                 if raw_val.get("custom_value"):
                     action = "custom"
-                elif raw_val.get("option_id"):
+                elif raw_option_id:
                     action = "option"
                 else:
                     action = "unconfirmed"
-            option_id = clean_adaptation_text(raw_val.get("option_id"), 100)
+            option_id = clean_adaptation_text(raw_option_id, 100)
             custom_value = clean_adaptation_text(raw_val.get("custom_value"), 1000)
             note = clean_adaptation_text(raw_val.get("note"), 500)
         else:

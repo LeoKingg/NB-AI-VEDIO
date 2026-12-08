@@ -1,11 +1,14 @@
 from __future__ import annotations
 
-import tempfile
+import hashlib
 import json
 import os
 import re
-from datetime import datetime, timezone
+import shutil
+import tempfile
+from collections import deque
 from copy import deepcopy
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -30,6 +33,12 @@ ENTITY_GROUPS = {"actors", "spaces", "props"}
 VALID_REVIEW_STATUSES = {"approved", "revise", "fallback"}
 VALID_VIDEO_REVIEW_STATUSES = {"pending", "approved", "revise", "reshoot"}
 VALID_FALLBACK_ROUTES = {"scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"}
+VALID_BUDGET_TRACKS = {"free_preview", "paid_hq"}
+VALID_GENRE_TRACKS = {"boutique_short", "serial_drama"}
+VALID_STYLE_MODES = {"realistic", "comic"}
+VALID_ASSET_TIERS = {"A", "B"}
+VALID_VIDEO_BLIND_AUDIT_STATUSES = {"UNRUN", "PASS", "FAIL"}
+VALID_TRIAL_STATUSES = {"active", "archived", "promoted"}
 
 
 def manifest_path(slug: str, projects_root: Path | None = None) -> Path:
@@ -46,15 +55,47 @@ def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any
         raise ManifestError(f"Invalid manifest for {slug}: {exc}") from exc
     if not isinstance(data, dict) or data.get("schema_version") != "1.0":
         raise ManifestError(f"Unsupported manifest schema for {slug}")
-    data.setdefault("project", {}).setdefault("fixed_style_sentence", "")
+    proj = data.setdefault("project", {})
+    proj.setdefault("fixed_style_sentence", "")
+    if not proj.get("budget_track"):
+        inferred_model = str(proj.get("default_image_model") or "").strip().lower()
+        proj["budget_track"] = "free_preview" if inferred_model == "nano-banana-2.1" else "paid_hq"
+    proj.setdefault("genre_track", "boutique_short")
+    proj.setdefault("style_mode", "realistic")
+    proj.setdefault(
+        "style_layers",
+        {
+            "base_imaging_zh": str(proj.get("fixed_style_sentence") or ""),
+            "base_imaging_en": "",
+            "scene_moods": {},
+        },
+    )
+    proj.setdefault("inherited_from_project", None)
+    proj.setdefault("base_inherited", False)
     data.setdefault("entities", {"actors": {}, "spaces": {}, "props": {}})
     for group in ENTITY_GROUPS:
-        data["entities"].setdefault(group, {})
+        bucket = data["entities"].setdefault(group, {})
+        if isinstance(bucket, dict):
+            for ent in bucket.values():
+                if isinstance(ent, dict):
+                    ent.setdefault("tier", "A")
+                    if group == "actors":
+                        vp = ent.setdefault("voice_profile", {"tone_notes": "", "ref_audio_path": None})
+                        if isinstance(vp, dict):
+                            vp.setdefault("locked", False)
     data.setdefault("acts", {})
-    data.setdefault("units", {})
+    units = data.setdefault("units", {})
+    if isinstance(units, dict):
+        for uid, unit in units.items():
+            if isinstance(unit, dict) and unit.get("layer") == "shot":
+                unit.setdefault("shot_uid", uid)
     data.setdefault("video_reviews", {})
     data.setdefault("last_video_lint", None)
     data.setdefault("video_lint_by_file", {})
+    data.setdefault("video_blind_audits", {})
+    data.setdefault("video_versions", {})
+    data.setdefault("deliveries", {})
+    data.setdefault("trial_acts", {})
     data.setdefault(
         "treatments",
         {"proposals": [], "selected_id": None, "mix_note": "", "confirmed_at": None},
@@ -158,6 +199,8 @@ def _gallery_progress(root: Path, data: dict[str, Any], files: Inventory) -> dic
         if uid == "HERO-LOOKDEV":
             hero_approved = has_approved
         if unit.get("layer") == "shot" and unit.get("kind", "image") == "image":
+            if unit.get("trial_status") in {"archived", "promoted"}:
+                continue
             key = (normalize_act_id(unit.get("act")) or "", str(unit.get("shot_id") or uid))
             shots.setdefault(key, []).append(has_approved)
     video_count = final_count = ref_count = 0
@@ -205,7 +248,10 @@ def list_projects(projects_root: Path | None = None, *, inventories: dict[str, I
                 "slug": child.name,
                 "title": str(proj.get("title") or child.name),
                 "platform": str(proj.get("platform") or "douyin-9x16"),
-                "default_image_model": str(proj.get("default_image_model") or "seedream-5.5"),
+                "budget_track": str(proj.get("budget_track") or "free_preview"),
+                "genre_track": str(proj.get("genre_track") or "boutique_short"),
+                "style_mode": str(proj.get("style_mode") or "realistic"),
+                "default_image_model": str(proj.get("default_image_model") or "nano-banana-2.1"),
                 "script_locked": bool(proj.get("script_locked")),
                 "unit_count": len(data.get("units") or {}),
                 "created_at": str(proj.get("created_at") or ""),
@@ -226,18 +272,36 @@ def rename_project(slug: str, title: str, projects_root: Path | None = None) -> 
         return data
 
 
+def _validate_track_choices(
+    *,
+    budget_track: str | None = None,
+    genre_track: str | None = None,
+    style_mode: str | None = None,
+) -> None:
+    if budget_track is not None and budget_track not in VALID_BUDGET_TRACKS:
+        raise ManifestError(f"Unknown budget_track: {budget_track}")
+    if genre_track is not None and genre_track not in VALID_GENRE_TRACKS:
+        raise ManifestError(f"Unknown genre_track: {genre_track}")
+    if style_mode is not None and style_mode not in VALID_STYLE_MODES:
+        raise ManifestError(f"Unknown style_mode: {style_mode}")
+
+
 def update_project_config(
     slug: str,
     *,
     image_model: str | None = None,
     video_model: str | None = None,
     platform: str | None = None,
+    budget_track: str | None = None,
+    genre_track: str | None = None,
+    style_mode: str | None = None,
     projects_root: Path | None = None,
     registry_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Update project-level default image/video model or platform atomically."""
-    if image_model is None and video_model is None and platform is None:
-        raise ManifestError("At least one of image_model, video_model, or platform must be provided")
+    """Update project-level default image/video model, platform, or tracks atomically."""
+    if all(v is None for v in (image_model, video_model, platform, budget_track, genre_track, style_mode)):
+        raise ManifestError("At least one of image_model, video_model, platform, or track options must be provided")
+    _validate_track_choices(budget_track=budget_track, genre_track=genre_track, style_mode=style_mode)
     _validate_project_choices(
         platform=platform,
         image_model=image_model,
@@ -248,6 +312,12 @@ def update_project_config(
     with MANIFEST_LOCK:
         data = load_manifest(slug, projects_root)
         proj = data.setdefault("project", {})
+        if budget_track is not None:
+            proj["budget_track"] = budget_track
+        if genre_track is not None:
+            proj["genre_track"] = genre_track
+        if style_mode is not None:
+            proj["style_mode"] = style_mode
         if image_model is not None:
             proj["default_image_model"] = image_model
         if video_model is not None:
@@ -314,14 +384,20 @@ def init_project(
     slug: str,
     title: str,
     platform: str = "douyin-9x16",
-    image_model: str = "seedream-5.5",
+    image_model: str | None = None,
     projects_root: Path | None = None,
     registry_root: Path | None = None,
     video_model: str = "seedance-2.5",
+    budget_track: str = "free_preview",
+    genre_track: str = "boutique_short",
+    style_mode: str = "realistic",
+    inherit_from: str | None = None,
 ) -> dict[str, Any]:
+    _validate_track_choices(budget_track=budget_track, genre_track=genre_track, style_mode=style_mode)
+    resolved_image_model = image_model or ("nano-banana-2.1" if budget_track == "free_preview" else "seedream-5.5")
     _validate_project_choices(
         platform=platform,
-        image_model=image_model,
+        image_model=resolved_image_model,
         video_model=video_model,
         registry_root=registry_root,
         require_known_video=False,
@@ -346,9 +422,15 @@ def init_project(
             "slug": slug,
             "title": title,
             "platform": platform,
-            "default_image_model": image_model,
+            "budget_track": budget_track,
+            "genre_track": genre_track,
+            "style_mode": style_mode,
+            "default_image_model": resolved_image_model,
             "default_video_model": video_model,
             "fixed_style_sentence": "",
+            "style_layers": {"base_imaging_zh": "", "base_imaging_en": "", "scene_moods": {}},
+            "inherited_from_project": None,
+            "base_inherited": False,
             "created_at": utcnow(),
             "script_locked": False,
             "script_locked_at": None,
@@ -360,18 +442,30 @@ def init_project(
         "video_reviews": {},
         "last_video_lint": None,
         "video_lint_by_file": {},
+        "video_blind_audits": {},
+        "video_versions": {},
+        "deliveries": {},
+        "trial_acts": {},
+        "treatments": {"proposals": [], "selected_id": None, "mix_note": "", "confirmed_at": None},
     }
     save_manifest(slug, data, projects_root)
     storage.write_script(directory, f"# 《{title}》拍摄定稿剧本包\n\n")
+    if inherit_from:
+        data = inherit_visual_base(slug, inherit_from, projects_root=projects_root)
     return data
 
 
 def _merge_entity(existing: dict[str, Any] | None, incoming: dict[str, Any], group: str) -> dict[str, Any]:
     merged = deepcopy(existing) if existing else {}
+    tier = str(incoming.get("tier") or merged.get("tier") or "A").strip().upper()
+    if tier not in VALID_ASSET_TIERS:
+        raise ManifestError(f"Invalid asset tier: {tier!r} (expected A or B)")
+    merged["tier"] = tier
     if group == "actors":
         merged.setdefault("name", incoming.get("name", ""))
         merged.setdefault("anchors", [])
-        merged.setdefault("voice_profile", {"tone_notes": "", "ref_audio_path": None})
+        merged.setdefault("voice_profile", {"tone_notes": "", "ref_audio_path": None, "locked": False})
+        merged["voice_profile"].setdefault("locked", False)
         if "name" in incoming and incoming["name"]:
             merged["name"] = str(incoming["name"])
         if "anchors" in incoming and incoming["anchors"] is not None:
@@ -382,10 +476,14 @@ def _merge_entity(existing: dict[str, Any] | None, incoming: dict[str, Any], gro
                 merged["voice_profile"]["tone_notes"] = str(voice["tone_notes"])
             if "ref_audio_path" in voice:
                 merged["voice_profile"]["ref_audio_path"] = _validate_ref_audio_path(voice["ref_audio_path"])
+            if "locked" in voice:
+                merged["voice_profile"]["locked"] = bool(voice["locked"])
         if "tone_notes" in incoming and incoming["tone_notes"] is not None:
             merged["voice_profile"]["tone_notes"] = str(incoming["tone_notes"])
         if "ref_audio_path" in incoming:
             merged["voice_profile"]["ref_audio_path"] = _validate_ref_audio_path(incoming["ref_audio_path"])
+        if "voice_locked" in incoming and incoming["voice_locked"] is not None:
+            merged["voice_profile"]["locked"] = bool(incoming["voice_locked"])
     elif group == "spaces":
         merged.setdefault("name", incoming.get("name", ""))
         merged.setdefault("master_asset", None)
@@ -409,6 +507,142 @@ def _merge_entity(existing: dict[str, Any] | None, incoming: dict[str, Any], gro
     return merged
 
 
+def lock_actor_voice(
+    slug: str,
+    actor_id: str,
+    *,
+    tone_notes: str | None = None,
+    ref_audio_path: str | None = None,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Lock an actor's voice tone description and/or dry audio anchor at Gate 2."""
+    clean_id = validate_unit_id(actor_id)
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        actor = (data.get("entities") or {}).get("actors", {}).get(clean_id)
+        if actor is None:
+            raise ManifestError(f"未找到角色实体：{clean_id}")
+        vp = actor.setdefault("voice_profile", {"tone_notes": "", "ref_audio_path": None, "locked": False})
+        if tone_notes is not None:
+            vp["tone_notes"] = str(tone_notes).strip()
+        if ref_audio_path is not None:
+            checked = _validate_ref_audio_path(ref_audio_path)
+            if checked:
+                file = sandbox_path(project_dir(slug, projects_root), checked)
+                if not file.is_file():
+                    raise ManifestError(f"参考干声文件不存在：{checked}")
+            vp["ref_audio_path"] = checked
+        if not str(vp.get("tone_notes") or "").strip() and not str(vp.get("ref_audio_path") or "").strip():
+            raise ManifestError(f"锁定角色 {clean_id} 声线前，请先填写声线文字特征（tone_notes）或绑定干声文件")
+        vp["locked"] = True
+        vp["locked_at"] = utcnow()
+        save_manifest(slug, data, projects_root)
+        return data
+
+
+def gate2_audio_readiness(data: dict[str, Any]) -> tuple[bool, list[str]]:
+    """Verify every A-tier actor has a tone anchor or reference dry audio before Gate 2 completes."""
+    actors = (data.get("entities") or {}).get("actors") or {}
+    missing: list[str] = []
+    for aid, actor in sorted(actors.items()):
+        if not isinstance(actor, dict) or str(actor.get("tier") or "A").upper() == "B":
+            continue
+        vp = actor.get("voice_profile") or {}
+        if not str(vp.get("tone_notes") or "").strip() and not str(vp.get("ref_audio_path") or "").strip():
+            missing.append(aid)
+    return not missing, missing
+
+
+def inherit_visual_base(
+    slug: str,
+    source_slug: str,
+    *,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Inherit approved Gate-2 visual & voice base from an earlier episode/project into a sequel."""
+    with MANIFEST_LOCK:
+        src_data = load_manifest(source_slug, projects_root)
+        dst_data = load_manifest(slug, projects_root)
+        src_root = project_dir(source_slug, projects_root)
+        dst_root = project_dir(slug, projects_root)
+        if source_slug == slug:
+            raise ManifestError("不能继承项目自身底座")
+
+        src_proj = src_data.get("project") or {}
+        dst_proj = dst_data.setdefault("project", {})
+        dst_proj["fixed_style_sentence"] = src_proj.get("fixed_style_sentence") or ""
+        dst_proj["style_layers"] = deepcopy(
+            src_proj.get("style_layers")
+            or {"base_imaging_zh": dst_proj["fixed_style_sentence"], "base_imaging_en": "", "scene_moods": {}}
+        )
+        if src_proj.get("director_palette"):
+            dst_proj["director_palette"] = deepcopy(src_proj["director_palette"])
+        if src_proj.get("jianying_music"):
+            dst_proj["jianying_music"] = deepcopy(src_proj["jianying_music"])
+        if src_proj.get("style_mode"):
+            dst_proj["style_mode"] = src_proj["style_mode"]
+        dst_proj["inherited_from_project"] = source_slug
+        dst_proj["base_inherited"] = True
+
+        src_treat = src_data.get("treatments") or {}
+        if src_treat.get("selected_id"):
+            dst_data["treatments"] = {
+                **deepcopy(src_treat),
+                "inherited_from": source_slug,
+            }
+
+        # Copy entities and referenced dry audio files.
+        for group in ENTITY_GROUPS:
+            src_bucket = (src_data.get("entities") or {}).get(group) or {}
+            dst_bucket = dst_data["entities"].setdefault(group, {})
+            for eid, ent in src_bucket.items():
+                if not isinstance(ent, dict):
+                    continue
+                cloned = deepcopy(ent)
+                if group == "actors":
+                    ref_audio = str((cloned.get("voice_profile") or {}).get("ref_audio_path") or "").strip()
+                    if ref_audio:
+                        src_audio = sandbox_path(src_root, ref_audio)
+                        dst_audio = sandbox_path(dst_root, ref_audio)
+                        if src_audio.is_file():
+                            dst_audio.parent.mkdir(parents=True, exist_ok=True)
+                            shutil.copy2(src_audio, dst_audio)
+                dst_bucket[eid] = _merge_entity(dst_bucket.get(eid), cloned, group)
+
+        # Copy approved entity units & HERO-LOOKDEV along with their approved image files.
+        dst_units = dst_data.setdefault("units", {})
+        for uid, unit in (src_data.get("units") or {}).items():
+            if not isinstance(unit, dict):
+                continue
+            if unit.get("layer") not in {"entity", "hero"}:
+                continue
+            if uid.startswith("TREAT-"):
+                continue
+            if unit.get("review_status") != "approved" or unit.get("dirty") or not unit.get("approved_version"):
+                continue
+            cloned_unit = deepcopy(unit)
+            approved_ver = cloned_unit["approved_version"]
+            new_versions: list[dict[str, Any]] = []
+            for rec in cloned_unit.get("versions") or []:
+                if rec.get("version") != approved_ver:
+                    continue
+                rel = str(rec.get("file") or "").replace("\\", "/")
+                if rel:
+                    src_img = sandbox_path(src_root, rel)
+                    dst_img = sandbox_path(dst_root, rel)
+                    if src_img.is_file():
+                        dst_img.parent.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src_img, dst_img)
+                        new_versions.append(dict(rec))
+            if new_versions:
+                cloned_unit["versions"] = new_versions
+                cloned_unit["inherited_from"] = f"{source_slug}:{uid}"
+                dst_units[uid] = cloned_unit
+
+        save_manifest(slug, dst_data, projects_root)
+        return dst_data
+
+
 def upsert_entity(
     slug: str,
     group: str,
@@ -428,18 +662,41 @@ def upsert_entity(
 
 
 def _mark_dependents_dirty(units: dict[str, dict[str, Any]], changed_ids: set[str]) -> list[str]:
+    """Transitively mark downstream units dirty across entities, hero, start->mid/end, and child shots."""
     affected: list[str] = []
     if not changed_ids:
         return affected
-    for uid, unit in units.items():
-        if uid in changed_ids:
-            continue
-        deps = set(unit.get("depends_on") or []) | set(unit.get("refs") or [])
-        if changed_ids.intersection(deps):
-            unit["dirty"] = True
-            unit["review_status"] = "pending"
-            unit["approved_version"] = None
-            affected.append(uid)
+    visited: set[str] = set(changed_ids)
+    queue: deque[str] = deque(sorted(changed_ids))
+    while queue:
+        cur = queue.popleft()
+        cur_unit = units.get(cur) or {}
+        cur_is_shot_start = (
+            cur_unit.get("layer") == "shot"
+            and str(cur_unit.get("keyframe_slot") or "start").strip().lower() == "start"
+            and bool(cur_unit.get("shot_id"))
+        )
+        cur_act = normalize_act_id(cur_unit.get("act")) if cur_is_shot_start else None
+        cur_shot_id = cur_unit.get("shot_id") if cur_is_shot_start else None
+
+        for uid, unit in units.items():
+            if uid in visited:
+                continue
+            deps = set(unit.get("depends_on") or []) | set(unit.get("refs") or [])
+            same_shot_downstream = (
+                cur_is_shot_start
+                and unit.get("layer") == "shot"
+                and normalize_act_id(unit.get("act")) == cur_act
+                and unit.get("shot_id") == cur_shot_id
+                and str(unit.get("keyframe_slot") or "start").strip().lower() in {"mid", "end"}
+            )
+            if cur in deps or same_shot_downstream:
+                unit["dirty"] = True
+                unit["review_status"] = "pending"
+                unit["approved_version"] = None
+                visited.add(uid)
+                queue.append(uid)
+                affected.append(uid)
     return affected
 
 
@@ -461,9 +718,17 @@ def _preserve_runtime_fields(incoming: dict[str, Any], old: dict[str, Any] | Non
     }
     for key, value in defaults.items():
         merged.setdefault(key, deepcopy(value))
+    if merged.get("layer") == "shot":
+        merged["shot_uid"] = str(merged.get("shot_uid") or (old.get("shot_uid") if old else "") or merged["id"])
     if old:
         for key in ("versions", "approved_version", "review_status", "review_note", "fallback_route"):
             merged[key] = deepcopy(old.get(key, merged[key]))
+        if old.get("trial_status") and not merged.get("trial_status"):
+            merged["trial_status"] = old["trial_status"]
+        if old.get("promoted_to") and not merged.get("promoted_to"):
+            merged["promoted_to"] = old["promoted_to"]
+        if old.get("promoted_from") and not merged.get("promoted_from"):
+            merged["promoted_from"] = old["promoted_from"]
         # Preserve runtime-uploaded scribble markups while keeping any explicitly declared aux_inputs.
         preserved_aux = list(old.get("aux_inputs") or [])
         for item in merged.get("aux_inputs") or []:
@@ -536,6 +801,10 @@ def sync_units(
     arcs: dict[str, list[str]] | None = None,
     projects_root: Path | None = None,
     entities: Iterable[dict[str, Any]] | None = None,
+    *,
+    prune_missing: bool = False,
+    force_prune_approved: bool = False,
+    prune_act: str | None = None,
 ) -> dict[str, Any]:
     with MANIFEST_LOCK:
         data = load_manifest(slug, projects_root)
@@ -548,25 +817,98 @@ def sync_units(
                 raise ManifestError(f"Unknown entity group for {eid}: {group}")
             bucket = data["entities"].setdefault(group, {})
             bucket[eid] = _merge_entity(bucket.get(eid), entity, group)
+
+        incoming_list = list(units)
         old_units = data.setdefault("units", {})
-        changed_entities: set[str] = set()
-        for incoming in units:
+        old_snapshot = deepcopy(old_units)
+        old_by_shot_uid: dict[str, tuple[str, dict[str, Any]]] = {
+            str(u.get("shot_uid")): (uid, u)
+            for uid, u in old_snapshot.items()
+            if u.get("layer") == "shot" and u.get("shot_uid")
+        }
+
+        incoming_ids: set[str] = set()
+        claimed_old_ids: set[str] = set()
+        id_remap: dict[str, str] = {}
+        changed_upstream: set[str] = set()
+        touched_acts: set[str] = set()
+
+        for incoming in incoming_list:
             unit_id = validate_unit_id(str(incoming.get("id", "")))
+            incoming_ids.add(unit_id)
             normalized = deepcopy(incoming)
             normalized["id"] = unit_id
             if not normalized.get("model"):
                 normalized["model"] = data["project"].get("default_image_model")
-            old = old_units.get(unit_id)
+            if normalized.get("layer", "shot") == "shot":
+                norm_act = normalize_act_id(normalized.get("act"))
+                if norm_act:
+                    touched_acts.add(norm_act)
+
+            old: dict[str, Any] | None = None
+            raw_suid = str(normalized.get("shot_uid") or "").strip()
+            if normalized.get("layer", "shot") == "shot" and raw_suid and raw_suid in old_by_shot_uid:
+                old_id, matched_old = old_by_shot_uid[raw_suid]
+                old = matched_old
+                claimed_old_ids.add(old_id)
+                if old_id != unit_id:
+                    id_remap[old_id] = unit_id
+            elif unit_id in old_snapshot and unit_id not in claimed_old_ids:
+                candidate = old_snapshot[unit_id]
+                cand_suid = str(candidate.get("shot_uid") or unit_id)
+                if not raw_suid or cand_suid == raw_suid:
+                    old = candidate
+                    claimed_old_ids.add(unit_id)
+
             merged = _preserve_runtime_fields(normalized, old)
             old_units[unit_id] = merged
             _auto_link_unit_to_entity(data, merged)
-            if merged.get("layer") in {"entity", "hero"} and old and (
+            if old and merged.get("layer") in {"entity", "hero", "shot"} and (
                 old.get("prompt") != merged.get("prompt")
                 or old.get("refs") != merged.get("refs")
                 or old.get("model") != merged.get("model")
             ):
-                changed_entities.add(unit_id)
-        _mark_dependents_dirty(old_units, changed_entities)
+                changed_upstream.add(unit_id)
+
+        # Clean up old slot IDs that migrated to new shot numbers via shot_uid.
+        for old_id, new_id in id_remap.items():
+            if old_id not in incoming_ids and old_id in old_units:
+                del old_units[old_id]
+        if id_remap:
+            for unit in old_units.values():
+                for key in ("refs", "depends_on"):
+                    vals = unit.get(key)
+                    if isinstance(vals, list) and vals:
+                        unit[key] = [id_remap.get(str(v), v) for v in vals]
+
+        # Safely prune stale unapproved shot units removed from the synced act(s).
+        if prune_missing:
+            scope_acts = set(touched_acts)
+            if prune_act:
+                norm_pa = normalize_act_id(prune_act)
+                if norm_pa:
+                    scope_acts.add(norm_pa)
+            stale_ids: list[str] = []
+            approved_stale: list[str] = []
+            for uid, u in list(old_units.items()):
+                if uid in incoming_ids or u.get("layer") != "shot":
+                    continue
+                u_act = normalize_act_id(u.get("act"))
+                if scope_acts and u_act not in scope_acts:
+                    continue
+                if u.get("review_status") == "approved" or u.get("approved_version"):
+                    approved_stale.append(uid)
+                else:
+                    stale_ids.append(uid)
+            if approved_stale and not force_prune_approved:
+                raise ManifestError(
+                    f"以下已过审镜头在新稿中已移除（{', '.join(sorted(approved_stale))}），"
+                    "为防误删已出图资产已拦截；如需强行清理请显式确认（--force-prune-approved）。"
+                )
+            for uid in stale_ids + (approved_stale if force_prune_approved else []):
+                old_units.pop(uid, None)
+
+        _mark_dependents_dirty(old_units, changed_upstream)
         for act_id, visual_arc in (arcs or {}).items():
             act_key = str(act_id)
             data.setdefault("acts", {}).setdefault(act_key, {"title": f"Act {act_key}"})["visual_arc"] = visual_arc
@@ -689,12 +1031,21 @@ def phase4_status(
         if hero_blocker:
             blockers.append(hero_blocker)
     target_act = normalize_act_id(act) if act is not None else None
+    has_formal_shots = any(
+        u.get("layer") == "shot"
+        and u.get("kind", "image") == "image"
+        and u.get("trial_status") not in {"archived", "promoted"}
+        and normalize_act_id(u.get("act")) not in (None, "00")
+        for u in units.values()
+    )
     shots = [
         u
         for u in units.values()
         if u.get("layer") == "shot"
         and u.get("kind", "image") == "image"
+        and u.get("trial_status") not in {"archived", "promoted"}
         and (target_act is None or normalize_act_id(u.get("act")) == target_act)
+        and not (target_act is None and has_formal_shots and normalize_act_id(u.get("act")) == "00")
     ]
     if not shots:
         blockers.append(f"no-shot-keyframes:{target_act}" if target_act else "no-shot-keyframes")
@@ -741,7 +1092,11 @@ def phase4_by_act(
 ) -> dict[str, dict[str, Any]]:
     act_keys: set[str] = set()
     for unit in (data.get("units") or {}).values():
-        if unit.get("layer") == "shot" and unit.get("kind", "image") == "image":
+        if (
+            unit.get("layer") == "shot"
+            and unit.get("kind", "image") == "image"
+            and unit.get("trial_status") not in {"archived", "promoted"}
+        ):
             norm = normalize_act_id(unit.get("act"))
             if norm:
                 act_keys.add(norm)
@@ -787,10 +1142,10 @@ def set_review(
         unit["fallback_route"] = fallback_route if status == "fallback" else None
         unit["approved_version"] = version if status == "approved" else None
         unit["dirty"] = False if status == "approved" else unit.get("dirty", False)
-        # If an upstream entity/hero switches to a new approved version, mark downstream dependents dirty.
+        # If an upstream entity/hero/shot switches to a new approved version, mark downstream dependents dirty.
         if (
             status == "approved"
-            and unit.get("layer") in {"entity", "hero"}
+            and unit.get("layer") in {"entity", "hero", "shot"}
             and previous_approved is not None
             and previous_approved != version
         ):
@@ -826,3 +1181,210 @@ def set_video_review(
             reviews[cleaned_id]["media_version"] = media_version
         save_manifest(slug, data, projects_root)
         return data
+
+
+def archive_trial_act(slug: str, *, projects_root: Path | None = None) -> dict[str, Any]:
+    """Archive all act 00 trial shot units so they stop interfering with formal act gates."""
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        archived_ids: list[str] = []
+        for uid, unit in (data.get("units") or {}).items():
+            if unit.get("layer") == "shot" and normalize_act_id(unit.get("act")) == "00":
+                if unit.get("trial_status") != "promoted":
+                    unit["trial_status"] = "archived"
+                archived_ids.append(uid)
+        data.setdefault("trial_acts", {})["00"] = {
+            "status": "archived",
+            "archived_at": utcnow(),
+            "units": sorted(archived_ids),
+        }
+        save_manifest(slug, data, projects_root)
+        return data
+
+
+def promote_trial_unit(
+    slug: str,
+    unit_id: str,
+    target_act: str,
+    *,
+    new_unit_id: str | None = None,
+    new_shot_id: str | None = None,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Promote an approved act 00 trial shot unit into a formal act without re-drawing."""
+    norm_act = normalize_act_id(target_act)
+    if not norm_act or norm_act == "00":
+        raise ManifestError("转正目标幕次必须是正式幕（例如 01 / 02，不能为 00）")
+    clean_src = validate_unit_id(unit_id)
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        units = data.setdefault("units", {})
+        src = units.get(clean_src)
+        if src is None:
+            raise ManifestError(f"未找到试片镜头：{clean_src}")
+        if src.get("layer") != "shot" or normalize_act_id(src.get("act")) != "00":
+            raise ManifestError(f"镜头 {clean_src} 不属于试片幕（act=00），无法转正")
+        if src.get("review_status") != "approved" or not src.get("approved_version"):
+            raise ManifestError(f"试片镜头 {clean_src} 尚未定稿过审，无法转正")
+
+        dest_id = validate_unit_id(
+            new_unit_id
+            or re.sub(r"^(?:ACT|EP)?00-", f"ACT{norm_act}-", clean_src, flags=re.IGNORECASE)
+        )
+        if dest_id == clean_src:
+            dest_id = validate_unit_id(f"ACT{norm_act}-{clean_src}")
+
+        dest_shot_id = str(
+            new_shot_id
+            or (re.sub(r"^(?:ACT|EP)?00-", f"ACT{norm_act}-", str(src.get("shot_id") or clean_src), flags=re.IGNORECASE))
+        )
+        cloned = deepcopy(src)
+        cloned["id"] = dest_id
+        cloned["act"] = norm_act
+        cloned["shot_id"] = dest_shot_id
+        cloned["shot_uid"] = dest_id
+        cloned["promoted_from"] = clean_src
+        cloned.pop("trial_status", None)
+        cloned.pop("promoted_to", None)
+        units[dest_id] = cloned
+
+        src["trial_status"] = "promoted"
+        src["promoted_to"] = dest_id
+        data.setdefault("trial_acts", {}).setdefault("00", {})["last_promoted_at"] = utcnow()
+        save_manifest(slug, data, projects_root)
+        return data
+
+
+def _script_digest_and_key(root: Path, script_path: Path) -> tuple[str, str]:
+    resolved = script_path.resolve()
+    root_res = root.resolve()
+    if resolved != root_res and root_res not in resolved.parents:
+        raise ManifestError("Video script path escapes project sandbox")
+    if not resolved.is_file():
+        raise ManifestError(f"Video script not found: {script_path}")
+    digest = hashlib.sha256(resolved.read_bytes()).hexdigest()[:16]
+    rel_key = resolved.relative_to(root_res).as_posix()
+    return rel_key, digest
+
+
+def set_video_blind_audit(
+    slug: str,
+    script_file: str,
+    status: str,
+    *,
+    act: str | None = None,
+    notes: str = "",
+    reviewer: str = "independent-auditor",
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Record the independent read-only blind-audit verdict for a Stage-4 video script."""
+    verdict = str(status or "").strip().upper()
+    if verdict not in {"PASS", "FAIL"}:
+        raise ManifestError(f"Invalid video blind audit verdict: {status!r} (expected PASS or FAIL)")
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        root = project_dir(slug, projects_root)
+        raw_p = Path(script_file)
+        target = raw_p if raw_p.is_absolute() else (root / str(script_file).replace("\\", "/"))
+        rel_key, digest = _script_digest_and_key(root, target)
+        audits = data.setdefault("video_blind_audits", {})
+        audits[rel_key] = {
+            "file": rel_key,
+            "act": normalize_act_id(act) if act else None,
+            "status": verdict,
+            "script_sha256": digest,
+            "notes": str(notes or "").strip(),
+            "reviewer": str(reviewer or "independent-auditor").strip(),
+            "audited_at": utcnow(),
+        }
+        save_manifest(slug, data, projects_root)
+        return data
+
+
+def get_video_blind_audit_status(
+    data: dict[str, Any],
+    script_path: Path,
+    project_root: Path,
+) -> tuple[str, dict[str, Any] | None]:
+    """Return ('PASS'|'FAIL'|'UNRUN'|'STALE', record) for a Stage-4 video script."""
+    rel_key, digest = _script_digest_and_key(project_root, script_path)
+    record = (data.get("video_blind_audits") or {}).get(rel_key)
+    if not isinstance(record, dict):
+        return "UNRUN", None
+    if record.get("script_sha256") != digest:
+        return "STALE", record
+    status = str(record.get("status") or "UNRUN").upper()
+    return (status if status in {"PASS", "FAIL"} else "UNRUN"), record
+
+
+def record_episode_delivery(
+    slug: str,
+    act: str,
+    delivery_payload: dict[str, Any],
+    *,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Persist a formal Gate-4 sealed delivery receipt (supporting controlled revisions)."""
+    norm_act = normalize_act_id(act) or "01"
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        deliveries = data.setdefault("deliveries", {})
+        prev = deliveries.get(norm_act) if isinstance(deliveries.get(norm_act), dict) else None
+        if prev and prev.get("status") == "delivered":
+            raise ManifestError(
+                f"第 {norm_act} 集已完成闸 4 封版交付，禁止直接覆盖；如需平台审核微调请先开启受控修订（reopen-delivery）。"
+            )
+        prev_rev = int((prev or {}).get("revision") or 0)
+        history = list((prev or {}).get("history") or [])
+        preserve_baseline = bool((prev or {}).get("preserve_continuity_baseline", False))
+        prev_baseline = deepcopy((prev or {}).get("continuity_baseline"))
+
+        entry = {
+            "act": norm_act,
+            "status": "delivered",
+            "revision": prev_rev + 1,
+            "delivered_at": utcnow(),
+            "clip_count": int(delivery_payload.get("clip_count") or 0),
+            "clips": list(delivery_payload.get("clips") or []),
+            "master_mp4": delivery_payload.get("master_mp4"),
+            "srt_file": delivery_payload.get("srt_file"),
+            "music_spotting_sheet": delivery_payload.get("music_spotting_sheet"),
+            "jianying_draft": deepcopy(delivery_payload.get("jianying_draft") or {}),
+            "revision_reason": (prev or {}).get("revision_reason", ""),
+            "continuity_baseline": prev_baseline if (preserve_baseline and prev_baseline) else delivery_payload.get("continuity_baseline"),
+            "history": history,
+        }
+        deliveries[norm_act] = entry
+        save_manifest(slug, data, projects_root)
+        return entry
+
+
+def open_delivery_revision(
+    slug: str,
+    act: str,
+    reason: str,
+    *,
+    preserve_continuity_baseline: bool = True,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Reopen a sealed Gate-4 episode delivery into controlled revision without losing prior history."""
+    norm_act = normalize_act_id(act) or "01"
+    clean_reason = str(reason or "").strip()
+    if not clean_reason:
+        raise ManifestError("开启封版后受控修订必须填写修订原因（如平台审核微调/单镜补修）")
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        deliveries = data.setdefault("deliveries", {})
+        cur = deliveries.get(norm_act)
+        if not isinstance(cur, dict) or cur.get("status") != "delivered":
+            raise ManifestError(f"第 {norm_act} 集尚未封版交付，无需开启受控修订")
+        snapshot = {k: deepcopy(v) for k, v in cur.items() if k != "history"}
+        history = list(cur.get("history") or [])
+        history.append(snapshot)
+        cur["history"] = history
+        cur["status"] = "revising"
+        cur["revision_reason"] = clean_reason
+        cur["reopened_at"] = utcnow()
+        cur["preserve_continuity_baseline"] = bool(preserve_continuity_baseline)
+        save_manifest(slug, data, projects_root)
+        return cur

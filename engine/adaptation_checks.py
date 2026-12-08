@@ -67,6 +67,25 @@ def run_mechanical_linkage_check(
         add_conflict("MISSING_BREAKDOWN", "找不到关联的原片拆解报告。", minimal_fix="请先完成并保存原片拆解报告。")
         return {"ok": False, "conflicts": conflicts, "warnings": warnings}
 
+    core_diag = breakdown.get("core_diagnosis") if isinstance(breakdown.get("core_diagnosis"), dict) else {}
+    ev_cov = core_diag.get("evidence_coverage") if isinstance(core_diag.get("evidence_coverage"), dict) else {}
+    if ev_cov.get("missing_affects_core_plot"):
+        if not (ev_cov.get("creator_fact_confirmed") and str(ev_cov.get("creator_supplement_note") or "").strip()):
+            add_conflict(
+                "CORE_EVIDENCE_MISSING",
+                "原片存在影响核心剧情、动机或反转的证据缺失，须先补齐素材或由创作者人工补充并确认核心事实后再确认改编配置。",
+                minimal_fix="补充原片音画素材，或在拆解工作台填写补充事实说明并显式确认核心事实。",
+                blocking=True,
+            )
+    if ev_cov.get("has_unresolved_plot_conflict"):
+        note_text = str(ev_cov.get("unresolved_conflict_note") or "").strip()
+        add_conflict(
+            "UNRESOLVED_PLOT_CONFLICT",
+            "原片拆解存在未解决的核心剧情冲突，无法确认改编配置。" + (f"（{note_text}）" if note_text else ""),
+            minimal_fix="核对原片关键镜头并解决拆解中的剧情矛盾冲突后再确认。",
+            blocking=True,
+        )
+
     current_report_ver = breakdown.get("report_version") or breakdown_report_version(breakdown)
     saved_report_ver = str(replica.get("report_version") or "").strip()
     if saved_report_ver and current_report_ver and saved_report_ver != current_report_ver:

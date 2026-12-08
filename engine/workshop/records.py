@@ -57,7 +57,7 @@ def normalize_brief(raw: dict[str, Any], *, script_locked: bool, nxt_act: str) -
     if script_locked and int(target_act) < int(nxt_act):
         target_act = nxt_act
     try:
-        act_count = max(1, min(20, int(raw.get("act_count") or 1)))
+        act_count = max(1, min(200, int(raw.get("act_count") or 1)))
     except (TypeError, ValueError):
         act_count = 1
     ending_type = str(raw.get("ending_type") or "aftertaste").strip()
@@ -231,6 +231,7 @@ def read_workshop_state(root: Path, manifest: dict[str, Any], script_text: str) 
             "source_config_version": str(ol_conf.get("source_config_version") or ""),
         },
         "script_lineage": loaded.get("script_lineage") if isinstance(loaded.get("script_lineage"), dict) else {},
+        "last_restored_qa": loaded.get("last_restored_qa") if isinstance(loaded.get("last_restored_qa"), dict) else None,
         "semantic_review": loaded.get("semantic_review") if isinstance(loaded.get("semantic_review"), dict) else None,
         "versions": loaded.get("versions") if isinstance(loaded.get("versions"), list) else [],
         "pending_draft": _pending_draft(loaded),

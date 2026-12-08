@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .doctor import _find_ffmpeg
-from .project_state import load_manifest, normalize_act_id
+from .project_state import load_manifest, normalize_act_id, record_episode_delivery
 from .qa_visual import probe_video_meta
 from .storage import ManifestError, REPO_ROOT, atomic_write_text, project_dir, sandbox_path
 from .video_linter import parse_video_document
@@ -37,12 +37,16 @@ def _fmt_mmss(seconds: float) -> str:
     return f"{m:02d}:{s:02d}"
 
 
-def _is_skipped_by_review(clip_stem: str, act_label: str, reviews: dict[str, Any]) -> bool:
-    for key in (clip_stem, f"{act_label}/{clip_stem}"):
+def _clip_review_status(clip_stem: str, act_label: str, reviews: dict[str, Any]) -> str:
+    for key in (f"{act_label}/{clip_stem}", clip_stem):
         entry = reviews.get(key)
-        if isinstance(entry, dict) and entry.get("status") == "reshoot":
-            return True
-    return False
+        if isinstance(entry, dict) and entry.get("status"):
+            return str(entry["status"])
+    return "pending"
+
+
+def _is_skipped_by_review(clip_stem: str, act_label: str, reviews: dict[str, Any]) -> bool:
+    return _clip_review_status(clip_stem, act_label, reviews) == "reshoot"
 
 
 def _collect_episode_clips(
@@ -88,6 +92,7 @@ def _collect_episode_clips(
             "height": int(meta.get("height") or 720),
             "fps": float(meta.get("fps") or 24.0),
             "has_audio": bool(meta.get("has_audio")),
+            "review_status": _clip_review_status(p.stem, act_label, reviews),
         })
     return entries
 
@@ -273,6 +278,7 @@ def assemble_episode(
     export_jianying: bool = True,
     draft_name: str | None = None,
     draft_root: str | None = None,
+    allow_draft_preview: bool = False,
     projects_root: Path | None = None,
 ) -> dict[str, Any]:
     """Assemble playable master MP4 + SRT + Jianying VIP music spotting card + optional Jianying Pro draft."""
@@ -286,7 +292,26 @@ def assemble_episode(
     norm_act = normalize_act_id(act) or "01"
     act_label = f"E{norm_act}"
 
+    existing_delivery = (manifest.get("deliveries") or {}).get(norm_act) or {}
+    if not allow_draft_preview and isinstance(existing_delivery, dict) and existing_delivery.get("status") == "delivered":
+        raise ManifestError(
+            f"第 {norm_act} 集已完成闸 4 封版交付（第 {existing_delivery.get('revision', 1)} 版），"
+            "禁止直接覆盖；如需平台审核微调请先开启受控修订（reopen-delivery）。"
+        )
+
     clip_entries = _collect_episode_clips(root, manifest, act_label, explicit_clips=clips)
+    if not allow_draft_preview:
+        unapproved = [
+            f"{e['stem']}({e.get('review_status') or 'pending'})"
+            for e in clip_entries
+            if e.get("review_status") != "approved"
+        ]
+        if unapproved:
+            raise ManifestError(
+                f"闸 4 拦截：第 {norm_act} 集仍有未通过创作者亲耳听审的片段（{', '.join(unapproved)}），"
+                "请先确认全部非重拍片段均标为「通过」，或使用试剪预览模式（--draft-preview）。"
+            )
+
     srt_path = generate_srt_from_episode(slug, norm_act, clip_entries, projects_root=projects_root)
     spotting_path = generate_music_spotting_sheet(slug, norm_act, clip_entries, manifest, projects_root=projects_root)
 
@@ -297,7 +322,13 @@ def assemble_episode(
         if not bgm_abs.is_file():
             raise FileNotFoundError(f"BGM file not found: {bgm_abs}")
 
-    master_mp4 = root / "out" / f"{slug}_{act_label}_master.mp4"
+    if allow_draft_preview:
+        master_mp4 = root / "out" / f"{slug}_{act_label}_preview.mp4"
+    elif isinstance(existing_delivery, dict) and existing_delivery.get("status") == "revising":
+        next_rev = int(existing_delivery.get("revision") or 1) + 1
+        master_mp4 = root / "out" / f"{slug}_{act_label}_master_r{next_rev}.mp4"
+    else:
+        master_mp4 = root / "out" / f"{slug}_{act_label}_master.mp4"
     _ffmpeg_concat_and_mix(ffmpeg_bin, clip_entries, master_mp4, bgm_abs=bgm_abs, bgm_volume=bgm_volume)
 
     # Optional Jianying Pro editable draft export via uv + pyJianYingDraft template.
@@ -347,13 +378,36 @@ def assemble_episode(
                 "output": (proc.stdout or proc.stderr or "")[:500],
             }
 
-    return {
-        "status": "assembled",
+    master_rel = master_mp4.relative_to(root.resolve()).as_posix()
+    srt_rel = srt_path.relative_to(root.resolve()).as_posix()
+    spotting_rel = spotting_path.relative_to(root.resolve()).as_posix()
+
+    delivery_entry: dict[str, Any] | None = None
+    if not allow_draft_preview:
+        delivery_entry = record_episode_delivery(
+            slug,
+            norm_act,
+            {
+                "clip_count": len(clip_entries),
+                "clips": [e["rel"] for e in clip_entries],
+                "master_mp4": master_rel,
+                "srt_file": srt_rel,
+                "music_spotting_sheet": spotting_rel,
+                "jianying_draft": jianying_result,
+            },
+            projects_root=projects_root,
+        )
+
+    out_payload: dict[str, Any] = {
+        "status": "preview_assembled" if allow_draft_preview else "assembled",
         "slug": slug,
         "act": norm_act,
         "clip_count": len(clip_entries),
-        "master_mp4": master_mp4.relative_to(root.resolve()).as_posix(),
-        "srt_file": srt_path.relative_to(root.resolve()).as_posix(),
-        "music_spotting_sheet": spotting_path.relative_to(root.resolve()).as_posix(),
+        "master_mp4": master_rel,
+        "srt_file": srt_rel,
+        "music_spotting_sheet": spotting_rel,
         "jianying_draft": jianying_result,
     }
+    if delivery_entry is not None:
+        out_payload["delivery"] = delivery_entry
+    return out_payload

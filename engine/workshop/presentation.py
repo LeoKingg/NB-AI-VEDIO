@@ -158,6 +158,8 @@ def present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: dic
         "requires_blueprint_gate": requires_bp,
         "adaptation_config": rep_ctx if (rep_ctx and rep_ctx.get("enabled")) else None,
         "staleness": staleness,
+        "script_lineage": state.get("script_lineage") or {},
+        "last_restored_qa": state.get("last_restored_qa"),
         "semantic_review": sem_review,
         "semantic_dimensions": ENTRY_A_SEMANTIC_DIMENSIONS,
         "versions": state.get("versions") or [],

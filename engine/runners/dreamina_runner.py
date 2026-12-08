@@ -13,7 +13,14 @@ from typing import Any
 from ..cli_probe import find_external_cli
 from ..doctor import _find_ffmpeg
 from ..ingest import ingest_bytes
-from ..project_state import bind_actor_audio, load_manifest, normalize_act_id, phase4_status, save_manifest
+from ..project_state import (
+    bind_actor_audio,
+    get_video_blind_audit_status,
+    load_manifest,
+    normalize_act_id,
+    phase4_status,
+    save_manifest,
+)
 from ..qa_visual import build_video_qa_sheet, inspect_video_clip
 from ..services import run_and_persist_video_lint
 from ..storage import MANIFEST_LOCK, ManifestError, project_dir, sandbox_path
@@ -225,6 +232,14 @@ def _resolve_upload_specs(seg: dict[str, Any], root: Path, manifest: dict[str, A
     return specs
 
 
+def _extract_quote_credits(quote_data: Any) -> int:
+    raw = find_key(quote_data, ["minimumCreditCeiling", "credits", "creditCost", "cost", "estimatedCredits"])
+    try:
+        return max(0, int(round(float(raw)))) if raw is not None else 0
+    except (TypeError, ValueError):
+        return 0
+
+
 def run_dreamina_batch(
     slug: str,
     script_file: str,
@@ -241,7 +256,7 @@ def run_dreamina_batch(
     projects_root: Path | None = None,
     registry_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Run Dreamina video batch with Phase-4 + lint-video gates, sha256 upload dedup, and aggregate polling."""
+    """Run Dreamina video batch with Phase-4, video blind-audit, live quote cache, and batch-total credit ceiling."""
     manifest = load_manifest(slug, projects_root)
     root = project_dir(slug, projects_root)
     norm_act = normalize_act_id(act) if act else "01"
@@ -252,7 +267,7 @@ def run_dreamina_batch(
     target_path = (root / script_file).resolve()
     if target_path != root.resolve() and root.resolve() not in target_path.parents:
         raise ManifestError("Video script path escapes project sandbox")
-    lint_res = run_and_persist_lint_check = run_and_persist_video_lint(slug, target_path, model_id=model, act=norm_act, projects_root=projects_root, registry_root=registry_root)
+    lint_res = run_and_persist_video_lint(slug, target_path, model_id=model, act=norm_act, projects_root=projects_root, registry_root=registry_root)
     if lint_res["status"] != "PASS":
         raise ManifestError(f"视频机械门禁未通过（P0={lint_res['p0']}），已拦截生成")
 
@@ -281,17 +296,53 @@ def run_dreamina_batch(
             "upload_specs": specs,
         })
 
-    if dry_run or (quote_only and not live_quote) or (confirm_ceiling is None and not live_quote):
+    if dry_run:
         return {
             "slug": slug,
             "act": norm_act,
-            "status": "quote_required" if confirm_ceiling is None and not dry_run else "dry_run",
-            "message": "请确认以上分段与预算上限后传 --confirm-ceiling <积分上限> 启动真实生成（绝不未经确认扣费）",
+            "status": "dry_run",
+            "message": "离线预演完成（未连网询价与扣费）；请执行 --quote-only 获取实价报价单，再传 --confirm-ceiling <总积分上限> 启动生成。",
             "segments": [
                 {k: v for k, v in item.items() if k != "prompt"}
                 for item in plan_items
             ],
         }
+
+    is_quote_only = bool(quote_only or live_quote)
+    if not is_quote_only and confirm_ceiling is None:
+        return {
+            "slug": slug,
+            "act": norm_act,
+            "status": "quote_required",
+            "message": "请先运行 --quote-only 获取云端实价报价单并确认总积分后，再传 --confirm-ceiling <整批总积分上限> 启动真实生成（绝不未经确认扣费）。",
+            "segments": [
+                {k: v for k, v in item.items() if k != "prompt"}
+                for item in plan_items
+            ],
+        }
+
+    if not is_quote_only:
+        if int(confirm_ceiling) <= 0:
+            raise ManifestError("整批预算上限（--confirm-ceiling）必须为正整数")
+        if norm_act != "00":
+            audit_status, _ = get_video_blind_audit_status(manifest, target_path, root)
+            if audit_status != "PASS":
+                raise ManifestError(
+                    f"阶段 4 正式扣费前独立视频盲审未通过（当前状态：{audit_status}）；"
+                    "请先由独立只读上下文盲审通过后运行 studio.py video-blind-audit 记账。"
+                )
+        pre_quotes = (manifest.get("project") or {}).get("dreamina_quoted_nodes") or {}
+        missing_act_quotes = [
+            it["seg_id"]
+            for it in plan_items
+            if not isinstance(pre_quotes.get(f"E{norm_act}:{it['seg_id']}"), dict)
+            or not pre_quotes[f"E{norm_act}:{it['seg_id']}"].get("node_id")
+        ]
+        if missing_act_quotes:
+            raise ManifestError(
+                f"以下片段未完成实价询价，严禁直接开机：{', '.join(missing_act_quotes)}。"
+                "请先运行 `studio.py run-dreamina <slug> --file ... --quote-only` 获取真实报价。"
+            )
 
     dc_bin = _resolve_dreamina_bin()
     env = resolve_proxy_env()
@@ -354,9 +405,10 @@ def run_dreamina_batch(
                         projects_root=projects_root,
                     )
 
-    if live_quote:
+    if is_quote_only:
         quoted_segments: list[dict[str, Any]] = []
-        quoted_records: dict[str, dict[str, str]] = {}
+        quoted_records: dict[str, dict[str, Any]] = {}
+        total_credits = 0
         for idx, item in enumerate(plan_items):
             sid = item["seg_id"]
             final_prompt = _substitute_ref_aliases(item["prompt"], item["upload_specs"], sha_to_res)
@@ -404,10 +456,15 @@ def run_dreamina_batch(
                     "error": (out_q or err_q)[:400],
                 })
                 continue
+            quote_payload = data_q.get("data") or {}
+            seg_credits = _extract_quote_credits(quote_payload)
+            total_credits += seg_credits
             if node_id:
                 quoted_records[f"E{norm_act}:{sid}"] = {
                     "node_id": node_id,
                     "sig": _quote_signature(target_canvas_id, item, final_prompt, ref_rids),
+                    "credits": seg_credits,
+                    "quote": quote_payload,
                 }
             quoted_segments.append({
                 "seg_id": sid,
@@ -417,8 +474,9 @@ def run_dreamina_batch(
                 "ratio": item["ratio"],
                 "resolution": item["resolution"],
                 "node_id": node_id,
+                "credits": seg_credits,
                 "status": "quoted",
-                "quote": data_q.get("data") or {},
+                "quote": quote_payload,
             })
         if quoted_records:
             with MANIFEST_LOCK:
@@ -429,19 +487,18 @@ def run_dreamina_batch(
             "slug": slug,
             "act": norm_act,
             "status": "live_quoted",
+            "total_credits": total_credits,
             "dreamina_canvas_id": target_canvas_id,
             "web_url": f"https://dreamina.capcut.com/ai-tool/ai-canvas/{target_canvas_id}",
             "segments": quoted_segments,
         }
 
-    # Submit video nodes (reusing matching --live-quote draft nodes when available).
-    out_dir = root / "out" / f"E{norm_act}"
-    out_dir.mkdir(parents=True, exist_ok=True)
+    # Verify cached real quotes for ALL segments & enforce batch-total credit ceiling BEFORE spending 1 credit.
     quoted_cache = dict((load_manifest(slug, projects_root).get("project") or {}).get("dreamina_quoted_nodes") or {})
-    consumed_quote_keys: list[str] = []
-    pending: dict[str, dict[str, Any]] = {}
-    submitted: list[dict[str, Any]] = []
-    for idx, item in enumerate(plan_items):
+    prepared_items: list[dict[str, Any]] = []
+    missing_quotes: list[str] = []
+    total_quoted_credits = 0
+    for item in plan_items:
         sid = item["seg_id"]
         q_key = f"E{norm_act}:{sid}"
         final_prompt = _substitute_ref_aliases(item["prompt"], item["upload_specs"], sha_to_res)
@@ -451,58 +508,74 @@ def run_dreamina_batch(
         ]
         sig = _quote_signature(target_canvas_id, item, final_prompt, ref_rids)
         cached = quoted_cache.get(q_key)
-        if isinstance(cached, dict) and cached.get("sig") == sig and cached.get("node_id"):
-            cached_nid = str(cached["node_id"])
-            rc_c, data_c, out_c, err_c = _run_dc(
-                dc_bin,
-                ["node", "confirm", "--project-id", target_canvas_id, "--node-id", cached_nid, "--credit-ceiling", str(int(confirm_ceiling))],
-                env,
-                timeout=60,
-            )
-            token = str(find_key(data_c.get("data"), ["creditConfirmationToken", "token"]) or "") if rc_c == 0 and data_c.get("ok") else ""
-            if not token:
-                submitted.append({"seg_id": sid, "status": "confirm_failed", "error": (out_c or err_c)[:400]})
-                continue
-            rc_r, data_r, out_r, err_r = _run_dc(
-                dc_bin,
-                ["node", "run", "--project-id", target_canvas_id, "--node-id", cached_nid, "--credit-token", token],
-                env,
-                timeout=60,
-            )
-            if rc_r != 0 or not data_r.get("ok"):
-                submitted.append({"seg_id": sid, "status": "submit_failed", "error": (out_r or err_r)[:400]})
-                continue
-            d_r = data_r.get("data") or {}
-            op_ref = str(find_key(d_r, ["operationRef", "submitId"]) or "")
-            consumed_quote_keys.append(q_key)
-            pending[sid] = {**item, "node_id": cached_nid, "op_ref": op_ref}
+        if not isinstance(cached, dict) or cached.get("sig") != sig or not cached.get("node_id"):
+            missing_quotes.append(sid)
             continue
+        seg_credits = int(cached.get("credits") if cached.get("credits") is not None else _extract_quote_credits(cached.get("quote")))
+        total_quoted_credits += max(0, seg_credits)
+        prepared_items.append({
+            **item,
+            "q_key": q_key,
+            "node_id": str(cached["node_id"]),
+            "seg_credits": max(0, seg_credits),
+        })
 
-        cmd = [
-            "node", "create", "video",
-            "--project-id", target_canvas_id,
-            "--title", f"E{norm_act}-{sid} ({item['duration']}s)",
-            "--model", item["model"],
-            "--mode", item["mode"],
-            "--ratio", item["ratio"],
-            "--resolution", item["resolution"],
-            "--duration", str(item["duration"]),
-            "--prompt", final_prompt,
-            "--x", str(idx * 420),
-            "--y", "100",
-            "--run",
-            "--credit-ceiling", str(int(confirm_ceiling)),
-        ]
-        for rid in ref_rids:
-            cmd.extend(["--ref", f"res:{rid}"])
-        rc, data, out, err = _run_dc(dc_bin, cmd, env, timeout=180)
-        if rc != 0 or not data.get("ok"):
-            submitted.append({"seg_id": sid, "status": "submit_failed", "error": (out or err)[:400]})
+    if missing_quotes:
+        raise ManifestError(
+            f"以下片段未完成实价询价或提示词/素材已改动，严禁直接开机：{', '.join(missing_quotes)}。"
+            "请先运行 `studio.py run-dreamina <slug> --file ... --quote-only` 获取最新真实报价。"
+        )
+    batch_budget = int(confirm_ceiling)
+    if total_quoted_credits > batch_budget:
+        raise ManifestError(
+            f"整批真实报价共需 {total_quoted_credits} 积分，超出授权总上限 {batch_budget} 积分，已拦截全部生成（请调高上限或缩减本批分段）。"
+        )
+
+    # Submit quoted video nodes with per-segment decremented budget ceiling.
+    out_dir = root / "out" / f"E{norm_act}"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    consumed_quote_keys: list[str] = []
+    pending: dict[str, dict[str, Any]] = {}
+    submitted: list[dict[str, Any]] = []
+    remaining_budget = batch_budget
+    for item in prepared_items:
+        sid = item["seg_id"]
+        q_key = item["q_key"]
+        cached_nid = item["node_id"]
+        seg_credits = item["seg_credits"]
+        if seg_credits > remaining_budget:
+            submitted.append({
+                "seg_id": sid,
+                "status": "budget_exceeded",
+                "needed_credits": seg_credits,
+                "remaining_budget": remaining_budget,
+            })
             continue
-        d = data.get("data") or {}
-        op_ref = str(find_key(d, ["operationRef", "submitId"]) or "")
-        node_id = str(find_key(d, ["nodeId"]) or "")
-        pending[sid] = {**item, "node_id": node_id, "op_ref": op_ref}
+        seg_ceiling = max(1, seg_credits) if seg_credits > 0 else max(1, remaining_budget)
+        rc_c, data_c, out_c, err_c = _run_dc(
+            dc_bin,
+            ["node", "confirm", "--project-id", target_canvas_id, "--node-id", cached_nid, "--credit-ceiling", str(seg_ceiling)],
+            env,
+            timeout=60,
+        )
+        token = str(find_key(data_c.get("data"), ["creditConfirmationToken", "token"]) or "") if rc_c == 0 and data_c.get("ok") else ""
+        if not token:
+            submitted.append({"seg_id": sid, "status": "confirm_failed", "error": (out_c or err_c)[:400]})
+            continue
+        rc_r, data_r, out_r, err_r = _run_dc(
+            dc_bin,
+            ["node", "run", "--project-id", target_canvas_id, "--node-id", cached_nid, "--credit-token", token],
+            env,
+            timeout=60,
+        )
+        if rc_r != 0 or not data_r.get("ok"):
+            submitted.append({"seg_id": sid, "status": "submit_failed", "error": (out_r or err_r)[:400]})
+            continue
+        remaining_budget -= seg_credits
+        d_r = data_r.get("data") or {}
+        op_ref = str(find_key(d_r, ["operationRef", "submitId"]) or "")
+        consumed_quote_keys.append(q_key)
+        pending[sid] = {**item, "node_id": cached_nid, "op_ref": op_ref}
 
     if consumed_quote_keys:
         with MANIFEST_LOCK:
