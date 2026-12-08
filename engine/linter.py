@@ -51,7 +51,39 @@ GENERIC_STAGE_HINT_RE = re.compile(r"Stage\s*[01]|分镜|00_geometry_fact_card",
 CLOCK_MENTION_RE = re.compile(r"\bwall\s+clock\b|挂钟", re.IGNORECASE)
 CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b|\d{1,2}\s*点(?:半|\d{1,2}分?)?")
 STATE_TRANSITION_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(?:->|→)\s*([A-Za-z0-9_.-]+)(?:\s*\|\s*(.+?))?\s*$")
-LENS_MM_RE = re.compile(r"\b(18|21|24|28|32|35|40|50|65|85|100|135)\s*mm\b", re.IGNORECASE)
+LENS_MM_RE = re.compile(
+    r"(?<![A-Za-z0-9])(18|21|24|28|32|35|40|50|65|85|100|135)\s*mm\b"
+    r"(?!\s*(?:胶片|彩色负片|黑白负片|负片|底片|颗粒|电影胶片|film|color\s+negative|negative|grain|stock|cinema\s+film))",
+    re.IGNORECASE,
+)
+GREY_BACKDROP_RE = re.compile(r"纯灰底|neutral\s+gr[ae]y|gr[ae]y\s+(?:studio|backdrop|background)", re.IGNORECASE)
+GREY_ENV_LIGHT_RE = re.compile(
+    r"霓虹|neon|夜景|night\s+street|雨夜|rainy\s+night|夕阳|sunset|黄昏|dusk|路灯|streetlight|月光|moonlight|暖钨丝吊灯|warm\s+tungsten\s+lamp",
+    re.IGNORECASE,
+)
+GENERIC_FACE_CLICHE_RE = re.compile(
+    r"瓜子脸|网红脸|精致五官|绝世美女|帅气逼人|完美对称脸|flawless\s+porcelain\s+skin|perfect\s+symmetrical\s+face|generic\s+handsome|instagram\s+model",
+    re.IGNORECASE,
+)
+PLATFORM_REDLINE_RE = re.compile(
+    r"(?:安全区|字幕区|遮挡区|底部\s*\d+%|safe\s*zone|subtitle\s*zone|bottom\s+\d+%|"
+    r"(?:占画面|画面底部|顶部|右侧|左侧)\s*\d+%|"
+    r"(?<!50)\b(?:10|15|20|25|28|30|35|40|60|70|75|80)%\s*(?:frame|height|width|bottom|top|area)|"
+    r"黄金三秒|黄金3秒|爽点钩子|反派工具人|留存钩子|情绪爆点)",
+    re.IGNORECASE,
+)
+BACK_OR_EWS_RE = re.compile(
+    r"背影|背身|背面|极远景|大远景|航拍远景|\b(?:from\s+behind|back\s+view|extreme\s+wide\s+shot|extreme\s+long\s+shot)\b",
+    re.IGNORECASE,
+)
+OFFSCREEN_DIALOGUE_RE = re.compile(
+    r"画外音|旁白|听者反应|反应镜|\b(?:V\.O\.|O\.S\.|offscreen|voiceover|reaction)\b",
+    re.IGNORECASE,
+)
+FACELESS_HANDS_RE = re.compile(
+    r"俯拍手部|仅拍双手|只拍手|无脸|不露脸|手部特写|\b(?:hands[- ]only|top[- ]down\s+hands|faceless|no\s+face\s+visible)\b",
+    re.IGNORECASE,
+)
 SHOT_SIZE_BUCKETS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("wide", re.compile(r"大远景|远景|全景|\b(?:extreme\s+wide|wide|full|establishing)\s+(?:shot|frame)\b", re.IGNORECASE)),
     ("medium", re.compile(r"中全景|中景|中近景|\b(?:medium|two-shot|over-the-shoulder|OTS)\b", re.IGNORECASE)),
@@ -267,10 +299,12 @@ def _check_prop_state_continuity(data: dict[str, Any], unit_ids: set[str] | None
             act_key = normalize_act_id(unit.get("act")) or "00"
             shots_by_act.setdefault(act_key, []).append((uid, unit))
 
-    for act_items in shots_by_act.values():
+    # G3-05: carry prop states across acts chronologically instead of resetting per act.
+    current_state: dict[str, tuple[str, str]] = {}
+    initial_seen: dict[str, str] = {}
+
+    for _act_key, act_items in sorted(shots_by_act.items()):
         act_items.sort(key=_shot_sort_key)
-        current_state: dict[str, tuple[str, str]] = {}
-        initial_seen: dict[str, str] = {}
 
         for uid, unit in act_items:
             emit = unit_ids is None or uid in unit_ids
@@ -333,26 +367,67 @@ def _check_prop_state_continuity(data: dict[str, Any], unit_ids: set[str] | None
 
             ref_excludes = unit.get("ref_excludes") if isinstance(unit.get("ref_excludes"), dict) else {}
             prompt_text = str(unit.get("prompt") or "")
+            prompt_cn_text = str(unit.get("prompt_cn") or "")
+            combined_prompt = f"{prompt_text}\n{prompt_cn_text}"
             refs = [str(r) for r in (unit.get("refs") or [])]
             for prop_id, (cur_st, _) in current_state.items():
-                if cur_st == initial_seen.get(prop_id):
-                    continue
-                prop_name = str((props_bucket.get(prop_id) or {}).get("name") or "").strip()
-                if not prop_name:
+                prop_entry = props_bucket.get(prop_id) if isinstance(props_bucket.get(prop_id), dict) else {}
+                prop_name = str(prop_entry.get("name") or "").strip()
+                prop_tokens = [prop_name] if prop_name else []
+                for alias in [prop_entry.get("en_name"), *(prop_entry.get("aliases") or [])]:
+                    if str(alias or "").strip():
+                        prop_tokens.append(str(alias).strip())
+
+                # Bilingual stale-state contamination check across states (e.g., English prompt echoing S0 tokens when S1 is active).
+                states_map = prop_entry.get("states") if isinstance(prop_entry.get("states"), dict) else {}
+                states_en_map = prop_entry.get("states_en") if isinstance(prop_entry.get("states_en"), dict) else {}
+                active_tokens = {
+                    tok.lower()
+                    for tok in re.findall(r"[A-Za-z]{3,}|[\u4e00-\u9fff]{2,}", f"{states_map.get(cur_st, '')} {states_en_map.get(cur_st, '')}")
+                }
+                for st_key, st_desc in states_map.items():
+                    if st_key == cur_st:
+                        continue
+                    other_desc = f"{st_desc} {states_en_map.get(st_key, '')}"
+                    stale_tokens = [
+                        tok
+                        for tok in re.findall(r"[A-Za-z]{4,}|[\u4e00-\u9fff]{2,}", other_desc)
+                        if tok.lower() not in active_tokens and tok not in prop_tokens
+                    ]
+                    if stale_tokens and any(
+                        (
+                            re.search(rf"\b{re.escape(tok)}\b", combined_prompt, re.IGNORECASE)
+                            if tok.isascii()
+                            else tok in combined_prompt
+                        )
+                        for tok in stale_tokens
+                    ) and not REF_EXCLUDE_HINT_RE.search(combined_prompt):
+                        findings.append(
+                            Finding(
+                                "P1",
+                                "ADV-PROP-BILINGUAL-CONTAMINATION",
+                                f"道具 {prop_id}（{prop_name or prop_id}）当前态为 {cur_st}，但提示词出现疑似旧态 {st_key} 描写，请核对中英双语是否污染",
+                                uid,
+                            )
+                        )
+                        break
+
+                if cur_st == initial_seen.get(prop_id) or not prop_tokens:
                     continue
                 for ref_id in refs:
                     if ref_id not in actor_unit_ids:
                         continue
-                    ref_prompt = str((units_map.get(ref_id) or {}).get("prompt") or "")
-                    if prop_name not in ref_prompt:
+                    ref_u = units_map.get(ref_id) or {}
+                    ref_prompt = f"{ref_u.get('prompt') or ''}\n{ref_u.get('prompt_cn') or ''}".lower()
+                    if not any(tok.lower() in ref_prompt for tok in prop_tokens):
                         continue
-                    excluded = bool(str(ref_excludes.get(ref_id) or "").strip()) or bool(REF_EXCLUDE_HINT_RE.search(prompt_text))
+                    excluded = bool(str(ref_excludes.get(ref_id) or "").strip()) or bool(REF_EXCLUDE_HINT_RE.search(combined_prompt))
                     if not excluded:
                         findings.append(
                             Finding(
                                 "P1",
                                 "ADV-REF-PROP-CARRYOVER",
-                                f"道具 {prop_id}（{prop_name}）已变更至 {cur_st}，但参考图 {ref_id} 正文含「{prop_name}」且未在 ref_excludes 或提示词中排除旧道具继承",
+                                f"道具 {prop_id}（{prop_name or prop_tokens[0]}）已变更至 {cur_st}，但参考图 {ref_id} 正文含旧道具描写且未在 ref_excludes 或提示词中排除旧道具继承",
                                 uid,
                             )
                         )
@@ -361,9 +436,14 @@ def _check_prop_state_continuity(data: dict[str, Any], unit_ids: set[str] | None
 
 
 def _check_cinematic_variety(data: dict[str, Any], unit_ids: set[str] | None) -> list[Finding]:
-    """Emit non-blocking P1 advisories when an act degenerates into uniform 50mm locked medium shots."""
+    """Emit non-blocking P1 advisories when an act degenerates into uniform 50mm locked medium shots (calibrated by genre track)."""
     if unit_ids is not None:
         return []
+    proj = data.get("project") or {}
+    genre_track = str(proj.get("genre_track") or "boutique_short").strip().lower()
+    style_mode = str(proj.get("style_mode") or "realistic").strip().lower()
+    proj_static_exempt = bool(proj.get("static_camera_exempt"))
+
     units_map = data.get("units", {})
     shots_by_act: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for uid, unit in units_map.items():
@@ -372,10 +452,13 @@ def _check_cinematic_variety(data: dict[str, Any], unit_ids: set[str] | None) ->
             shots_by_act.setdefault(act_key, []).append((uid, unit))
 
     findings: list[Finding] = []
+    min_monotony_shots = 5 if (genre_track == "serial_drama" or style_mode == "comic") else 4
+    min_hero_check_shots = 5 if genre_track == "serial_drama" else 3
+    camera_ratio_limit = 0.85 if (genre_track == "serial_drama" or style_mode == "comic") else 0.75
+
     for act_key, items in sorted(shots_by_act.items()):
-        if len(items) < 5:
-            continue
         total = len(items)
+        act_exempt = proj_static_exempt or any(bool(u.get("static_camera_exempt")) for _, u in items)
         locked_cnt = 0
         hero_cnt = 0
         lens_values: list[str] = []
@@ -402,27 +485,28 @@ def _check_cinematic_variety(data: dict[str, Any], unit_ids: set[str] | None) ->
                 if pat.search(prompt):
                     size_buckets_seen.add(bucket_name)
 
-        if locked_cnt / total > 0.75:
-            findings.append(
-                Finding(
-                    "P1",
-                    "ADV-CINEMA-MONOTONY-CAMERA",
-                    f"第 {act_key} 幕 {locked_cnt}/{total} 镜均为固定机位（>75%），建议按二八配额为高潮/转折镜解锁 dolly-in / track / follow / rack-focus / arc 等动机运镜",
-                    None,
-                )
-            )
-        if lens_values:
-            top_lens = max(set(lens_values), key=lens_values.count)
-            if lens_values.count(top_lens) / total >= 0.8 and len(size_buckets_seen) <= 1:
+        if total >= min_monotony_shots and not (genre_track == "boutique_short" and act_exempt):
+            if locked_cnt / total > camera_ratio_limit:
                 findings.append(
                     Finding(
                         "P1",
-                        "ADV-CINEMA-MONOTONY-FRAMING",
-                        f"第 {act_key} 幕 {lens_values.count(top_lens)}/{total} 镜集中于 {top_lens}mm 且景别/机位角度缺乏反差，建议拉出远近景别、广角/长焦与高低视角对比",
+                        "ADV-CINEMA-MONOTONY-CAMERA",
+                        f"第 {act_key} 幕 {locked_cnt}/{total} 镜均为固定机位（>{int(camera_ratio_limit * 100)}%），建议按二八配额为高潮/转折镜解锁 dolly-in / track / follow / rack-focus / arc 等动机运镜（若为刻意定机位美学可声明 static_camera_exempt: true）",
                         None,
                     )
                 )
-        if hero_cnt == 0:
+            if lens_values:
+                top_lens = max(set(lens_values), key=lens_values.count)
+                if lens_values.count(top_lens) / total >= 0.8 and len(size_buckets_seen) <= 1:
+                    findings.append(
+                        Finding(
+                            "P1",
+                            "ADV-CINEMA-MONOTONY-FRAMING",
+                            f"第 {act_key} 幕 {lens_values.count(top_lens)}/{total} 镜集中于 {top_lens}mm 且景别/机位角度缺乏反差，建议拉出远近景别、广角/长焦与高低视角对比",
+                            None,
+                        )
+                    )
+        if total >= min_hero_check_shots and hero_cnt == 0:
             findings.append(
                 Finding(
                     "P1",
@@ -432,6 +516,213 @@ def _check_cinematic_variety(data: dict[str, Any], unit_ids: set[str] | None) ->
                 )
             )
     return findings
+
+
+def _check_gate2_and_style_rules(
+    data: dict[str, Any],
+    models: dict[str, dict[str, Any]],
+    project_root: Path | None,
+    mode: str,
+    unit_ids: set[str] | None,
+) -> list[Finding]:
+    """Static linter rules for G2-05 (Layer-1 style lock, A-tier geometry card, grey card light ban, face clichés, multi-root)."""
+    findings: list[Finding] = []
+    proj = data.get("project") or {}
+    units_map = data.get("units") or {}
+    entities = data.get("entities") or {}
+    style_layers = proj.get("style_layers") if isinstance(proj.get("style_layers"), dict) else {}
+    base_zh = str(style_layers.get("base_imaging_zh") or proj.get("fixed_style_sentence") or "").strip()
+    base_en = str(style_layers.get("base_imaging_en") or "").strip()
+    selected_treatment = bool((data.get("treatments") or {}).get("selected_id"))
+    layer1_engaged = selected_treatment or bool(base_en) or bool(style_layers.get("layer1_locked"))
+
+    # 1 & 3 & 4: unit-level checks
+    actor_roots_by_entity: dict[str, list[tuple[str, set[str]]]] = {}
+    for uid, unit in units_map.items():
+        if unit_ids is not None and uid not in unit_ids:
+            continue
+        layer = str(unit.get("layer") or "shot")
+        prompt = str(unit.get("prompt") or "")
+        prompt_cn = str(unit.get("prompt_cn") or "")
+        combined = f"{prompt}\n{prompt_cn}"
+        refs = [str(r) for r in (unit.get("refs") or [])]
+
+        # Grey card neutral lighting ban
+        if layer == "entity" and GREY_BACKDROP_RE.search(combined) and GREY_ENV_LIGHT_RE.search(combined):
+            findings.append(
+                Finding(
+                    "P0",
+                    "ENG-GREY-CARD-ENV-LIGHT",
+                    "纯灰底角色/道具资产卡严禁混入夜景、霓虹、夕阳或环境氛围光词，防人物/道具带偏色进正片",
+                    uid,
+                )
+            )
+
+        # Generic face cliché advisory on actor anchors
+        if layer == "entity" and unit.get("entity_group") == "actors" and GENERIC_FACE_CLICHE_RE.search(combined):
+            findings.append(
+                Finding(
+                    "P1",
+                    "ADV-GENERIC-FACE-CLICHE",
+                    "角色底图提示词包含泛化“均码脸”模板词（如精致五官/瓜子脸/网红脸），建议改为具体骨相、年龄细纹与生活化服化细节",
+                    uid,
+                )
+            )
+
+        # Same-actor multi-root tracking
+        if layer == "entity" and unit.get("entity_group") == "actors" and unit.get("entity_id"):
+            actor_roots_by_entity.setdefault(str(unit["entity_id"]), []).append((uid, set(refs)))
+
+        # Layer-1 base imaging lock check (exempting in-place edits, end slots, and blind-test samples)
+        is_in_place = bool(unit.get("in_place_edit")) or bool(unit.get("edit_from")) or str(unit.get("keyframe_slot") or "").lower() == "end"
+        if layer1_engaged and layer in {"hero", "shot"} and not is_in_place and not uid.startswith("TREAT-"):
+            model_id = str(unit.get("model") or proj.get("default_image_model") or "")
+            card = models.get(model_id) or {}
+            en_mode = _is_english_prompt(prompt, card) if prompt.strip() else False
+            drifted = False
+            if en_mode and base_en:
+                drifted = base_en.lower() not in prompt.lower()
+            elif base_zh:
+                haystack = prompt_cn if (en_mode and prompt_cn.strip()) else prompt
+                drifted = base_zh not in haystack
+            if drifted:
+                lvl = "P0" if mode == "ready" else "P1"
+                rid = "ENG-STYLE-LAYER1-DRIFT" if lvl == "P0" else "ADV-STYLE-LAYER1-DRIFT"
+                findings.append(
+                    Finding(
+                        lvl,
+                        rid,
+                        "提示词未严格锁定闸 2「第 1 层全片底层成像锁」，请使用 `@STYLE` / `@STYLE_CN` 或原样复制固定底层风格句（原位编辑与尾帧槽豁免）",
+                        uid,
+                    )
+                )
+
+    # 5: Same-actor multiple unlinked root draws
+    if unit_ids is None:
+        for actor_id, entries in actor_roots_by_entity.items():
+            if len(entries) < 2:
+                continue
+            root_draws = [uid for uid, ref_set in entries if not any(other_uid in ref_set for other_uid, _ in entries if other_uid != uid)]
+            if len(root_draws) >= 2:
+                findings.append(
+                    Finding(
+                        "P1",
+                        "ADV-ACTOR-MULTI-ROOT",
+                        f"角色 {actor_id} 存在多个互不关联的独立根抽卡（{'、'.join(root_draws)}），跨镜易换脸，建议固定单一主锚再做图生图衍生",
+                        root_draws[1],
+                    )
+                )
+
+    # 2: A-tier space geometry fact card check
+    if project_root is not None and mode == "ready":
+        spaces_bucket = entities.get("spaces") or {}
+        has_geo = (project_root / "00_geometry_fact_card.md").is_file() or (project_root / "reference" / "00_geometry_fact_card.md").is_file()
+        checking_hero_or_shot = any(
+            (unit_ids is None or uid in unit_ids) and str(u.get("layer") or "shot") in {"hero", "shot"}
+            for uid, u in units_map.items()
+        )
+        if checking_hero_or_shot and not has_geo:
+            for sid, ent in spaces_bucket.items():
+                if not isinstance(ent, dict) or not ent.get("master_asset"):
+                    continue
+                if str(ent.get("tier") or "A").strip().upper() != "A":
+                    continue
+                strict_p0 = bool(ent.get("requires_geometry_card")) or layer1_engaged
+                lvl = "P0" if strict_p0 else "P1"
+                rid = "ENG-GEOMETRY-CARD-MISSING" if strict_p0 else "ADV-GEOMETRY-CARD-MISSING"
+                anchor_uid = "HERO-LOOKDEV" if "HERO-LOOKDEV" in units_map else None
+                findings.append(
+                    Finding(
+                        lvl,
+                        rid,
+                        f"A 级强连戏空间 {sid} 已配主母板，但项目缺少 `00_geometry_fact_card.md` 空间既定几何事实卡（含 2D 平面调度图三分区）",
+                        anchor_uid,
+                    )
+                )
+    return findings
+
+
+def light_cross_shot_scan(data: dict[str, Any], *, act: str | None = None) -> dict[str, Any]:
+    """1-minute zero-credit cross-shot hard scan (G4-02): axis flip, EN/CN mismatch, faceless shot with face anchor."""
+    units_map = data.get("units") or {}
+    norm_act = normalize_act_id(act) if act else None
+    shots_by_act: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for uid, unit in units_map.items():
+        if unit.get("layer") != "shot" or str(unit.get("keyframe_slot") or "start").lower() != "start":
+            continue
+        u_act = normalize_act_id(unit.get("act")) or "01"
+        if norm_act and u_act != norm_act:
+            continue
+        shots_by_act.setdefault(u_act, []).append((uid, unit))
+
+    findings: list[Finding] = []
+    lr_pat = re.compile(r"left_to_right|left-to-right|面向右|朝右|向右看|面向右侧", re.IGNORECASE)
+    rl_pat = re.compile(r"right_to_left|right-to-left|面向左|朝左|向左看|面向左侧", re.IGNORECASE)
+    night_en = re.compile(r"\b(?:night|midnight|rainy\s+night|dark\s+alley)\b", re.IGNORECASE)
+    day_cn = re.compile(r"白天|晴朗午后|烈日|正午阳光")
+    day_en = re.compile(r"\b(?:broad\s+daylight|sunny\s+afternoon|noon\s+sunlight)\b", re.IGNORECASE)
+    night_cn = re.compile(r"深夜|黑夜|半夜|夜雨")
+
+    for _act_key, items in sorted(shots_by_act.items()):
+        items.sort(key=_shot_sort_key)
+        prev_info: tuple[str, str, str, str] | None = None  # (uid, dir_tag, speaker_id, shot_fn)
+
+        for uid, unit in items:
+            prompt = str(unit.get("prompt") or "")
+            prompt_cn = str(unit.get("prompt_cn") or "")
+            combined = f"{prompt}\n{prompt_cn}"
+            speaker = str(unit.get("speaker_id") or "").strip()
+            shot_fn = str(unit.get("shot_function") or "").strip().lower()
+
+            # 1. Adjacent 180-degree axis flip check (same speaker or explicit direction tag flipping without bridge/reaction)
+            raw_dir = str(unit.get("screen_direction") or "").strip()
+            dir_text = raw_dir or combined
+            cur_dir = "LR" if lr_pat.search(dir_text) else ("RL" if rl_pat.search(dir_text) else "")
+            if prev_info and cur_dir and prev_info[1] and cur_dir != prev_info[1]:
+                same_subject = bool(speaker and speaker == prev_info[2])
+                no_bridge = shot_fn not in {"reaction", "cutaway", "bridge", "empty"} and prev_info[3] not in {"reaction", "cutaway", "bridge", "empty"}
+                if same_subject and no_bridge:
+                    findings.append(
+                        Finding(
+                            "P0",
+                            "LIGHT-AXIS-FLIP",
+                            f"相邻镜头 {prev_info[0]} -> {uid} 同一角色朝向由 {prev_info[1]} 突变为 {cur_dir}，存在 180° 越轴风险",
+                            uid,
+                        )
+                    )
+            prev_info = (uid, cur_dir, speaker, shot_fn)
+
+            # 2. Bilingual EN/CN mismatch or missing translation
+            if LATIN_WORD_RE.findall(TECH_TOKEN_RE.sub(" ", prompt)) and len(CJK_RE.findall(prompt)) == 0:
+                if not prompt_cn.strip():
+                    findings.append(
+                        Finding("P0", "LIGHT-BILINGUAL-MISMATCH", "英文提示词缺少 `prompt_cn` 中文对照", uid)
+                    )
+                elif (night_en.search(prompt) and day_cn.search(prompt_cn)) or (day_en.search(prompt) and night_cn.search(prompt_cn)):
+                    findings.append(
+                        Finding("P0", "LIGHT-BILINGUAL-MISMATCH", "英文提示词与 `prompt_cn` 昼夜/时段描写相反，疑似翻译漏改或写反", uid)
+                    )
+
+            # 3. Faceless top-down / hand-insert shot binding actor face anchor without exclude
+            if FACELESS_HANDS_RE.search(combined):
+                ref_ex = unit.get("ref_excludes") if isinstance(unit.get("ref_excludes"), dict) else {}
+                for ref_id in unit.get("refs") or []:
+                    ru = units_map.get(str(ref_id))
+                    if not ru or ru.get("entity_group") != "actors":
+                        continue
+                    ref_text = f"{ref_id}\n{ru.get('prompt') or ''}\n{ru.get('prompt_cn') or ''}"
+                    looks_like_face = bool(re.search(r"FACE|正脸|半身|定妆|portrait|headshot|face", ref_text, re.IGNORECASE))
+                    if looks_like_face and not str(ref_ex.get(str(ref_id)) or "").strip() and not PROP_EXCLUDE_PHRASE_RE.search(combined):
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "LIGHT-FACELESS-FACE-ANCHOR",
+                                f"无脸俯拍/手部特写镜头绑定了人脸定妆锚 {ref_id} 但未声明排除人脸，易导致 AI 强塞无关正脸",
+                                uid,
+                            )
+                        )
+
+    return summary(findings)
 
 
 def lint_manifest(
@@ -606,6 +897,36 @@ def lint_manifest(
             actors_bucket = data.get("entities", {}).get("actors", {})
             if speaker_id not in actors_bucket:
                 findings.append(Finding("P0", "ENG-UNKNOWN-SPEAKER", f"Unknown speaker_id actor: {speaker_id}", unit_id))
+
+        # G3-S1: speaker mouth visibility check on dialogue shots
+        dlg_excerpt = str(unit.get("dialogue_excerpt") or "").strip()
+        if unit.get("layer") == "shot" and dlg_excerpt and dlg_excerpt not in {"无", "none", "None", "-"}:
+            combined_txt = f"{prompt}\n{unit.get('prompt_cn') or ''}"
+            if not OFFSCREEN_DIALOGUE_RE.search(combined_txt):
+                explicit_hidden = unit.get("mouth_visible") is False
+                inferred_hidden = bool(BACK_OR_EWS_RE.search(combined_txt))
+                if explicit_hidden or inferred_hidden:
+                    lvl = "P0" if (explicit_hidden and mode == "ready") else "P1"
+                    findings.append(
+                        Finding(
+                            lvl,
+                            "SHOT-SPEAKER-MOUTH-HIDDEN",
+                            "本镜含角色台词，但当前画面标为嘴部不可见或背身/极远景且未声明画外音/反应镜切分，到阶段 4 极易口型穿帮",
+                            unit_id,
+                        )
+                    )
+
+        # G3-05: platform copy-paste redlines (safe zone, framing percentages, textbook nicknames)
+        combined_redline = f"{prompt}\n{unit.get('prompt_cn') or ''}"
+        if PLATFORM_REDLINE_RE.search(combined_redline):
+            findings.append(
+                Finding(
+                    "P0",
+                    "ENG-PLATFORM-REDLINE",
+                    "生图提示词混入了平台安全区/百分比参数/教材套话（如「安全区」「底部28%」「黄金3秒」），严禁直接塞入生图正文",
+                    unit_id,
+                )
+            )
 
         state_tags = unit.get("state_tags") or {}
         if not isinstance(state_tags, dict):
@@ -818,6 +1139,7 @@ def lint_manifest(
             )
         )
 
+    findings.extend(_check_gate2_and_style_rules(data, models, project_root, mode, unit_ids))
     findings.extend(_check_prop_state_continuity(data, unit_ids))
     findings.extend(_check_cinematic_variety(data, unit_ids))
     findings.extend(

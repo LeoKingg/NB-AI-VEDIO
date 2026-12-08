@@ -90,6 +90,7 @@ def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any
             if isinstance(unit, dict) and unit.get("layer") == "shot":
                 unit.setdefault("shot_uid", uid)
     data.setdefault("video_reviews", {})
+    data.setdefault("video_qa", {})
     data.setdefault("last_video_lint", None)
     data.setdefault("video_lint_by_file", {})
     data.setdefault("video_blind_audits", {})
@@ -755,6 +756,9 @@ def _preserve_runtime_fields(incoming: dict[str, Any], old: dict[str, Any] | Non
             and old.get("shot_id") == merged.get("shot_id")
             and old.get("keyframe_slot") == merged.get("keyframe_slot")
             and old.get("planned_camera_move") == merged.get("planned_camera_move")
+            and old.get("pack_group") == merged.get("pack_group")
+            and old.get("mouth_visible") == merged.get("mouth_visible")
+            and old.get("in_place_edit") == merged.get("in_place_edit")
         )
         if visual_unchanged:
             merged["dirty"] = bool(old.get("dirty", False))
@@ -1388,3 +1392,107 @@ def open_delivery_revision(
         cur["preserve_continuity_baseline"] = bool(preserve_continuity_baseline)
         save_manifest(slug, data, projects_root)
         return cur
+
+
+def build_project_macros(manifest: dict[str, Any]) -> dict[str, str]:
+    """Build project-level shared macros (@STYLE, @STYLE_CN, @STYLE_EN, @MOOD:<SPACE>, @CAST:<ACTOR>) from manifest SSOT."""
+    macros: dict[str, str] = {}
+    proj = manifest.get("project") or {}
+    layers = proj.get("style_layers") if isinstance(proj.get("style_layers"), dict) else {}
+    base_zh = str(layers.get("base_imaging_zh") or proj.get("fixed_style_sentence") or "").strip()
+    base_en = str(layers.get("base_imaging_en") or "").strip()
+    if base_en:
+        macros["@STYLE"] = base_en
+        macros["@STYLE_EN"] = base_en
+    elif base_zh:
+        macros["@STYLE"] = base_zh
+    if base_zh:
+        macros["@STYLE_CN"] = base_zh
+
+    moods = layers.get("scene_moods") if isinstance(layers.get("scene_moods"), dict) else {}
+    for space_key, mood_val in moods.items():
+        clean_val = str(mood_val or "").strip()
+        if not clean_val:
+            continue
+        k = str(space_key or "").strip()
+        if k.lower() == "default":
+            macros["@MOOD"] = clean_val
+        elif k:
+            macros[f"@MOOD:{k}"] = clean_val
+
+    actors = (manifest.get("entities") or {}).get("actors") or {}
+    for aid, ent in actors.items():
+        if not isinstance(ent, dict):
+            continue
+        desc = str(ent.get("appearance_anchor") or ent.get("baseline_look") or ent.get("description") or "").strip()
+        if not desc and ent.get("name"):
+            desc = str(ent["name"]).strip()
+        if desc:
+            macros[f"@CAST:{aid}"] = desc
+    return macros
+
+
+def set_unit_qa_tags(
+    slug: str,
+    unit_id: str,
+    version: str,
+    tags: Iterable[str],
+    *,
+    note: str = "",
+    verdict: str = "pass",
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Persist per-version Pixel QA tags and verdict onto a unit version record (G4-06)."""
+    clean_verdict = str(verdict or "pass").strip().lower()
+    if clean_verdict not in {"pass", "warn", "fail"}:
+        raise ManifestError(f"Invalid QA verdict: {verdict!r} (expected pass, warn, or fail)")
+    clean_tags = [str(t).strip() for t in tags if str(t).strip()]
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        unit = data.get("units", {}).get(unit_id)
+        if not isinstance(unit, dict):
+            raise ManifestError(f"Unknown unit: {unit_id}")
+        versions = unit.get("versions") or []
+        target_rec = next((v for v in versions if v.get("version") == version), None)
+        if target_rec is None:
+            raise ManifestError(f"Unknown version {version} for {unit_id}")
+        target_rec["qa_tags"] = clean_tags
+        target_rec["qa_verdict"] = clean_verdict
+        target_rec["qa_note"] = str(note or "").strip()
+        target_rec["qa_updated_at"] = utcnow()
+        save_manifest(slug, data, projects_root)
+        return target_rec
+
+
+def save_video_qa(
+    slug: str,
+    clip_id: str,
+    qa_result: dict[str, Any],
+    *,
+    qa_sheet: str | None = None,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Persist Stage-5 video math QA findings & QA sheet path into manifest['video_qa'] (G6-04)."""
+    cleaned_id = str(clip_id or "").strip().strip("/")
+    if not cleaned_id or not all(valid_component(part) for part in cleaned_id.split("/")):
+        raise ManifestError(f"Invalid video clip id: {clip_id!r}")
+    issues = list(qa_result.get("issues") or [])
+    has_err = any(str(i.get("severity") or "").lower() == "error" for i in issues if isinstance(i, dict))
+    has_warn = any(str(i.get("severity") or "").lower() == "warning" for i in issues if isinstance(i, dict))
+    status = str(qa_result.get("status") or ("FAIL" if has_err else ("WARN" if has_warn else "PASS")))
+    light = str(qa_result.get("traffic_light") or ("red" if has_err else ("yellow" if has_warn else "green")))
+    record = {
+        "clip_id": cleaned_id,
+        "status": status,
+        "traffic_light": light,
+        "shot_type": str(qa_result.get("shot_type") or "normal"),
+        "issues": issues,
+        "metrics": dict(qa_result.get("metrics") or {}),
+        "qa_sheet": str(qa_sheet or qa_result.get("qa_sheet_rel") or "").replace("\\", "/") or None,
+        "updated_at": utcnow(),
+    }
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        data.setdefault("video_qa", {})[cleaned_id] = record
+        save_manifest(slug, data, projects_root)
+        return record

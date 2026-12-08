@@ -73,6 +73,17 @@ def _find_duplicate_entity_definitions(text: str) -> list[str]:
     return dups
 
 
+SPOKEN_QUOTE_RE = re.compile(r"(?:「([^」\n]+)」|“([^”\n]+)”|\"([^\"\n]+)\")")
+HIGH_RISK_ACTION_RE = re.compile(
+    r"(高速冲镜|急速穿障|飞车翻滚|贴地极速穿梭|激烈扭打|多人混战|缠斗翻滚|贴身搏斗|肢体纠缠|"
+    r"穿针引线|精细缝合|复杂手语|十指连弹|高速切丝|密排小字|满屏文字|长段聊天记录特写|密密麻麻的字|条款细则特写)"
+)
+FAST_CUT_PACING_RE = re.compile(
+    r"(?:0\.5|1(?:\.0)?|1\.5)\s*[秒s]\s*(?:一切|一镜|快切|碎切|闪切)|每秒一切|一秒一镜|一秒碎切|高频碎切|极速碎切"
+)
+DIALOGUE_CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
 def validate_script_pack(
     content: str,
     *,
@@ -80,6 +91,8 @@ def validate_script_pack(
     target_act: str = "01",
     locked_prefix: str = "",
     entry_a_context: dict[str, Any] | None = None,
+    genre_track: str = "boutique_short",
+    video_model: str = "seedance-2.5",
 ) -> dict[str, Any]:
     """Run hard P0 checks (including pre-lock boundary & Entry A deterministic gates) and soft P1 advisories."""
     text = (content or "").strip()
@@ -151,8 +164,15 @@ def validate_script_pack(
         act_norm = normalize_act_id(target_act) or "02"
         if not any(_act_heading_matches(line, act_norm) for line in added_tail.splitlines()):
             p0.append({"code": "MISSING_NEW_ACT", "message": f"追加内容缺少第 {act_norm} 幕标题（如 `### 第 {act_norm} 幕：...`）。"})
-        if not re.search(r"(?:跨幕\s*4\s*维交接|交接维度|上一(?:集|幕)末镜)", added_tail):
-            p0.append({"code": "MISSING_HANDOFF_4D", "message": "追加第 N≥2 幕必须包含「跨幕 4 维交接卡」（妆容余韵/情绪弧/站坐位/道具状态）。"})
+        has_story_ledger = bool(
+            re.search(r"(?:剧情层连戏账本|连戏账本|人物长期状态|已揭秘密|道具当前态|服装版本)", added_tail)
+        )
+        has_legacy_4d = bool(re.search(r"(?:跨幕\s*4\s*维交接|交接维度|上一(?:集|幕)末镜)", added_tail))
+        if not has_story_ledger and not has_legacy_4d:
+            p0.append({
+                "code": "MISSING_HANDOFF_4D",
+                "message": "追加第 N≥2 幕必须包含「剧情层连戏账本」（或旧版「跨幕 4 维交接卡」），记录人物长期状态、已揭秘密、道具当前态与服装版本。",
+            })
 
     # Entry A deterministic mechanical checks (Section 8A)
     if isinstance(entry_a_context, dict) and entry_a_context.get("active"):
@@ -173,21 +193,52 @@ def validate_script_pack(
                 "message": f"第 4 章建议引用已确认的改编决策编号（如 {'、'.join(dec_ids[:4])}），便于核对配置落地情况。",
             })
 
-    # Soft P1 advisories (non-blocking)
-    if len(actor_ids) > 3:
-        p1.append({"code": "TOO_MANY_ACTORS", "message": f"当前出现 {len(actor_ids)} 个角色编码，建议做人物减法收敛至 1–2 主角 + 1 功能对手以降低 AI 跨镜一致性成本。"})
-    if len(space_ids) > 2:
-        p1.append({"code": "TOO_MANY_SPACES", "message": f"当前出现 {len(space_ids)} 个空间编码，建议收敛为 1–2 个强氛围独立单空间。"})
+    # Soft P1 advisories (non-blocking), calibrated by genre_track & video_model (G1-05, G1-S3)
+    actor_cap = 6 if str(genre_track) == "serial_drama" else 3
+    space_cap = 4 if str(genre_track) == "serial_drama" else 2
+    if len(actor_ids) > actor_cap:
+        p1.append({"code": "TOO_MANY_ACTORS", "message": f"当前出现 {len(actor_ids)} 个角色编码（当前体裁轨建议 ≤{actor_cap} 个 A 级核心锚点，其余群演按 B 级免建档处理）。"})
+    if len(space_ids) > space_cap:
+        p1.append({"code": "TOO_MANY_SPACES", "message": f"当前出现 {len(space_ids)} 个空间编码（当前体裁轨建议收敛核心常驻单空间 ≤{space_cap} 个，其余过场空间按 B 级直出）。"})
     if "黄金 3 秒" not in text and "黄金3秒" not in text:
         p1.append({"code": "MISSING_HOOK_3S", "message": "建议显式写明「黄金 3 秒钩子（视觉 + 听觉）」，提升开场抓人速度。"})
     if mode == "adaptation" and not re.search(r"(?:改编对照|留骨架|换血肉|原片节拍|叙事功能)", text):
         p1.append({"code": "MISSING_ADAPTATION_TABLE", "message": "对标改编模式建议补充第 4 章《参考视频改编对照与确认记录》，清晰对照继承机制与原创替换。"})
-    long_dialogue = any(
-        len(line.strip()) > 90 and ("「" in line or "“" in line or "：" in line) and not line.strip().startswith(("|", ">", "- **全片"))
-        for line in text.splitlines()
-    )
-    if long_dialogue:
-        p1.append({"code": "LONG_DIALOGUE", "message": "检测到较长对白行，建议精简口语并把至少 30% 信息转为动作、眼神与道具潜台词。"})
+
+    vid_model = str(video_model or "seedance-2.5").strip().lower()
+    dlg_cjk_limit = 15 if "2.0" in vid_model else 30
+    over_dialogue_examples: list[str] = []
+    for raw_line in text.splitlines():
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith(("|", ">", "#", "- **全片", "- **纯灰底")):
+            continue
+        for grp in SPOKEN_QUOTE_RE.findall(stripped):
+            spoken = next((g for g in grp if g), "").strip()
+            if len(DIALOGUE_CJK_RE.findall(spoken)) > dlg_cjk_limit:
+                over_dialogue_examples.append(spoken[:18])
+                break
+        else:
+            if len(stripped) > 90 and ("「" in stripped or "“" in stripped or "：" in stripped):
+                over_dialogue_examples.append(stripped[:18])
+    if over_dialogue_examples:
+        p1.append({
+            "code": "LONG_DIALOGUE",
+            "message": f"检测到单句对白超过 {dlg_cjk_limit} 字高稳甜区（当前视频档 {vid_model}，如「{over_dialogue_examples[0]}...」），建议拆短口语或转为动作眼神潜台词（通用建议 25–35 字内，Seedance 2.0 档建议 ≤15 字）。",
+        })
+
+    risk_hits = sorted(set(HIGH_RISK_ACTION_RE.findall(text)))
+    if risk_hits:
+        p1.append({
+            "code": "HIGH_RISK_AI_ACTION",
+            "message": f"检测到高危 AI 难拍动作/元素（{'、'.join(risk_hits[:5])}），建议锁本前改用特写切镜、听者反应、剪影或动作结果代替直拍。",
+        })
+
+    fast_hits = sorted(set(FAST_CUT_PACING_RE.findall(text)))
+    if fast_hits:
+        p1.append({
+            "code": "FAST_CUT_PACING_RISK",
+            "message": f"检测到疑似 1 秒碎切节奏写法（{'、'.join(fast_hits[:4])}）：AI 视频最短单段为 4 秒，请合并为连续动作拍或标注多镜连拍装箱，防成片硬切塞不下。",
+        })
 
     return {
         "ok": len(p0) == 0,
@@ -227,8 +278,8 @@ def check_entry_a_lock_gate(root: Path, manifest: dict[str, Any], script_text: s
         return
 
     state = read_workshop_state(root, manifest, script_text)
-    requires_bp = requires_blueprint_gate(root, state, False)
-    ctx = build_entry_a_context(root, state, script_text, False)
+    requires_bp = requires_blueprint_gate(root, state, False, manifest=manifest)
+    ctx = build_entry_a_context(root, state, script_text, False, manifest=manifest)
     if requires_bp and ctx:
         if ctx.get("has_replica_config") and not ctx.get("config_confirmed"):
             raise ManifestError("锁本被拦截：入口 A 原创二创的改编配置尚未经创作者确认，请先确认配置。")
@@ -239,11 +290,14 @@ def check_entry_a_lock_gate(root: Path, manifest: dict[str, Any], script_text: s
         if not ctx.get("blueprint_confirmed"):
             raise ManifestError("锁本被拦截：入口 A 原创二创必须先完成并确认 Step 2 故事蓝图，严禁绕过蓝图直接锁本。")
     # Enforce the same P0 script validation on direct lock as on candidate adoption.
+    proj_cfg = manifest.get("project") or {}
     qa = validate_script_pack(
         script_text,
-        mode="adaptation" if requires_bp else state["brief"].get("mode", "original"),
+        mode="adaptation" if (requires_bp or state["brief"].get("mode") == "adaptation") else state["brief"].get("mode", "original"),
         target_act=state["brief"].get("target_act", "01"),
         entry_a_context=ctx,
+        genre_track=str(proj_cfg.get("genre_track") or "boutique_short"),
+        video_model=str(proj_cfg.get("default_video_model") or "seedance-2.5"),
     )
     if not qa["ok"]:
         raise ManifestError("锁本被拦截：" + "；".join(item["message"] for item in qa["p0"]))

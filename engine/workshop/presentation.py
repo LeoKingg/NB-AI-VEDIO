@@ -90,11 +90,14 @@ def present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: dic
     draft = dict(state.get("pending_draft") or {})
 
     locked = bool(manifest["project"].get("script_locked"))
+    proj_cfg = manifest.get("project") or {}
+    genre_track = str(proj_cfg.get("genre_track") or "boutique_short")
+    video_model = str(proj_cfg.get("default_video_model") or "seedance-2.5")
     brief = state["brief"]
     staleness = compute_staleness(root, state, script_text, locked)
-    requires_bp = requires_blueprint_gate(root, state, locked)
+    requires_bp = requires_blueprint_gate(root, state, locked, manifest=manifest)
     bp_confirmed = is_outline_confirmed_current(state, staleness)
-    entry_a_ctx = build_entry_a_context(root, state, script_text, locked)
+    entry_a_ctx = build_entry_a_context(root, state, script_text, locked, manifest=manifest)
     rep_ctx = active_replica_context(root)
 
     validation = validate_script_pack(
@@ -102,6 +105,8 @@ def present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: dic
         mode="adaptation" if (requires_bp or (brief.get("reference_file") and not locked and brief.get("mode") == "adaptation")) else "original",
         target_act=brief.get("target_act", "01"),
         entry_a_context=entry_a_ctx,
+        genre_track=genre_track,
+        video_model=video_model,
     ) if has_meaningful_body(script_text) else {
         "ok": False,
         "p0": [],
@@ -122,6 +127,8 @@ def present_workshop(root: Path, slug: str, manifest: dict[str, Any], state: dic
             target_act=brief.get("target_act", "01"),
             locked_prefix=script_text if locked and brief.get("mode") == "append_act" else "",
             entry_a_context=entry_a_ctx,
+            genre_track=genre_track,
+            video_model=video_model,
         )
         candidate_diff = diff_texts(script_text, candidate_content, "当前剧本", "新候选稿")
 

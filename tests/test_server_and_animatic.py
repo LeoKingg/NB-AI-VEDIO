@@ -705,7 +705,7 @@ class ServerTests(unittest.TestCase):
         ):
             self.assertIn(token, html)
 
-        created = self.post_json("/api/projects", slug="entry_a_http", title="入口A端到端测试")
+        created = self.post_json("/api/projects", slug="entry_a_http", title="入口A端到端测试", genre_track="serial_drama")
         self.assertEqual("entry_a_http", created["slug"])
         q_up = urllib.parse.urlencode({"project": "entry_a_http", "filename": "ref_v21.mp4"})
         with self.request(f"/api/upload-reference?{q_up}", b"fake-video-v21", method="POST") as resp:

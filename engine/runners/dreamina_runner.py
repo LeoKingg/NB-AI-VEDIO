@@ -20,6 +20,7 @@ from ..project_state import (
     normalize_act_id,
     phase4_status,
     save_manifest,
+    save_video_qa,
 )
 from ..qa_visual import build_video_qa_sheet, inspect_video_clip
 from ..services import run_and_persist_video_lint
@@ -613,12 +614,23 @@ def run_dreamina_batch(
                 )
                 if rc_dl == 0 and out_mp4.is_file():
                     qa_res = inspect_video_clip(out_mp4, expected_dur=float(info["duration"]), expect_dialogue=info["expect_dialogue"])
-                    qa_sheet_path = root / "exports" / f"E{norm_act}_{sid}_qa.jpg"
+                    qa_rel = f"out/E{norm_act}/{sid}_qa.jpg"
+                    qa_sheet_path = out_dir / f"{sid}_qa.jpg"
+                    saved_sheet_rel = None
                     try:
-                        build_video_qa_sheet(out_mp4, qa_sheet_path, frames=6)
+                        build_video_qa_sheet(out_mp4, qa_sheet_path, frames=6, clip_label=f"E{norm_act}/{sid}")
+                        if qa_sheet_path.is_file():
+                            saved_sheet_rel = qa_rel
                     except RuntimeError:
                         pass
-                    submitted.append({"seg_id": sid, "status": "succeeded", "file": f"out/E{norm_act}/{sid}.mp4", "qa": qa_res})
+                    save_video_qa(
+                        slug,
+                        f"E{norm_act}/{sid}",
+                        qa_res,
+                        qa_sheet=saved_sheet_rel,
+                        projects_root=projects_root,
+                    )
+                    submitted.append({"seg_id": sid, "status": "succeeded", "file": f"out/E{norm_act}/{sid}.mp4", "qa": qa_res, "qa_sheet": saved_sheet_rel})
                 else:
                     submitted.append({"seg_id": sid, "status": "download_failed", "error": (out_dl or err_dl)[:400]})
                 done_ids.append(sid)

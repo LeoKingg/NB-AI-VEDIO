@@ -170,23 +170,23 @@ def render_breakdown_markdown(data: dict[str, Any]) -> str:
                 ("服化", _val_or_fallback(shot.get("costume_makeup"), legacy)),
                 ("道具状态", _val_or_fallback(shot.get("props_state"), legacy)),
                 ("动作", _val_or_fallback(shot.get("visual_action"), legacy)),
-                ("表情微表演", _val_or_fallback(shot.get("expression_micro_acting"), legacy)),
-                ("视线互动", _val_or_fallback(shot.get("eyeline_interaction"), legacy)),
+                ("表情微表演", _val_or_fallback(shot.get("expression_micro_acting"), legacy, default="")),
+                ("视线互动", _val_or_fallback(shot.get("eyeline_interaction"), legacy, default="")),
             ])
             col4 = _format_kv([
                 ("说话人", _val_or_fallback(shot.get("speaker"), legacy)),
                 ("对白", _val_or_fallback(shot.get("dialogue") or shot.get("dialogue_or_caption"), legacy)),
-                ("旁白", _val_or_fallback(shot.get("narration"), legacy)),
-                ("画外音", _val_or_fallback(shot.get("voiceover_offscreen"), legacy)),
-                ("环境音", _val_or_fallback(shot.get("ambient_sound"), legacy)),
-                ("音效", _val_or_fallback(shot.get("sfx"), legacy)),
-                ("配乐", _val_or_fallback(shot.get("music"), legacy)),
-                ("静默停顿", _val_or_fallback(shot.get("silence_pause"), legacy)),
+                ("旁白", _val_or_fallback(shot.get("narration"), legacy, default="")),
+                ("画外音", _val_or_fallback(shot.get("voiceover_offscreen"), legacy, default="")),
+                ("环境音", _val_or_fallback(shot.get("ambient_sound"), legacy, default="")),
+                ("音效", _val_or_fallback(shot.get("sfx"), legacy, default="")),
+                ("配乐", _val_or_fallback(shot.get("music"), legacy, default="")),
+                ("静默停顿", _val_or_fallback(shot.get("silence_pause"), legacy, default="")),
                 ("声音证据来源", _val_or_fallback(shot.get("sound_evidence_source"), legacy)),
             ])
             col5 = _format_kv([
                 ("转场", _val_or_fallback(shot.get("transition"), legacy)),
-                ("声音衔接", _val_or_fallback(shot.get("sound_bridge"), legacy)),
+                ("声音衔接", _val_or_fallback(shot.get("sound_bridge"), legacy, default="")),
                 ("情绪作用", _val_or_fallback(shot.get("emotional_effect"), legacy)),
                 ("叙事功能", _val_or_fallback(shot.get("narrative_role"), legacy)),
             ])

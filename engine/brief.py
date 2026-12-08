@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any
 
 from .linter import active_observations_for_models
-from .project_state import load_manifest, normalize_act_id, phase4_by_act
+from .project_state import build_project_macros, load_manifest, normalize_act_id, phase4_by_act
 from .registry import load_models
 from .storage import ManifestError, project_dir
 
@@ -46,6 +46,11 @@ def build_stage_brief(
     treatments = manifest.get("treatments") or {}
     palette = proj.get("director_palette") or {}
     music = proj.get("jianying_music") or {}
+    style_layers = proj.get("style_layers") if isinstance(proj.get("style_layers"), dict) else {}
+    base_zh = str(style_layers.get("base_imaging_zh") or proj.get("fixed_style_sentence") or "").strip()
+    base_en = str(style_layers.get("base_imaging_en") or "").strip()
+    scene_moods = style_layers.get("scene_moods") if isinstance(style_layers.get("scene_moods"), dict) else {}
+    project_macros = build_project_macros(manifest)
 
     remote_index: dict[str, dict[str, Any]] = {}
     for uid, u in units.items():
@@ -59,9 +64,16 @@ def build_stage_brief(
         f"# 阶段简报｜《{proj.get('title', slug)}》（`{slug}`）｜角色：`{clean_role}`" + (f"｜幕：`{norm_act}`" if norm_act else ""),
         "",
         "## 1. 锁定规格与美学基线",
-        f"- **画幅 / 模型**：`{proj.get('platform')}` · 生图 `{img_model}` · 视频 `{vid_model}` · 锁本 `{'YES' if proj.get('script_locked') else 'NO'}`",
-        f"- **全片固定风格句**：`{proj.get('fixed_style_sentence') or '(未锁本)'}`",
+        f"- **画幅 / 模型 / 双轨**：`{proj.get('platform')}` · 生图 `{img_model}` · 视频 `{vid_model}` · 预算轨 `{proj.get('budget_track', 'free_preview')}` · 体裁轨 `{proj.get('genre_track', 'boutique_short')}` · 风格模式 `{proj.get('style_mode', 'realistic')}` · 锁本 `{'YES' if proj.get('script_locked') else 'NO'}`",
+        f"- **第 1 层底层成像锁（中文）**：`{base_zh or '(未锁本)'}`",
     ]
+    if base_en:
+        lines.append(f"- **第 1 层底层成像锁（英文）**：`{base_en}`")
+    if scene_moods:
+        mood_str = "；".join(f"{k}: {v}" for k, v in list(scene_moods.items())[:4])
+        lines.append(f"- **第 2 层场次氛围词**：{mood_str}")
+    if project_macros:
+        lines.append(f"- **项目级共享宏（跨文件自动注入）**：`{', '.join(sorted(project_macros.keys()))}`")
     if palette:
         lines.append(
             f"- **已选视听提案**：`{palette.get('proposal_id')}`（{palette.get('title', '')}）｜镜头弧线：{palette.get('camera_plan_summary', '')}｜高潮配额：`{int(float(palette.get('hero_quota_ratio', 0.25)) * 100)}%`"
@@ -113,8 +125,10 @@ def build_stage_brief(
                     if len(tone) > 48:
                         tone = tone[:45].rstrip() + "..."
                     parts.append(f"声线:{tone}")
+            tier = str(ent.get("tier") or "A").upper()
+            tier_tag = f"[{tier}级]" if tier == "A" else "[B级免底座]"
             detail = "｜".join(parts)
-            summary_items.append(f"{eid}({ent.get('name', '')}{':' + detail if detail else ''})")
+            summary_items.append(f"{eid}{tier_tag}({ent.get('name', '')}{':' + detail if detail else ''})")
         lines.append(f"- **{group}**：" + "；".join(summary_items))
 
     by_act = phase4_by_act(manifest, project_root=root)
@@ -141,4 +155,5 @@ def build_stage_brief(
         "active_observations": active_obs,
         "remote_index": remote_index,
         "phase4_by_act": by_act,
+        "project_macros": project_macros,
     }

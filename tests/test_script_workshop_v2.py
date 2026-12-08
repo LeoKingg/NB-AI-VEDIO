@@ -173,7 +173,9 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         self.assertIn("TOO_MANY_SPACES", p1_codes)
 
     def test_entry_a_reskin_closed_loop_anti_bypass_staleness_and_semantic_review(self):
-        # Step 1: Confirm Entry A reskin adaptation config -> routes to Step 2 Story Blueprint
+        # Step 1 (G1-S2): serial_drama / multi-act reskin adaptation enforces Step 2 Story Blueprint anti-bypass
+        from engine.manifest import update_project_config
+        update_project_config("noodle", genre_track="serial_drama", projects_root=self.projects)
         res = replica_action(
             {
                 "project": "noodle",

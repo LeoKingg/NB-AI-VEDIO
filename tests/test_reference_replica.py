@@ -251,6 +251,9 @@ class ReferenceReplicaTests(unittest.TestCase):
         self.assertFalse(reloaded["is_confirmed_current"])
 
     def test_route_split_faithful_step3_vs_reskin_step2(self):
+        # G1-S2: serial_drama / multi-act reskin routes to Step 2 Story Blueprint; single-ep boutique_short reskin skips to Step 3
+        from engine.manifest import update_project_config
+        update_project_config("rep", genre_track="serial_drama", projects_root=self.projects)
         # Reskin without explicit confirm MUST be rejected on generate
         with self.assertRaisesRegex(ManifestError, "显式确认"):
             replica_action(

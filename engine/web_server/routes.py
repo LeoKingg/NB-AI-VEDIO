@@ -20,6 +20,7 @@ from ..project_state import (
     phase4_status,
     rename_project,
     set_review,
+    set_unit_qa_tags,
     set_video_review,
 )
 from ..media import project_inventory
@@ -385,8 +386,41 @@ class WorkbenchHandler(MediaHandler):
         payload = json.loads(raw.decode("utf-8")) if raw else {}
         target_slug = self._project_slug(payload, query)
         mode = str(payload.get("mode") or "ready")
-        result = run_and_persist_lint(target_slug, mode=mode, projects_root=self.server.projects_root, registry_root=self.server.registry_root)
+        light = bool(payload.get("light", False))
+        act = str(payload.get("act") or "").strip() or None
+        unit_id = str(payload.get("unit_id") or "").strip() or None
+        result = run_and_persist_lint(
+            target_slug,
+            mode=mode,
+            unit_id=unit_id,
+            light=light,
+            act=act,
+            projects_root=self.server.projects_root,
+            registry_root=self.server.registry_root,
+        )
         self._json(result)
+
+    def post_qa_tags(self, parsed, query):
+        raw = self._body()
+        payload = json.loads(raw.decode("utf-8"))
+        target_slug = self._project_slug(payload, query)
+        unit_id = str(payload.get("unit_id") or "").strip()
+        version = str(payload.get("version") or "").strip()
+        tags = payload.get("tags") or []
+        if isinstance(tags, str):
+            tags = [t.strip() for t in tags.split(",") if t.strip()]
+        verdict = str(payload.get("verdict") or "pass").strip()
+        note = str(payload.get("note") or "")
+        rec = set_unit_qa_tags(
+            target_slug,
+            unit_id,
+            version,
+            tags,
+            note=note,
+            verdict=verdict,
+            projects_root=self.server.projects_root,
+        )
+        self._json({"status": "updated", "unit_id": unit_id, "record": rec})
 
     def post_lint_video(self, parsed, query):
         raw = self._body(allow_empty=True)
@@ -514,6 +548,7 @@ POST_ROUTES = {
     "/api/upload": WorkbenchHandler.post_upload,
     "/api/upload-markup": WorkbenchHandler.post_upload_markup,
     "/api/review": WorkbenchHandler.post_review,
+    "/api/qa-tags": WorkbenchHandler.post_qa_tags,
     "/api/video-review": WorkbenchHandler.post_video_review,
     "/api/lint": WorkbenchHandler.post_lint,
     "/api/lint-video": WorkbenchHandler.post_lint_video,

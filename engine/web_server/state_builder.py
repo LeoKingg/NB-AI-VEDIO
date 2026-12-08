@@ -38,8 +38,13 @@ def _slot_rank(slot: Any) -> tuple[int, str]:
     return (SLOT_ORDER.get(text, 9), text)
 
 
-def _compute_breathing_warnings(storyboard: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    """Detect runs of >=3 consecutive dialogue shots within each act."""
+def _compute_breathing_warnings(storyboard: list[dict[str, Any]], *, manifest: dict[str, Any] | None = None) -> dict[str, list[dict[str, Any]]]:
+    """Detect runs of >=3 consecutive dialogue shots within each act (suppressed for serial_drama/comic, G3-02)."""
+    proj = (manifest or {}).get("project") or {}
+    if str(proj.get("genre_track") or "boutique_short").strip().lower() == "serial_drama":
+        return {}
+    if str(proj.get("style_mode") or "realistic").strip().lower() == "comic":
+        return {}
     by_act: dict[str, list[dict[str, Any]]] = {}
     seen_shots: set[tuple[str, str]] = set()
     for unit in storyboard:
@@ -279,6 +284,47 @@ def _clip_sort_key(entry: dict[str, Any], script_order: int | None) -> tuple[str
     return (group, 2, 0, name)
 
 
+def _compute_lint_summary_by_act(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """Aggregate real-time unit lint_status across acts & Stage 0 base so single-unit lint never masks failures (G4-07)."""
+    buckets: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for uid, unit in (manifest.get("units") or {}).items():
+        if not isinstance(unit, dict) or uid.startswith("TREAT-"):
+            continue
+        if unit.get("trial_status") in {"archived", "promoted"}:
+            continue
+        layer = str(unit.get("layer") or "shot")
+        if layer in {"entity", "hero"}:
+            act_key = "00_base"
+        else:
+            act_key = normalize_act_id(unit.get("act")) or "01"
+        buckets.setdefault(act_key, []).append((uid, unit))
+
+    result: dict[str, dict[str, Any]] = {}
+    for act_key, items in sorted(buckets.items()):
+        passed_ids = sorted(uid for uid, u in items if u.get("lint_status") == "PASS" and not u.get("dirty"))
+        failed_ids = sorted(uid for uid, u in items if u.get("lint_status") == "FAIL")
+        dirty_ids = sorted(uid for uid, u in items if u.get("dirty"))
+        unlinted_ids = sorted(uid for uid, u in items if u.get("lint_status") not in {"PASS", "FAIL"})
+        if failed_ids:
+            agg_status = "FAIL"
+        elif unlinted_ids or dirty_ids:
+            agg_status = "PENDING"
+        else:
+            agg_status = "PASS"
+        result[act_key] = {
+            "status": agg_status,
+            "total": len(items),
+            "passed": len(passed_ids),
+            "failed": len(failed_ids),
+            "dirty": len(dirty_ids),
+            "unlinted": len(unlinted_ids),
+            "failed_units": failed_ids,
+            "dirty_units": dirty_ids,
+            "unlinted_units": unlinted_ids,
+        }
+    return result
+
+
 def scan_output_videos(
     root: Path,
     inventory: Inventory,
@@ -289,8 +335,12 @@ def scan_output_videos(
     clips_with_keys: list[tuple[tuple[str, int, int, str], dict[str, Any]]] = []
     qa_sheets: list[dict[str, str]] = []
     reviews = video_reviews or {}
+    video_qa_map = (manifest or {}).get("video_qa") or {}
     script_meta = _load_video_script_meta(root, manifest=manifest)
     out_dir = root / "out"
+    for rel_root, (_, _) in sorted(inventory.items()):
+        if rel_root.startswith("exports/") and Path(rel_root).suffix.lower() in IMAGE_EXTS and "_qa" in Path(rel_root).stem.lower():
+            qa_sheets.append({"name": Path(rel_root).name, "file": rel_root})
     if not out_dir.is_dir():
         return {"finals": finals, "clips": [], "qa_sheets": qa_sheets}
     for rel_root, (mtime, size) in sorted(inventory.items()):
@@ -310,6 +360,7 @@ def scan_output_videos(
             if not rev or rev.get("media_version", media_version) != media_version:
                 rev = {"clip_id": clip_id, "status": "pending", "note": ""}
             poster_file = row.get("poster_file") or _resolve_clip_poster(group, path.stem, row.get("first_frame"), root, manifest)
+            qa_rec = video_qa_map.get(clip_id) or video_qa_map.get(path.stem) or None
             entry = {
                 "clip_id": clip_id,
                 "media_version": media_version,
@@ -325,6 +376,7 @@ def scan_output_videos(
                 "last_frame": row.get("last_frame"),
                 "poster_file": poster_file,
                 "review": rev,
+                "qa": qa_rec,
             }
             if len(rel.parts) == 1:
                 finals.append(entry)
@@ -370,8 +422,9 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "phase4_ready": ready,
             "phase4_blockers": blockers,
             "phase4_by_act": by_act,
+            "lint_summary_by_act": _compute_lint_summary_by_act(manifest),
             "storyboard": storyboard,
-            "breathing_warnings": _compute_breathing_warnings(storyboard),
+            "breathing_warnings": _compute_breathing_warnings(storyboard, manifest=manifest),
             "script_pack": read_script_pack(root),
             "moodboard": _media_rows(files, "reference/moodboard", IMAGE_EXTS),
             "contact_sheets": _media_rows(files, "reference/contact", IMAGE_EXTS, "contact_sheet"),
@@ -405,6 +458,7 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "phase4_ready": False,
         "phase4_blockers": [],
         "phase4_by_act": {},
+        "lint_summary_by_act": {},
         "storyboard": [],
         "breathing_warnings": {},
         "script_pack": {"exists": False, "file": "01_script_pack.md", "content": "", "has_body": False},

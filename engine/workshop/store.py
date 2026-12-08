@@ -184,9 +184,9 @@ def save_script_draft_direct(
         if locked and mode != "append_act":
             raise ManifestError("剧本已锁本，请以追加新幕模式提交后续分幕。")
 
-        requires_bp = requires_blueprint_gate(root, state, locked)
+        requires_bp = requires_blueprint_gate(root, state, locked, manifest=manifest)
         staleness = compute_staleness(root, state, current, locked)
-        entry_a_ctx = build_entry_a_context(root, state, current, locked)
+        entry_a_ctx = build_entry_a_context(root, state, current, locked, manifest=manifest)
         if requires_bp and mode != "append_act":
             if entry_a_ctx and entry_a_ctx.get("has_replica_config") and not entry_a_ctx.get("config_confirmed"):
                 raise ManifestError("原创���创必须先由创作者确认改编配置，再生成 Step 3 完整剧本。")
@@ -203,12 +203,15 @@ def save_script_draft_direct(
                 candidate = cleaned + "\n"
         else:
             candidate = cleaned + "\n"
+        proj_cfg = manifest.get("project") or {}
         qa = validate_script_pack(
             candidate,
             mode="adaptation" if (requires_bp and mode != "append_act") else mode,
             target_act=target_act or "02",
             locked_prefix=current if mode == "append_act" else "",
             entry_a_context=entry_a_ctx if mode != "append_act" else None,
+            genre_track=str(proj_cfg.get("genre_track") or "boutique_short"),
+            video_model=str(proj_cfg.get("default_video_model") or "seedance-2.5"),
         )
         if not qa["ok"]:
             missing = "；".join(item["message"] for item in qa["p0"])
@@ -281,18 +284,21 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
                         or (locked and not candidate)
                         or (candidate and draft.get("base_digest") and draft["base_digest"] != text_digest(script_text))):
                     return {"changed": True, "message": "剧本状态已更新，请重新查看后定稿。"}
-                entry_a_ctx = build_entry_a_context(root, state, script_text, locked)
-                if not locked and requires_blueprint_gate(root, state, locked):
+                entry_a_ctx = build_entry_a_context(root, state, script_text, locked, manifest=manifest)
+                if not locked and requires_blueprint_gate(root, state, locked, manifest=manifest):
                     staleness = compute_staleness(root, state, script_text, locked)
                     if not is_outline_confirmed_current(state, staleness):
                         return {"blocked": True, "message": "原创二创必须先确认 Step 2 故事蓝图，不能绕过蓝图直接定稿锁本。"}
                 if candidate:
+                    proj_cfg = manifest.get("project") or {}
                     qa = validate_script_pack(
                         candidate,
                         mode="append_act" if locked else state["brief"]["mode"],
                         target_act=state["brief"]["target_act"],
                         locked_prefix=script_text if locked else "",
                         entry_a_context=entry_a_ctx if not locked else None,
+                        genre_track=str(proj_cfg.get("genre_track") or "boutique_short"),
+                        video_model=str(proj_cfg.get("default_video_model") or "seedance-2.5"),
                     )
                     if not qa["ok"]:
                         return {"blocked": True, "message": "请先补齐候选稿：" + "；".join(i["message"] for i in qa["p0"])}
@@ -314,7 +320,7 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
 
         if action == "set_step":
             step = max(1, min(3, int(payload.get("step") or 1)))
-            if step == 3 and requires_blueprint_gate(root, state, locked):
+            if step == 3 and requires_blueprint_gate(root, state, locked, manifest=manifest):
                 staleness = compute_staleness(root, state, script_text, locked)
                 if not is_outline_confirmed_current(state, staleness):
                     raise ManifestError("原创二创必须先完成并确认 Step 2 故事蓝图，不可直接跳转进入 Step 3 完整剧本。")
@@ -329,7 +335,7 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
                 state["free_reference"] = str(payload.get("reference") or "")
             if payload.get("step"):
                 target_step = max(1, min(3, int(payload["step"])))
-                if target_step == 3 and requires_blueprint_gate(root, state, locked):
+                if target_step == 3 and requires_blueprint_gate(root, state, locked, manifest=manifest):
                     staleness = compute_staleness(root, state, script_text, locked)
                     if not is_outline_confirmed_current(state, staleness):
                         raise ManifestError("原创二创必须先完成并确认 Step 2 故事蓝图，不可直接跳过进入 Step 3。")
@@ -405,8 +411,16 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
             content = payload.get("content")
             if not isinstance(content, str) or not content.strip() or len(content.encode("utf-8")) > MAX_TEXT:
                 raise ManifestError("请填写剧本，单份修改稿最多 192 KB。")
-            entry_a_ctx = build_entry_a_context(root, state, script_text, locked)
-            qa = validate_script_pack(content, mode=state["brief"]["mode"], target_act=state["brief"]["target_act"], entry_a_context=entry_a_ctx)
+            entry_a_ctx = build_entry_a_context(root, state, script_text, locked, manifest=manifest)
+            proj_cfg = manifest.get("project") or {}
+            qa = validate_script_pack(
+                content,
+                mode=state["brief"]["mode"],
+                target_act=state["brief"]["target_act"],
+                entry_a_context=entry_a_ctx,
+                genre_track=str(proj_cfg.get("genre_track") or "boutique_short"),
+                video_model=str(proj_cfg.get("default_video_model") or "seedance-2.5"),
+            )
             version = record_version(root, state, content, source="manual-candidate", summary="手动修改的草稿", qa=qa)
             state["pending_draft"] = {"source": draft.get("source") or "manual-candidate", "draft_id": str(uuid.uuid4()),
                                    "content": content, "scope": draft.get("scope") or "full", "base_digest": text_digest(script_text),
@@ -422,18 +436,21 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
                 raise ManifestError("当前没有可采纳的候选剧本，请刷新后重试。")
             if draft.get("base_digest") and text_digest(script_text) != draft.get("base_digest"):
                 raise ManifestError("当前剧本已被手动���改，请以最新剧本重新生成或手动合并。")
-            if not locked and requires_blueprint_gate(root, state, locked):
+            if not locked and requires_blueprint_gate(root, state, locked, manifest=manifest):
                 staleness = compute_staleness(root, state, script_text, locked)
                 if not is_outline_confirmed_current(state, staleness):
                     raise ManifestError("原创二创必须先确认最新的 Step 2 故事蓝图，才能采纳完整剧本。")
             candidate = str(draft.get("content") or "")
-            entry_a_ctx = build_entry_a_context(root, state, script_text, locked)
+            entry_a_ctx = build_entry_a_context(root, state, script_text, locked, manifest=manifest)
+            proj_cfg = manifest.get("project") or {}
             qa = validate_script_pack(
                 candidate,
                 mode=state["brief"].get("mode", "original"),
                 target_act=state["brief"].get("target_act", "01"),
                 locked_prefix=script_text if locked and state["brief"].get("mode") == "append_act" else "",
                 entry_a_context=entry_a_ctx if not locked else None,
+                genre_track=str(proj_cfg.get("genre_track") or "boutique_short"),
+                video_model=str(proj_cfg.get("default_video_model") or "seedance-2.5"),
             )
             if not qa["ok"]:
                 raise ManifestError("候选稿未通过 P0 必检：" + "；".join(item["message"] for item in qa["p0"]))
@@ -525,7 +542,7 @@ def workshop_action(payload: dict[str, Any], projects_root: Path | None = None) 
                 raise ManifestError("剧本已锁本，已锁前幕受保护；请使用「追加新幕」模式编写后续分幕。")
             if action == "generate_outline" and not brief.get("premise") and not brief.get("reference_file") and not feedback:
                 raise ManifestError("请先填写故事点子/改编前提，或关联已拆解的对标原片。")
-            if action == "generate_script" and requires_blueprint_gate(root, state, locked):
+            if action == "generate_script" and requires_blueprint_gate(root, state, locked, manifest=manifest):
                 staleness = compute_staleness(root, state, script_text, locked)
                 if not is_outline_confirmed_current(state, staleness):
                     raise ManifestError("原创二创必须先确认 Step 2 故事蓝图，才能进入 Step 3 生成完整剧本。")
@@ -556,12 +573,15 @@ def save_manual_script(slug: str, content: str, projects_root: Path | None = Non
             save_manifest(slug, mdata, projects_root)
         ws_state = read_workshop_state(root, mdata, content)
         ws_state["step"] = 3
-        entry_a_ctx = build_entry_a_context(root, ws_state, content, False)
+        entry_a_ctx = build_entry_a_context(root, ws_state, content, False, manifest=mdata)
+        proj_cfg = mdata.get("project") or {}
         qa = validate_script_pack(
             content,
             mode=ws_state["brief"].get("mode", "original"),
             target_act=ws_state["brief"].get("target_act", "01"),
             entry_a_context=entry_a_ctx,
+            genre_track=str(proj_cfg.get("genre_track") or "boutique_short"),
+            video_model=str(proj_cfg.get("default_video_model") or "seedance-2.5"),
         )
         staleness = compute_staleness(root, ws_state, content, False)
         ws_state["script_lineage"] = {

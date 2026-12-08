@@ -62,17 +62,48 @@ def active_replica_context(root: Path) -> dict[str, Any] | None:
     return replica_prompt_context(root)
 
 
-def requires_blueprint_gate(root: Path, state: dict[str, Any], locked: bool) -> bool:
-    """Entry A reskin/adaptation MUST pass Step 2 Story Blueprint confirmation; faithful & free/Entry B are exempt."""
+def _resolve_genre_track(root: Path, manifest: dict[str, Any] | None = None) -> str:
+    if isinstance(manifest, dict):
+        return str((manifest.get("project") or {}).get("genre_track") or "boutique_short").strip().lower()
+    mpath = root / "manifest.json"
+    if mpath.is_file():
+        try:
+            raw = json.loads(mpath.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                return str((raw.get("project") or {}).get("genre_track") or "boutique_short").strip().lower()
+        except (OSError, json.JSONDecodeError):
+            pass
+    return "boutique_short"
+
+
+def requires_blueprint_gate(
+    root: Path,
+    state: dict[str, Any],
+    locked: bool,
+    *,
+    manifest: dict[str, Any] | None = None,
+) -> bool:
+    """Genre-routed blueprint gate (G1-S2): serial/multi-act or explicit blueprint requires Step 2;
+    1-3 min single-episode boutique_short reskin skips Step 2 directly to Step 3 screenplay.
+    """
     if locked:
         return False
     brief = state.get("brief") or {}
-    if brief.get("mode") == "adaptation":
+    if brief.get("require_blueprint") is True:
         return True
+    genre_track = _resolve_genre_track(root, manifest)
+    try:
+        planned_acts = int(brief.get("planned_acts") or 1)
+    except (TypeError, ValueError):
+        planned_acts = 1
+    if brief.get("skip_blueprint") is True and genre_track != "serial_drama" and planned_acts <= 1:
+        return False
+
     rep = active_replica_context(root)
-    if rep and rep.get("enabled") and rep.get("profile") == "reskin":
-        return True
-    return False
+    is_reskin = (brief.get("mode") == "adaptation") or bool(rep and rep.get("enabled") and rep.get("profile") == "reskin")
+    if not is_reskin:
+        return False
+    return genre_track == "serial_drama" or planned_acts >= 2
 
 
 def compute_staleness(
@@ -176,10 +207,13 @@ def build_entry_a_context(
     state: dict[str, Any],
     script_text: str,
     locked: bool,
+    *,
+    manifest: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     rep = active_replica_context(root)
     brief = state.get("brief") or {}
-    requires_bp = requires_blueprint_gate(root, state, locked)
+    is_reskin = (brief.get("mode") == "adaptation") or bool(rep and rep.get("enabled") and rep.get("profile") == "reskin")
+    requires_bp = requires_blueprint_gate(root, state, locked, manifest=manifest)
     if not requires_bp and not (rep and rep.get("enabled")) and brief.get("mode") != "adaptation":
         return None
     staleness = compute_staleness(root, state, script_text, locked)
@@ -188,6 +222,7 @@ def build_entry_a_context(
     return {
         "active": True,
         "requires_blueprint_gate": requires_bp,
+        "blueprint_skipped_reason": "single_ep_short_adaptation" if (is_reskin and not requires_bp and not locked) else "",
         "profile": (rep or {}).get("profile") or ("reskin" if brief.get("mode") == "adaptation" else "original"),
         "has_replica_config": bool(rep and rep.get("enabled")),
         "config_confirmed": bool((rep or {}).get("is_confirmed_current")) if (rep and rep.get("enabled")) else True,

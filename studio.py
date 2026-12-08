@@ -14,6 +14,7 @@ from engine.ingest import attach_markup, scan_inbox
 from engine.manifest import (
     ManifestError,
     archive_trial_act,
+    build_project_macros,
     inherit_visual_base,
     init_project,
     load_manifest,
@@ -26,7 +27,9 @@ from engine.manifest import (
     promote_trial_unit,
     resolve_approved_unit_file,
     save_manifest,
+    save_video_qa,
     set_review,
+    set_unit_qa_tags,
     set_video_blind_audit,
     set_video_review,
     sync_units,
@@ -36,6 +39,7 @@ from engine.manifest import (
 from engine.parser import ParseError, parse_document
 from engine.post_assembly import assemble_episode
 from engine.qa_visual import build_qa_sheet, build_video_qa_sheet, inspect_video_clip
+from engine.video_linter import scaffold_video_script
 from engine.reference_breakdown import save_breakdown
 from engine.reference_replica import create_replica, get_replica, save_linkage_review
 from engine.registry import RegistryError, freshness_issues
@@ -104,14 +108,16 @@ def command_qa_sheet(args) -> None:
         tile_w = args.tile_w if args.tile_w is not None else int(spec.get("tile_w") or 900)
         tile_h = args.tile_h if args.tile_h is not None else int(spec.get("tile_h") or 506)
         grid_overlay = not bool(args.no_grid) and bool(spec.get("grid_overlay", True))
+        mode = getattr(args, "mode", None) or str(spec.get("mode") or "auto")
     else:
         if not args.out or not args.images:
             raise ValueError("qa-sheet requires either --spec <json> or both --out and --images")
         labels = list(args.labels or [])
         tiles = []
+        mode = getattr(args, "mode", None) or "auto"
         for idx, img_path in enumerate(args.images):
             label = labels[idx] if idx < len(labels) else Path(img_path).name
-            if args.base:
+            if args.base and mode != "side_by_side":
                 if not args.overlay_only:
                     tiles.append({"path": img_path, "label": label})
                 tiles.append(
@@ -139,6 +145,7 @@ def command_qa_sheet(args) -> None:
         tile_w=tile_w,
         tile_h=tile_h,
         grid_overlay=grid_overlay,
+        mode=mode,
     )
     emit(result, bool(args.json))
 
@@ -185,7 +192,8 @@ def command_entity(args) -> None:
 
 
 def command_sync(args) -> None:
-    units, arcs, entities = parse_document(Path(args.file))
+    manifest = load_manifest(args.slug)
+    units, arcs, entities = parse_document(Path(args.file), extra_macros=build_project_macros(manifest))
     data = sync_units(
         args.slug,
         units,
@@ -206,7 +214,15 @@ def command_sync(args) -> None:
 
 
 def command_lint(args) -> None:
-    result = run_and_persist_lint(args.slug, mode=args.mode, file=args.file, unit_id=args.unit, layer=args.layer)
+    result = run_and_persist_lint(
+        args.slug,
+        mode=args.mode,
+        file=args.file,
+        unit_id=args.unit,
+        layer=args.layer,
+        light=bool(getattr(args, "light", False)),
+        act=getattr(args, "act", None),
+    )
     emit(result, args.json)
     if result["status"] != "PASS":
         raise SystemExit(1)
@@ -425,11 +441,43 @@ def command_extract_voice(args) -> None:
 
 def command_inspect_video(args) -> None:
     root = project_dir(args.slug)
-    clip_path = sandbox_path(root, args.clip.replace("\\", "/"))
-    res = inspect_video_clip(clip_path, expected_dur=args.expected_dur, expect_dialogue=bool(args.expect_dialogue))
-    if args.qa_out:
-        qa_path = sandbox_path(root, args.qa_out.replace("\\", "/"))
-        res["qa_sheet"] = build_video_qa_sheet(clip_path, qa_path, frames=args.frames)
+    rel_clip = args.clip.replace("\\", "/")
+    clip_path = sandbox_path(root, rel_clip)
+    res = inspect_video_clip(
+        clip_path,
+        expected_dur=args.expected_dur,
+        expect_dialogue=bool(args.expect_dialogue),
+        shot_type=getattr(args, "shot_type", "normal"),
+        allow_black_end=bool(getattr(args, "allow_black_end", False)),
+    )
+    qa_sheet_rel: str | None = None
+    qa_target = args.qa_out
+    if not qa_target and getattr(args, "with_sheet", False):
+        qa_target = f"{clip_path.parent.relative_to(root).as_posix()}/{clip_path.stem}_qa.jpg"
+    if qa_target:
+        qa_path = sandbox_path(root, qa_target.replace("\\", "/"))
+        clip_label = f"{clip_path.parent.name}/{clip_path.stem}" if clip_path.parent != root else clip_path.stem
+        res["qa_sheet"] = build_video_qa_sheet(clip_path, qa_path, frames=args.frames, clip_label=clip_label)
+        if qa_path.is_file():
+            qa_sheet_rel = qa_path.relative_to(root).as_posix()
+    if not getattr(args, "no_persist", False):
+        if rel_clip.startswith("out/"):
+            sub = rel_clip[len("out/"):]
+            clip_id = str(Path(sub).with_suffix("")).replace("\\", "/")
+        else:
+            clip_id = clip_path.stem
+        res["persisted"] = save_video_qa(args.slug, clip_id, res, qa_sheet=qa_sheet_rel)
+    emit(res, bool(args.json))
+
+
+def command_qa_tag(args) -> None:
+    tags = [t.strip() for t in str(args.tags or "").split(",") if t.strip()]
+    rec = set_unit_qa_tags(args.slug, args.unit_id, args.version, tags, note=args.note or "", verdict=args.verdict)
+    emit({"status": "updated", "unit_id": args.unit_id, "record": rec}, True)
+
+
+def command_scaffold_video(args) -> None:
+    res = scaffold_video_script(args.slug, act=args.act, model_id=args.model, overwrite=bool(args.overwrite))
     emit(res, bool(args.json))
 
 
@@ -532,6 +580,7 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--tile-w", type=int, default=None, help="tile width in pixels (default 900)")
     item.add_argument("--tile-h", type=int, default=None, help="tile height in pixels (default 506)")
     item.add_argument("--no-grid", action="store_true", help="disable 4x4 cyan alignment grid on overlay tiles")
+    item.add_argument("--mode", default="auto", choices=["auto", "overlay", "side_by_side"], help="explicitly select 50%% overlay or pure side-by-side contact sheet")
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_qa_sheet)
 
@@ -569,6 +618,8 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--mode", default="ready", choices=["ready", "plan"])
     item.add_argument("--layer", choices=["entity", "hero", "shot"])
     item.add_argument("--unit", help="lint only a specific unit ID")
+    item.add_argument("--light", action="store_true", help="run 1-min zero-credit light cross-shot hard scan")
+    item.add_argument("--act", default=None, help="optional act filter for --light scan")
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_lint)
 
@@ -745,8 +796,29 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--frames", type=int, default=6)
     item.add_argument("--expected-dur", type=float, default=None)
     item.add_argument("--expect-dialogue", action="store_true")
+    item.add_argument("--shot-type", default="normal", choices=["normal", "noir_dark", "static_reaction"])
+    item.add_argument("--allow-black-end", action="store_true")
+    item.add_argument("--with-sheet", action="store_true", help="auto-save 6-frame labeled video QA sheet beside the clip")
+    item.add_argument("--no-persist", action="store_true")
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_inspect_video)
+
+    item = sub.add_parser("qa-tag", help="persist Pixel QA tags and verdict onto a specific unit version")
+    item.add_argument("slug")
+    item.add_argument("unit_id")
+    item.add_argument("--version", required=True)
+    item.add_argument("--verdict", default="pass", choices=["pass", "warn", "fail"])
+    item.add_argument("--tags", default="", help="comma-separated defect/QA tags")
+    item.add_argument("--note", default="")
+    item.set_defaults(func=command_qa_tag)
+
+    item = sub.add_parser("scaffold-video", help="auto-generate Stage-4 shots/EXX.md skeleton from Stage-1 units & Gate-2 voices")
+    item.add_argument("slug")
+    item.add_argument("--act", default="01")
+    item.add_argument("--model", default=None)
+    item.add_argument("--overwrite", action="store_true")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_scaffold_video)
 
     item = sub.add_parser("assemble", help="assemble playable master MP4 + SRT + Jianying VIP spotting sheet + draft")
     item.add_argument("slug")

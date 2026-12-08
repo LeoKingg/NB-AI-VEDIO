@@ -30,10 +30,13 @@ ENTRY_A_SEMANTIC_DIMENSIONS: list[dict[str, str]] = [
     {"id": "character_motivation", "label": "角色行为是否符合其身份、关系及动机"},
     {"id": "plot_causality", "label": "关键事件、信息揭示、反转及结局是否因果自洽"},
     {"id": "original_expression", "label": "新故事是否具备独立的情节、对白及表达"},
-    {"id": "config_adherence", "label": "是否遵守创作者已经确认的改编配置"},
-    {"id": "ai_producibility", "label": "是否符合 AI 制片能力及制作成本要求"},
-    {"id": "platform_fit", "label": "故事时长、对白密度和动作表达是否适配目标平台"},
+    {"id": "config_adherence", "label": "是否遵守创作者已经确认的改编配置与联动关系"},
+    {"id": "ai_producibility", "label": "是否符合 AI 制片能力、对白字数与高危动作要求"},
+    {"id": "platform_fit", "label": "故事时长、节奏切分与平台画幅表达是否适配"},
 ]
+
+# G1-04: unified pre-lock comprehensive check covers both adaptation linkage & screenplay quality in 1 pass.
+UNIFIED_PRELOCK_REVIEW_MODE = "unified_prelock_v2"
 
 
 MECHANICAL_CHECK_DISCLAIMER = (

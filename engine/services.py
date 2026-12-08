@@ -9,12 +9,13 @@ from .adaptation_config import (
 )
 from .storage import MANIFEST_LOCK, ManifestError, project_dir
 from .parser import parse_document
-from .project_state import load_manifest, save_manifest, sync_units
+from .project_state import build_project_macros, load_manifest, save_manifest, sync_units
 from .breakdown import load_breakdown
 from .workshop import (
     lock_project_script, read_workshop_script, read_workshop_state, save_manual_script, save_workshop_state,
 )
-from .linter import lint_manifest, summary
+from .workshop.staleness import requires_blueprint_gate
+from .linter import light_cross_shot_scan, lint_manifest, summary
 from .video_linter import lint_video_file
 
 
@@ -133,17 +134,25 @@ def replica_action(payload: dict[str, Any], projects_root: Path | None = None, r
             if want_confirm and profile == "reskin":
                 current = read_workshop_script(root)
                 state = read_workshop_state(root, manifest, current)
-                _sync_workshop_brief_from_replica(state, breakdown, replica, target_step=2)
+                needs_bp = requires_blueprint_gate(root, state, bool((manifest.get("project") or {}).get("script_locked")), manifest=manifest)
+                next_step = 2 if needs_bp else 3
+                _sync_workshop_brief_from_replica(state, breakdown, replica, target_step=next_step)
                 save_workshop_state(root, state)
+            else:
+                next_step = None
             return {
                 "status": "confirmed" if replica.get("creator_confirmed") else "configured",
                 "replica": replica,
-                "next_step": 2 if (want_confirm and profile == "reskin") else None,
+                "next_step": next_step,
                 "handoff_prompt": replica["handoff_prompt"],
                 "message": (
                     "改编配置已确认并进入 Step 2 故事蓝图，请先审核蓝图再生成剧本。"
-                    if (want_confirm and profile == "reskin")
-                    else ("复刻配置已确认。" if replica.get("creator_confirmed") else "配置已保存（待确认）。")
+                    if next_step == 2
+                    else (
+                        "单集短片改编配置已确认，按体裁规则跳过独立故事蓝图，直进 Step 3 完整剧本。"
+                        if next_step == 3
+                        else ("复刻配置已确认。" if replica.get("creator_confirmed") else "配置已保存（待确认）。")
+                    )
                 ),
             }
 
@@ -181,10 +190,16 @@ def replica_action(payload: dict[str, Any], projects_root: Path | None = None, r
             )
             current = read_workshop_script(root)
             state = read_workshop_state(root, manifest, current)
-            # CRITICAL ROUTE SPLIT:
+            # Route split (G1-S2):
             # - faithful: fast-track directly to Step 3 screenplay
-            # - reskin / adaptation: MUST route to Step 2 story blueprint (never bypass to Step 3!)
-            target_step = 3 if profile == "faithful" else 2
+            # - reskin / adaptation on serial_drama or multi-act: MUST route to Step 2 story blueprint
+            # - reskin / adaptation on 1-ep boutique_short: skips independent blueprint directly to Step 3
+            if profile == "faithful":
+                target_step = 3
+            else:
+                _sync_workshop_brief_from_replica(state, breakdown, replica, target_step=2)
+                needs_bp = requires_blueprint_gate(root, state, bool((manifest.get("project") or {}).get("script_locked")), manifest=manifest)
+                target_step = 2 if needs_bp else 3
             _sync_workshop_brief_from_replica(state, breakdown, replica, target_step=target_step)
             save_workshop_state(root, state)
             return {
@@ -195,21 +210,27 @@ def replica_action(payload: dict[str, Any], projects_root: Path | None = None, r
                 "handoff_prompt": replica["handoff_prompt"],
                 "message": (
                     "改编配置已确认并切入 Step 2 故事蓝图。请先由 AI 助手起草并经你确认故事蓝图后，再生成完整剧本。"
-                    if profile == "reskin"
-                    else "原味复刻要求已保存。复制指令贴给当前对话里的 AI 助手，剧本写好后会自动同步。"
+                    if target_step == 2
+                    else (
+                        "单集短片改编配置已确认，跳过独立故事蓝图直进 Step 3 完整剧本。复制指令给对话 AI 即可成稿。"
+                        if profile == "reskin"
+                        else "原味复刻要求已保存。复制指令贴给当前对话里的 AI 助手，剧本写好后会自动同步。"
+                    )
                 ),
             }
 
     raise ManifestError("不支持的原片复刻/改编操作。")
 
 
-def run_and_persist_lint(slug, *, mode="ready", file=None, unit_id=None, layer=None, projects_root=None, registry_root=None):
+def run_and_persist_lint(slug, *, mode="ready", file=None, unit_id=None, layer=None, light=False, act=None, projects_root=None, registry_root=None):
     with MANIFEST_LOCK:
         data = load_manifest(slug, projects_root)
+        if light:
+            return light_cross_shot_scan(data, act=act)
         # Plan mode is strictly memory-read-only: never mutates manifest.json or syncs units onto disk.
         persist = mode == "ready"
         if file:
-            units, arcs, entities = parse_document(Path(file))
+            units, arcs, entities = parse_document(Path(file), extra_macros=build_project_macros(data))
             if persist and data["project"].get("script_locked"):
                 data = sync_units(slug, units, arcs, entities=entities, projects_root=projects_root)
             else:
@@ -244,10 +265,23 @@ def run_and_persist_lint(slug, *, mode="ready", file=None, unit_id=None, layer=N
             has_global_p0 = any(finding.level == "P0" and not finding.unit_id for finding in findings)
             p0_by_unit = {finding.unit_id for finding in findings if finding.level == "P0" and finding.unit_id}
             target_ids = selected_ids if selected_ids is not None else set(data.get("units", {}).keys())
-            for unit_id in target_ids:
-                if unit_id in data.get("units", {}):
-                    data["units"][unit_id]["lint_status"] = "FAIL" if (has_global_p0 or unit_id in p0_by_unit) else "PASS"
-            data["last_lint"] = {"mode": mode, **result}
+            for uid_key in target_ids:
+                if uid_key in data.get("units", {}):
+                    data["units"][uid_key]["lint_status"] = "FAIL" if (has_global_p0 or uid_key in p0_by_unit) else "PASS"
+
+            # G4-07: single-unit lint MUST NOT overwrite project/act-level last_lint as PASS if other units failed.
+            all_units = data.get("units") or {}
+            failed_units = sorted(u_k for u_k, u_v in all_units.items() if u_v.get("lint_status") == "FAIL")
+            unlinted_units = sorted(u_k for u_k, u_v in all_units.items() if u_v.get("lint_status") not in {"PASS", "FAIL"})
+            effective_status = "FAIL" if (result["status"] == "FAIL" or failed_units) else "PASS"
+            data["last_lint"] = {
+                "mode": mode,
+                **result,
+                "status": effective_status,
+                "scoped_unit": unit_id,
+                "failed_units": failed_units,
+                "unlinted_units": unlinted_units,
+            }
             save_manifest(slug, data, projects_root)
         return result
 

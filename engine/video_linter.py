@@ -5,14 +5,16 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-from .linter import BRACE_TOKEN_RE, Finding, observation_preflight_findings, summary
+from .linter import BRACE_TOKEN_RE, Finding, _shot_sort_key, observation_preflight_findings, summary
 from .project_state import (
     find_unit_by_approved_file,
+    load_manifest,
     normalize_act_id,
     phase4_status,
     resolve_approved_unit_file,
 )
 from .registry import REGISTRY_ROOT, RegistryError, load_models, validate_model_patterns
+from .storage import ManifestError, project_dir, sandbox_path
 
 
 SECTION_HEAD_RE = re.compile(r"^##\s+([A-Za-z0-9_.-]+)\s*$", re.MULTILINE)
@@ -26,7 +28,9 @@ STYLE_LINE_RE = re.compile(r"^基础视觉风格：\s*(.+?)\s*$", re.MULTILINE)
 SHOT_DUR_RE = re.compile(r"(?:分镜|镜头)\s*\d+\s*[:：|｜]\s*(\d+(?:\.\d+)?)\s*秒")
 SHOT_INDEX_RE = re.compile(r"(?:分镜|镜头|Shot)\s*\d+", re.IGNORECASE)
 TAIL_LINE_RE = re.compile(r"(?:^|[。；])\s*(声音只有[^\n]+不要生成\s*BGM[^\n]*)$", re.MULTILINE)
-SIGNAGE_QUOTE_RE = re.compile(r'(?:写着|标牌|招牌|字样|印着|刻着|门牌)\s*["“][^"”]+["”]')
+SIGNAGE_QUOTE_RE = re.compile(
+    r'(?:写着|写有|标牌|招牌|字样|印着|刻着|门牌|书名|封面|标题|屏幕|手机显示|微信|消息|弹窗|弹出|显示|聊天框|横幅|海报|匾额|字幕|笔记|便签|账本|纸条|信封|收据|霓虹灯|LED|公告|告示|提示框|贴着|挂着|亮着)\s*[:：]?\s*["“《][^"”》]+["”》]'
+)
 QUOTED_DIALOGUE_RE = re.compile(r'["“]([^"”]+)["”]')
 BRACED_DIALOGUE_RE = re.compile(r"(?<!\{)\{([^{}]+)\}(?!\})")
 CJK_CHAR_RE = re.compile(r"[\u4e00-\u9fff0-9A-Za-z]")
@@ -35,6 +39,7 @@ LIPSYNC_RE = re.compile(
     r"(?:嘴唇[^，。；\n]{0,14}(?:一开一合|开合|张合|微动说话|吐字)"
     r"|口型[^，。；\n]{0,8}(?:清晰|同步|匹配|对齐|自然)"
     r"|一开一合"
+    r"|(?:开口说|轻声说|低声说|沉声说|缓声说|冷声说|沙哑地说|急促地说|脱口而出|开口道|自然说话|吐字清晰|语速平稳地说|自然开口)"
     r"|画外音"
     r"|画外[^，。；\n]{0,8}(?:说|独白|声)"
     r"|V\.O\.)"
@@ -453,7 +458,12 @@ def lint_video_text(
         else {str(k): int(v) for k, v in (caps.get("max_refs_by_type") or {}).items()}
     )
 
-    locked_style = str((manifest or {}).get("project", {}).get("fixed_style_sentence") or "").strip()
+    style_layers = (manifest or {}).get("project", {}).get("style_layers") or {}
+    locked_style = str(
+        style_layers.get("base_imaging_zh")
+        or (manifest or {}).get("project", {}).get("fixed_style_sentence")
+        or ""
+    ).strip()
     baseline_style = locked_style
     segment_stats: list[dict[str, Any]] = []
 
@@ -469,14 +479,14 @@ def lint_video_text(
         has_dialogue = bool(dialogues)
         is_edit_task = bool(EDIT_INTENT_RE.search(body_no_dialogue))
 
-        # 1. Style consistency (anchored to manifest project.fixed_style_sentence when set)
+        # 1. Style consistency (anchored to Gate-2 Layer-1 base_imaging_zh or fixed_style_sentence; allows Layer-2 mood suffix)
         style = seg["style"]
         if not style:
             findings.append(Finding("P0", "VID-STYLE-MISSING", "缺少「基础视觉风格：」固定风格句", sid))
         elif not baseline_style:
             baseline_style = style
-        elif style != baseline_style:
-            src_lbl = "剧本包锁定的全片固定风格句" if locked_style else "首段固定视觉风格句"
+        elif style != baseline_style and not style.startswith(baseline_style):
+            src_lbl = "闸 2 锁定的第 1 层底层成像锁" if locked_style else "首段固定视觉风格句"
             findings.append(Finding("P0", "VID-STYLE-DRIFT", f"固定视觉风格句与{src_lbl}不一致，严禁同义改写", sid))
 
         # 2. First-frame / last-frame vs --ref / {{alias}} exclusivity & approval checks
@@ -695,9 +705,9 @@ def lint_video_text(
             if supports_timestamps is False:
                 findings.append(
                     Finding(
-                        "P1",
+                        "P0",
                         "VID-20-TIMESTAMP",
-                        f"{chosen_model} 不响应精确时间戳（如 0s-3s），请改用镜头序号（镜头1/镜头2）让模型自然控节奏",
+                        f"{chosen_model} 不支持精确时间戳（如 0s-3s），请改用镜头序号（镜头1/镜头2）让模型自然控节奏",
                         sid,
                     )
                 )
@@ -812,26 +822,75 @@ def lint_video_text(
 
         if has_dialogue and manifest is not None:
             actors_bucket = (manifest.get("entities") or {}).get("actors") or {}
-            has_tone_notes = any(
-                isinstance(ent, dict)
-                and bool(
-                    str(
-                        ent.get("tone_notes")
-                        or ((ent.get("voice_profile") or {}).get("tone_notes") if isinstance(ent.get("voice_profile"), dict) else "")
-                        or ""
-                    ).strip()
+            # G5-06: identify actual speaking actors in this segment rather than scanning unrelated actors.
+            tbl_dlg = str((table or {}).get("dialogue") or "")
+            matched_speakers: list[tuple[str, dict[str, Any]]] = []
+            for aid, ent in actors_bucket.items():
+                if not isinstance(ent, dict):
+                    continue
+                aname = str(ent.get("name") or "").strip()
+                if not aname:
+                    continue
+                speaks_in_table = bool(re.search(rf"(?:^|[；;/\n])\s*{re.escape(aname)}\s*[:：]", tbl_dlg))
+                speaks_in_body = bool(re.search(rf"{re.escape(aname)}[^\n。；]{{0,24}}(?:说|道|喊|问|低声|轻声|沉声|脱口|[\"“{{])", body_no_tail))
+                if speaks_in_table or speaks_in_body:
+                    matched_speakers.append((aid, ent))
+
+            mounted_audio_targets: list[str] = []
+            if binding and binding.get("has_ref"):
+                for item in binding.get("refs") or []:
+                    if item.get("media_type") == "audio":
+                        mounted_audio_targets.append(str(item.get("target") or "").replace("\\", "/"))
+
+            if matched_speakers:
+                for aid, ent in matched_speakers:
+                    aname = str(ent.get("name") or aid)
+                    vp = ent.get("voice_profile") if isinstance(ent.get("voice_profile"), dict) else {}
+                    tone = str(ent.get("tone_notes") or vp.get("tone_notes") or "").strip()
+                    if tone:
+                        tone_parts = [p.strip() for p in re.split(r"[；;、，,\s]+", tone) if len(p.strip()) >= 2]
+                        has_tone_match = bool(VOICE_TONE_HINT_RE.search(body_no_dialogue)) or any(p in body_no_dialogue for p in tone_parts)
+                        if not has_tone_match:
+                            findings.append(
+                                Finding(
+                                    "P1",
+                                    "VID-VOICE-TONE-MISSING",
+                                    f"本段说话人 {aname}（{aid}）已定义声线锚（{tone}），但提示词未描写音色/声线质感，易触发声纹随机漂移",
+                                    sid,
+                                )
+                            )
+                    ref_audio = str(ent.get("ref_audio_path") or vp.get("ref_audio_path") or "").strip().replace("\\", "/")
+                    if ref_audio:
+                        audio_mounted = any(
+                            ref_audio in tgt or Path(ref_audio).name == Path(tgt.removeprefix("file:")).name
+                            for tgt in mounted_audio_targets
+                        )
+                        if not audio_mounted:
+                            is_m2v = bool(binding and binding.get("has_ref"))
+                            lvl = "P0" if is_m2v else "P1"
+                            findings.append(
+                                Finding(
+                                    lvl,
+                                    "VID-SPEAKER-DRY-AUDIO-MISSING",
+                                    f"本段说话人 {aname}（{aid}）已建有参考干声 `{ref_audio}`，{'m2v 模式必须在 `--ref` 挂载该干声' if is_m2v else '首尾帧模式无法挂载干声，请特别确认文字声线锚写实充分或评估改走 m2v 挂载干声'}",
+                                    sid,
+                                )
+                            )
+            else:
+                has_any_tone = any(
+                    isinstance(ent, dict)
+                    and bool(str(ent.get("tone_notes") or ((ent.get("voice_profile") or {}).get("tone_notes") if isinstance(ent.get("voice_profile"), dict) else "") or "").strip())
+                    for ent in actors_bucket.values()
                 )
-                for ent in actors_bucket.values()
-            )
-            if has_tone_notes and not VOICE_TONE_HINT_RE.search(body_no_dialogue):
-                findings.append(
-                    Finding(
-                        "P1",
-                        "VID-VOICE-TONE-MISSING",
-                        "剧本/实体已定义角色 tone_notes 声线锚，但本段对白未描述音色/声线质感（如低哑女声/偏薄年轻男声/软糯童声），易触发声纹随机漂移",
-                        sid,
+                if has_any_tone and not VOICE_TONE_HINT_RE.search(body_no_dialogue):
+                    findings.append(
+                        Finding(
+                            "P1",
+                            "VID-VOICE-TONE-MISSING",
+                            "剧本/实体已定义角色 tone_notes 声线锚，但本段对白未描述音色/声线质感（如低哑女声/偏薄年轻男声/软糯童声），易触发声纹随机漂移",
+                            sid,
+                        )
                     )
-                )
 
         if has_dialogue:
             actor_ref_cnt = sum(
@@ -902,3 +961,228 @@ def lint_video_file(
         else str(path)
     )
     return result
+
+
+def scaffold_video_script(
+    slug: str,
+    act: str = "01",
+    *,
+    model_id: str | None = None,
+    output_path: Path | None = None,
+    overwrite: bool = False,
+    projects_root: Path | None = None,
+    registry_root: Path | None = None,
+) -> dict[str, Any]:
+    """Auto-generate Stage-4 shots/E{act}.md skeleton from Stage-1 units, pack_group, frames & speaker anchors (G5-06)."""
+    data = load_manifest(slug, projects_root)
+    root = project_dir(slug, projects_root)
+    norm_act = normalize_act_id(act) or "01"
+    proj = data.get("project") or {}
+    chosen_model = str(model_id or proj.get("default_video_model") or "seedance-2.5").strip()
+    models = load_models(registry_root or REGISTRY_ROOT)
+    card = models.get(chosen_model) or {}
+    caps = card.get("capabilities") or {}
+    dur_min = int(caps.get("duration_min", 4) or 4)
+    dur_max = int(caps.get("duration_max", 30 if "2.5" in chosen_model else 15) or 15)
+    supports_ts = bool(caps.get("supports_timestamps", True))
+
+    style_layers = proj.get("style_layers") if isinstance(proj.get("style_layers"), dict) else {}
+    base_style = str(style_layers.get("base_imaging_zh") or proj.get("fixed_style_sentence") or "真人实拍写实电影质感").strip()
+    actors_bucket = (data.get("entities") or {}).get("actors") or {}
+    units_map = data.get("units") or {}
+
+    act_shots: list[tuple[str, dict[str, Any]]] = []
+    for uid, u in units_map.items():
+        if u.get("layer") != "shot":
+            continue
+        if u.get("trial_status") in {"archived", "promoted"}:
+            continue
+        if (normalize_act_id(u.get("act")) or "01") != norm_act:
+            continue
+        act_shots.append((uid, u))
+    if not act_shots:
+        raise ManifestError(f"第 {norm_act} 幕尚无任何分镜单元，无法生成 Stage 4 视频骨架")
+    act_shots.sort(key=_shot_sort_key)
+
+    # Group by Stage-1 pack_group (preserving chronological order); ungrouped shots stand alone per shot_id.
+    grouped: list[tuple[str, list[tuple[str, dict[str, Any]]]]] = []
+    group_index: dict[str, int] = {}
+    for uid, u in act_shots:
+        pg = str(u.get("pack_group") or "").strip()
+        raw_sid = str(u.get("shot_id") or uid).strip()
+        key = pg or f"SHOT::{raw_sid}"
+        if key not in group_index:
+            group_index[key] = len(grouped)
+            grouped.append((key, []))
+        grouped[group_index[key]][1].append((uid, u))
+
+    table_rows: list[str] = []
+    ref_lines: list[str] = []
+    sections: list[str] = []
+    generated_segments: list[dict[str, Any]] = []
+
+    for seg_idx, (gkey, items) in enumerate(grouped, start=1):
+        seg_id = gkey if not gkey.startswith("SHOT::") else f"S{seg_idx:02d}"
+        by_shot: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+        for uid, u in items:
+            by_shot.setdefault(str(u.get("shot_id") or uid), []).append((uid, u))
+        shot_groups = list(by_shot.values())
+        is_packed = len(shot_groups) >= 2
+
+        start_units = [uid for uid, u in items if str(u.get("keyframe_slot") or "start").lower() == "start"]
+        end_units = [uid for uid, u in items if str(u.get("keyframe_slot") or "").lower() == "end"]
+        first_uid = start_units[0] if start_units else items[0][0]
+        last_uid = end_units[-1] if (end_units and not is_packed) else None
+
+        # Collect speaker anchors & dry audios for shots in this segment
+        speaker_names: list[str] = []
+        speaker_notes: list[str] = []
+        speaker_audios: list[tuple[str, str]] = []
+        dialogues_raw: list[str] = []
+        shot_durs: list[int] = []
+        moves: list[str] = []
+        mouth_flags: list[str] = []
+
+        for grp in shot_groups:
+            main_u = grp[0][1]
+            raw_d = float(main_u.get("est_duration_sec") or 4.0)
+            shot_durs.append(max(2, int(round(raw_d))))
+            mv = str(main_u.get("planned_camera_move") or "固定").strip()
+            if mv not in moves:
+                moves.append(mv)
+            spk_id = str(main_u.get("speaker_id") or "").strip()
+            dlg = str(main_u.get("dialogue_excerpt") or "").strip()
+            mv_vis = main_u.get("mouth_visible")
+            if dlg and dlg not in {"无", "none", "None", "-"}:
+                ent = actors_bucket.get(spk_id) if spk_id else None
+                sname = str((ent or {}).get("name") or spk_id or "角色").strip()
+                if sname not in speaker_names:
+                    speaker_names.append(sname)
+                if isinstance(ent, dict):
+                    vp = ent.get("voice_profile") if isinstance(ent.get("voice_profile"), dict) else {}
+                    tone = str(ent.get("tone_notes") or vp.get("tone_notes") or "").strip()
+                    if tone and f"{sname}:{tone}" not in speaker_notes:
+                        speaker_notes.append(f"{sname}({tone})")
+                    ra = str(ent.get("ref_audio_path") or vp.get("ref_audio_path") or "").strip().replace("\\", "/")
+                    if ra and (sname, ra) not in speaker_audios:
+                        speaker_audios.append((sname, ra))
+                is_offscreen = mv_vis is False
+                mouth_flags.append("画外音" if is_offscreen else "出镜开口")
+                dialogues_raw.append(f'{sname}："{dlg}"' if "：" not in dlg and ":" not in dlg else dlg)
+
+        total_dur = max(dur_min, min(dur_max, sum(shot_durs) if shot_durs else dur_min))
+        has_dlg = bool(dialogues_raw)
+        use_m2v = is_packed or bool(speaker_audios)
+
+        if use_m2v:
+            ref_parts = [f"--ref 首帧=unit:{first_uid}"]
+            for s_idx, (sname, ra) in enumerate(speaker_audios, start=1):
+                ref_parts.append(f"--ref 音{s_idx}_{sname}=file:{ra}")
+            ref_lines.append(f"{seg_id}: {' '.join(ref_parts)}")
+        else:
+            fl_parts = [f"first-frame=unit:{first_uid}"]
+            if last_uid:
+                fl_parts.append(f"last-frame=unit:{last_uid}")
+            ref_lines.append(f"{seg_id}: {' '.join(fl_parts)}")
+
+        chars_cell = "、".join(speaker_names) if speaker_names else "无人"
+        dlg_cell = " / ".join(dialogues_raw) if dialogues_raw else "无"
+        func_cell = "连拍装箱" if is_packed else ("对白" if has_dlg else "空镜")
+        table_rows.append(f"| {seg_id} | {total_dur}s | {func_cell} | {'→'.join(moves)} | {chars_cell} | 主场景 | {dlg_cell} |")
+
+        body_lines = [
+            f"## {seg_id}",
+            "",
+            f"基础视觉风格：{base_style}",
+            "",
+            "画面具体需要展示的内容：",
+        ]
+        if use_m2v:
+            body_lines.append("以{{首帧}}为组合首帧基准。")
+
+        # Build per-shot beat clauses
+        elapsed = 0
+        scaled_durs = list(shot_durs)
+        if scaled_durs and sum(scaled_durs) != total_dur:
+            scaled_durs[-1] = max(1, total_dur - sum(scaled_durs[:-1]))
+        dlg_cursor = 0
+        for s_idx, grp in enumerate(shot_groups, start=1):
+            main_u = grp[0][1]
+            d_i = scaled_durs[s_idx - 1] if s_idx - 1 < len(scaled_durs) else total_dur
+            prefix = (
+                f"镜头{s_idx}｜{elapsed}s-{elapsed + d_i}s："
+                if (supports_ts and len(shot_groups) >= 2)
+                else f"分镜{s_idx}：{d_i}秒："
+            )
+            elapsed += d_i
+            move_desc = str(main_u.get("planned_camera_move") or "固定机位").strip()
+            dlg = str(main_u.get("dialogue_excerpt") or "").strip()
+            if dlg and dlg not in {"无", "none", "None", "-"}:
+                spk_id = str(main_u.get("speaker_id") or "").strip()
+                ent = actors_bucket.get(spk_id) if spk_id else None
+                sname = str((ent or {}).get("name") or spk_id or "角色").strip()
+                vp = (ent or {}).get("voice_profile") if isinstance((ent or {}).get("voice_profile"), dict) else {}
+                tone = str((ent or {}).get("tone_notes") or vp.get("tone_notes") or "").strip()
+                tone_cue = f"以{tone}音色" if tone else ""
+                if main_u.get("mouth_visible") is False:
+                    line_txt = f"{prefix}{move_desc}，画面保留动作与停顿，{sname}画外音{tone_cue}说：\"{dlg}\"。"
+                else:
+                    line_txt = f"{prefix}{move_desc}，{sname}{tone_cue}开口说：\"{dlg}\"，说完嘴唇自然闭合。"
+                dlg_cursor += 1
+            else:
+                if speaker_names:
+                    line_txt = f"{prefix}{move_desc}，画面中角色保持沉默停顿，嘴唇轻闭不说话。"
+                else:
+                    line_txt = f"{prefix}{move_desc}，画面中无人出场，全程静默无任何台词。"
+            body_lines.append(line_txt)
+
+        if has_dlg:
+            if len(speaker_names) >= 2:
+                body_lines.append("未发言角色保持嘴唇全程轻闭。")
+            tail = "声音只有角色台词、环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。"
+        else:
+            tail = "声音只有环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。"
+        body_lines.append(tail)
+        sections.append("\n".join(body_lines))
+        generated_segments.append(
+            {
+                "id": seg_id,
+                "duration_sec": total_dur,
+                "mode": "m2v" if use_m2v else "first_last_frame",
+                "first_frame": first_uid,
+                "last_frame": last_uid,
+                "speakers": speaker_names,
+                "dry_audios": [ra for _, ra in speaker_audios],
+            }
+        )
+
+    title = str(proj.get("title") or slug)
+    header = [
+        f"# 《{title}》E{norm_act} 视频分镜（自动骨架 · {chosen_model}）",
+        "",
+        "| 段 | 时长 | 功能·档位 | 主运镜 | 出场人物 | 场景 | 台词 |",
+        "|---|---|---|---|---|---|---|",
+        *table_rows,
+        "",
+        "<!-- 生成参考（由 Stage 1 装箱与闸 2 声线底座自动流转生成，可按需微调文案与时间分配）",
+        *ref_lines,
+        "-->",
+        "",
+        *sections,
+        "",
+    ]
+    md_text = "\n".join(header)
+    target_path = output_path or sandbox_path(root, f"shots/E{norm_act}.md")
+    if target_path.exists() and not overwrite:
+        raise ManifestError(f"{target_path} 已存在；如需覆盖重生成骨架请传 overwrite=True（或 --overwrite）")
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+    target_path.write_text(md_text, encoding="utf-8")
+    rel_out = target_path.relative_to(root).as_posix() if root in target_path.resolve().parents else str(target_path)
+    return {
+        "slug": slug,
+        "act": norm_act,
+        "model": chosen_model,
+        "file": rel_out,
+        "segment_count": len(generated_segments),
+        "segments": generated_segments,
+    }
