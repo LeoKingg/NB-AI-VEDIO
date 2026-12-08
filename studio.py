@@ -8,6 +8,7 @@ import threading
 import webbrowser
 from pathlib import Path
 
+from engine.brief import build_stage_brief
 from engine.doctor import run_doctor
 from engine.ingest import attach_markup, scan_inbox
 from engine.manifest import (
@@ -27,13 +28,22 @@ from engine.manifest import (
     upsert_entity,
 )
 from engine.parser import ParseError, parse_document
-from engine.qa_visual import build_qa_sheet
+from engine.post_assembly import assemble_episode
+from engine.qa_visual import build_qa_sheet, build_video_qa_sheet, inspect_video_clip
 from engine.reference_breakdown import save_breakdown
 from engine.reference_replica import create_replica, get_replica, save_linkage_review
 from engine.registry import RegistryError, freshness_issues
+from engine.runners import (
+    extract_actor_voice_anchor,
+    extract_video_tail_frame,
+    run_dreamina_batch,
+    run_flow_batch,
+)
 from engine.script_workshop import confirm_outline_direct, get_workshop, save_outline_direct, save_script_draft_direct, save_semantic_review_direct
 from engine.server import make_server
 from engine.services import run_and_persist_lint, run_and_persist_video_lint
+from engine.storage import sandbox_path
+from engine.treatments import save_treatment_proposals, select_treatment
 
 
 def emit(data, as_json: bool = False) -> None:
@@ -324,6 +334,92 @@ def command_replica_status(args) -> None:
     emit(get_replica(args.slug) or {"enabled": False})
 
 
+def command_save_treatments(args) -> None:
+    raw = json.loads(Path(args.json_file).read_text(encoding="utf-8-sig"))
+    emit({"status": "saved", "treatments": save_treatment_proposals(args.slug, raw)})
+
+
+def command_select_treatment(args) -> None:
+    emit(select_treatment(args.slug, args.proposal_id, mix_note=args.mix_note or ""))
+
+
+def command_brief(args) -> None:
+    result = build_stage_brief(args.slug, role=args.role, act=args.act)
+    if args.json:
+        emit(result, as_json=True)
+    else:
+        print(result["brief_md"])
+
+
+def command_run_flow(args) -> None:
+    emit(
+        run_flow_batch(
+            args.slug,
+            unit_ids=args.units,
+            layer=args.layer,
+            act=args.act,
+            count=args.count,
+            upscale_2k=bool(args.upscale_2k),
+            dry_run=bool(args.dry_run),
+            flow_project_id=args.flow_project,
+            edit_from=args.edit_from,
+        ),
+        bool(args.json),
+    )
+
+
+def command_run_dreamina(args) -> None:
+    emit(
+        run_dreamina_batch(
+            args.slug,
+            args.file,
+            act=args.act,
+            model=args.model,
+            quote_only=bool(args.quote_only),
+            confirm_ceiling=args.confirm_ceiling,
+            canvas_id=args.canvas_id,
+            live_quote=bool(args.live_quote),
+            dry_run=bool(args.dry_run),
+        ),
+        bool(args.json),
+    )
+
+
+def command_extract_tail(args) -> None:
+    emit(extract_video_tail_frame(args.slug, args.clip, args.unit), True)
+
+
+def command_extract_voice(args) -> None:
+    emit(extract_actor_voice_anchor(args.slug, args.clip, args.actor, start_sec=args.start, duration_sec=args.dur), True)
+
+
+def command_inspect_video(args) -> None:
+    root = project_dir(args.slug)
+    clip_path = sandbox_path(root, args.clip.replace("\\", "/"))
+    res = inspect_video_clip(clip_path, expected_dur=args.expected_dur, expect_dialogue=bool(args.expect_dialogue))
+    if args.qa_out:
+        qa_path = sandbox_path(root, args.qa_out.replace("\\", "/"))
+        res["qa_sheet"] = build_video_qa_sheet(clip_path, qa_path, frames=args.frames)
+    emit(res, bool(args.json))
+
+
+def command_assemble(args) -> None:
+    emit(
+        assemble_episode(
+            args.slug,
+            act=args.act,
+            clips=args.clips,
+            bgm_path=args.bgm,
+            bgm_volume=args.bgm_volume,
+            ending_card=args.ending_card or "",
+            ending_subtext=args.ending_subtext or "",
+            export_jianying=not bool(args.no_jianying),
+            draft_name=args.draft_name,
+        ),
+        bool(args.json),
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="NB-AI-VEDIO local production studio")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -504,6 +600,87 @@ def build_parser() -> argparse.ArgumentParser:
     item = sub.add_parser("replica-status", help="inspect active pure-text 1:1 reference replica contract")
     item.add_argument("slug")
     item.set_defaults(func=command_replica_status)
+
+    item = sub.add_parser("save-treatments", help="save 2-4 Show-Don't-Ask director visual/audio treatment proposals")
+    item.add_argument("slug")
+    item.add_argument("--json-file", required=True)
+    item.set_defaults(func=command_save_treatments)
+
+    item = sub.add_parser("select-treatment", help="select a director treatment proposal and lock style/music palette")
+    item.add_argument("slug")
+    item.add_argument("proposal_id")
+    item.add_argument("--mix-note", default="")
+    item.set_defaults(func=command_select_treatment)
+
+    item = sub.add_parser("brief", help="generate a compact role-scoped context brief (<4k tokens)")
+    item.add_argument("slug")
+    item.add_argument("--role", default="director", choices=["director", "motion", "gatekeeper"])
+    item.add_argument("--act", default=None)
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_brief)
+
+    item = sub.add_parser("run-flow", help="built-in Google Flow multi-candidate image runner")
+    item.add_argument("slug")
+    item.add_argument("--units", nargs="+", default=None)
+    item.add_argument("--layer", choices=["entity", "hero", "shot"], default=None)
+    item.add_argument("--act", default=None)
+    item.add_argument("--count", type=int, default=None)
+    item.add_argument("--upscale-2k", action="store_true")
+    item.add_argument("--flow-project", default=None)
+    item.add_argument("--edit-from", default=None, help="in-place i2i edit from an existing version of the same unit (e.g. v1 or latest)")
+    item.add_argument("--dry-run", action="store_true")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_run_flow)
+
+    item = sub.add_parser("run-dreamina", help="built-in Dreamina video batch runner with quote gate")
+    item.add_argument("slug")
+    item.add_argument("--file", default="shots/E01.md")
+    item.add_argument("--act", default=None)
+    item.add_argument("--model", default=None)
+    item.add_argument("--quote-only", action="store_true")
+    item.add_argument("--confirm-ceiling", type=int, default=None)
+    item.add_argument("--canvas-id", default=None)
+    item.add_argument("--live-quote", action="store_true")
+    item.add_argument("--dry-run", action="store_true")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_run_dreamina)
+
+    item = sub.add_parser("extract-tail", help="zero-cost extract last frame from an approved clip as next-unit anchor")
+    item.add_argument("slug")
+    item.add_argument("clip")
+    item.add_argument("--unit", required=True)
+    item.set_defaults(func=command_extract_tail)
+
+    item = sub.add_parser("extract-voice", help="zero-cost extract 3-5s WAV voice anchor from an approved clip")
+    item.add_argument("slug")
+    item.add_argument("clip")
+    item.add_argument("--actor", required=True)
+    item.add_argument("--start", type=float, default=0.0)
+    item.add_argument("--dur", type=float, default=4.0)
+    item.set_defaults(func=command_extract_voice)
+
+    item = sub.add_parser("inspect-video", help="run zero-false-positive math QA on a video clip")
+    item.add_argument("slug")
+    item.add_argument("clip")
+    item.add_argument("--qa-out", default=None)
+    item.add_argument("--frames", type=int, default=6)
+    item.add_argument("--expected-dur", type=float, default=None)
+    item.add_argument("--expect-dialogue", action="store_true")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_inspect_video)
+
+    item = sub.add_parser("assemble", help="assemble playable master MP4 + SRT + Jianying VIP spotting sheet + draft")
+    item.add_argument("slug")
+    item.add_argument("--act", default="01")
+    item.add_argument("--clips", nargs="+", default=None)
+    item.add_argument("--bgm", default=None, help="optional local free audio file for ducked BGM mix")
+    item.add_argument("--bgm-volume", type=float, default=0.25)
+    item.add_argument("--ending-card", default="")
+    item.add_argument("--ending-subtext", default="")
+    item.add_argument("--draft-name", default=None)
+    item.add_argument("--no-jianying", action="store_true")
+    item.add_argument("--json", action="store_true")
+    item.set_defaults(func=command_assemble)
 
     return parser
 

@@ -7,6 +7,7 @@ import shutil
 import socket
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -21,7 +22,7 @@ PROXY_ENV_KEYS = ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "GFLOW_CLI_BROWSER_P
 COMMON_CLASH_PORTS = (7897, 7890)
 
 
-def _probe_tcp(host: str, port: int, timeout: float = 1.0) -> bool:
+def _probe_tcp(host: str, port: int, timeout: float = 0.25) -> bool:
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -86,7 +87,8 @@ def _probe_dreamina_canvas() -> dict[str, Any]:
     if not exe:
         return {"found": False, "path": None}
     info: dict[str, Any] = {"found": True, "path": str(exe)}
-    for sub in (["version"], ["auth", "status", "--json"]):
+
+    def _run_sub(sub: list[str]) -> tuple[list[str], str | None, str | None]:
         try:
             proc = subprocess.run(
                 [str(exe), *sub],
@@ -97,22 +99,32 @@ def _probe_dreamina_canvas() -> dict[str, Any]:
                 stdin=subprocess.DEVNULL,
                 creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             )
-            text = (proc.stdout or "").strip()
-            if sub == ["version"] and text:
-                info["version"] = text.splitlines()[0][:120]
-            elif sub[0] == "auth" and text:
-                try:
-                    parsed = json.loads(text)
-                    if isinstance(parsed, dict):
-                        if "loggedIn" in parsed:
-                            info["logged_in"] = bool(parsed["loggedIn"])
-                        elif isinstance(parsed.get("data"), dict) and "loggedIn" in parsed["data"]:
-                            info["logged_in"] = bool(parsed["data"]["loggedIn"])
-                except ValueError:
-                    if "loggedIn" in text or "logged_in" in text:
-                        info["auth_output"] = text[:160]
+            return sub, (proc.stdout or "").strip(), None
         except (OSError, subprocess.TimeoutExpired) as exc:
-            info["error"] = str(exc)
+            return sub, None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(_run_sub, (["version"], ["auth", "status", "--json"])))
+
+    for sub, text, err in results:
+        if err:
+            info["error"] = err
+            continue
+        if not text:
+            continue
+        if sub == ["version"]:
+            info["version"] = text.splitlines()[0][:120]
+        elif sub[0] == "auth":
+            try:
+                parsed = json.loads(text)
+                if isinstance(parsed, dict):
+                    if "loggedIn" in parsed:
+                        info["logged_in"] = bool(parsed["loggedIn"])
+                    elif isinstance(parsed.get("data"), dict) and "loggedIn" in parsed["data"]:
+                        info["logged_in"] = bool(parsed["data"]["loggedIn"])
+            except ValueError:
+                if "loggedIn" in text or "logged_in" in text:
+                    info["auth_output"] = text[:160]
     return info
 
 
@@ -237,25 +249,39 @@ def run_doctor(
     if os.name == "nt":
         py_info["windows_note"] = "Windows 终端沙盒请直接用 `python`，禁用 `py` 启动器"
 
-    ffmpeg_info = _find_ffmpeg()
-    if not ffmpeg_info["found"]:
-        warnings.append("未检测到 ffmpeg（如需局部抽帧/字幕拼图可安装至 %LOCALAPPDATA%\\NB-AI-VEDIO\\bin\\ffmpeg.exe）")
-
-    clis = {
-        "gflow": _probe_simple_cli("gflow", ["--version"]),
-        "dreamina-canvas": _probe_dreamina_canvas(),
-        "jimeng-novel": {
-            "found": bool(find_external_cli("jimeng-novel")),
-            "path": str(p) if (p := find_external_cli("jimeng-novel")) else None,
+    def _probe_jimeng() -> dict[str, Any]:
+        p = find_external_cli("jimeng-novel")
+        return {
+            "found": bool(p),
+            "path": str(p) if p else None,
             **jimeng_connection(),
-        },
-        "uv": _probe_simple_cli("uv"),
-        "git": _probe_simple_cli("git"),
-        "gh": _probe_simple_cli("gh"),
-    }
+        }
 
-    proxy_info, proxy_warnings = _inspect_proxies(probe_network)
-    warnings.extend(proxy_warnings)
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        fut_ffmpeg = pool.submit(_find_ffmpeg)
+        fut_gflow = pool.submit(_probe_simple_cli, "gflow", ["--version"])
+        fut_dreamina = pool.submit(_probe_dreamina_canvas)
+        fut_jimeng = pool.submit(_probe_jimeng)
+        fut_uv = pool.submit(_probe_simple_cli, "uv")
+        fut_git = pool.submit(_probe_simple_cli, "git")
+        fut_gh = pool.submit(_probe_simple_cli, "gh")
+        fut_proxy = pool.submit(_inspect_proxies, probe_network)
+
+        ffmpeg_info = fut_ffmpeg.result()
+        if not ffmpeg_info["found"]:
+            warnings.append("未检测到 ffmpeg（如需局部抽帧/字幕拼图可安装至 %LOCALAPPDATA%\\NB-AI-VEDIO\\bin\\ffmpeg.exe）")
+
+        clis = {
+            "gflow": fut_gflow.result(),
+            "dreamina-canvas": fut_dreamina.result(),
+            "jimeng-novel": fut_jimeng.result(),
+            "uv": fut_uv.result(),
+            "git": fut_git.result(),
+            "gh": fut_gh.result(),
+        }
+
+        proxy_info, proxy_warnings = fut_proxy.result()
+        warnings.extend(proxy_warnings)
 
     result: dict[str, Any] = {
         "status": "OK",

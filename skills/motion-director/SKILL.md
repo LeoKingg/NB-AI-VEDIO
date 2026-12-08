@@ -13,6 +13,8 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
 2. `HERO-LOOKDEV` 已 `approved`、`lint_status == "PASS"`、`dirty == false` 且本地图片真实落盘；
 3. 目标幕全部 `layer == "shot"` 关键帧及其依赖底座均满足 `review_status == "approved"`、`lint_status == "PASS"`、`dirty == false` 且 `assets/generated/` 文件真实落盘。
 
+> **试片幕 `--act 00`（动态金丝雀前移）**：`HERO-LOOKDEV` 过审后，专家 1 可把 1 个最高难核心镜登记为 `act: 00` 单独过审，同样经本闸门解锁；编译 `shots/E00.md` 后照常 `lint-video` + 盲审 + 报价确认，**仅生成 1 条**（不满意先回静帧/提示词定位病因，最多补拍 1 次，严禁连抽调参），过审片段直接进成片。
+
 ## 必读真实输入（单一事实源：`manifest.json` + `01_script_pack.md`）
 1. **定稿关键帧真图（含双关键帧槽）**：读取 `manifest.json` 中单元的 `approved_version` 对应 `assets/generated/<UNIT_ID>_vN.ext` 本地真图；同 `shot_id` 同时存在 `keyframe_slot: start` 与 `end` 时，**两张真图一并打开并优先走首尾帧直驱（`first-frame=unit:<START_UID> last-frame=unit:<END_UID>`）**，严禁丢弃 M1 预埋尾帧或使用已废弃的 `shots_img/`、`cast/` 旧路径。
 2. **锁本风格句与剧本原文**：读取 `01_script_pack.md` 及 `manifest.project.fixed_style_sentence`，每段 `基础视觉风格：` 逐字复用。
@@ -30,6 +32,7 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
    - **无脸画外音 / `L-Cut` 镜**：只出纯净环境声与动作画面，严禁模型裸抽新嗓子，后期剪映贴轨；
    - **同场连续露脸对白**：优先 `Seedance 2.5` 长段（10–30s）同场装箱连拍锁死段内声纹；
    - **跨段分拍露脸对白**：走 `--ref` 绑定 `assets/audio/` 中 3–5s 角色干声（`voice_profile.ref_audio_path`）并叠加 `tone_notes` 音色文字描述。
+6. **`m2v` 组合首帧铁律（`OBS-011`）**：`m2v` 含人物戏必挂「带人物物理站位 `layer: shot` 组合首帧 + 单人定妆照」，严禁空景直塞；多镜必写逐镜秒数、角色 `tone_notes` 声线与未发言角色闭嘴锁。
 
 ## 路由与 `shots/EXX.md` 编译契约（对接 `studio.py lint-video`）
 - **防美学漂移硬红线**：同部成片严禁混拼 `Seedance 2.0` 与 `2.5`；2.5 省分仅下沉同族 `Seedance_2.5_flash` / `draft`。
@@ -37,9 +40,9 @@ description: AI剧情短片制片系统专家2——看图动态编导（阶段4
 - **`shots/E01.md` 机器可读骨架**：顶部 7 列总表（`| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |`）+ 参考绑定注释（`<!-- 生成参考\nS01: first-frame=unit:ACT01-S01-START\nS02: first-frame=unit:ACT01-S02-START last-frame=unit:ACT01-S02-END\n-->`）+ 每段纯 ID 标题 `## S01` + `基础视觉风格：<逐字锁死句>` + 时长标注（`分镜1：4秒` / 2.5 连续 `0s-4s` / 2.0 `镜头1：`）+ 独立结尾句 `声音只有[角色台词、]环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。`。
 
 ## 标准执行闭环（严格止步于成片落盘，阶段 5 交专家 3）
-1. 核验 `studio.py status <slug> --act <XX>` 已解锁并打开定稿真图（含双槽）；
-2. 判定单镜首尾帧 / 长段装箱路线并编译 `shots/EXX.md`；
-3. 后台跑 `python3 studio.py lint-video <slug> --file shots/EXX.md --act <XX> --json` 清零 P0；
+1. 跑 `studio.py brief <slug> --role motion --act <XX>` 与 `status <slug> --act <XX>` 核验解锁；优先把紧邻已过审视频段的锚点用 `studio.py extract-tail` 零成本抽取，同空间连续戏尽量走 `m2v` 长段装箱；
+2. 判定单镜首尾帧 / 长段装箱路线并编译 `shots/EXX.md`（严禁调用付费 AI 音乐生成，统一保持纯净人声与实景音效）；
+3. 后台跑 `python studio.py lint-video <slug> --file shots/EXX.md --act <XX> --json` 清零 P0；
 4. 移交**专家 3**独立只读视频盲审（PASS 才可开机，FAIL 按坐标局部返修）；
-5. **双通道出片与 720p 像素门槛**：先做 **1–2 镜金丝雀试拍**验证动作/音色/性价比，报实价与余额并经创作者确认后分批生成落盘 `out/EXX/`。现役静帧 `≥1280×720`（如原生 `1376×768`）已满足 720p 直驱，遇上游 2K 放大故障可直接放行不死等；国内即梦走 `jimeng-novel`，海外版按 [`skills/cli-runners/SKILL.md`](../cli-runners/SKILL.md) 走 `dreamina-canvas` 单/双镜 `node edit video ... --run --credit-ceiling` 提交（禁对预建节点批跑 `node run`）。
-6. **正式移交专家 3**：执行阶段 5 视觉质检与 Tab 4 亲耳终审（专家 2 绝不自审自放行）；若某镜经实看标为 `reshoot`/弃用，将主镜尾段截取等剪辑替代方案一并记入 `HANDOFF.md` 交专家 3 写入粗剪草稿。
+5. **内置并行 Runner 出片**：先用 `studio.py run-dreamina <slug> --file shots/EXX.md --act <XX> --quote-only` 报实价并经创作者同意后，附 `--confirm-ceiling` 一键并发上传、批量提交并聚合下载至 `out/EXX/`（按需用 `studio.py extract-voice` 自动裁剪绑定首秀干声）；现役静帧 `≥1280×720` 直接驱动 720p，严禁每片手写一次性 Python 脚本；
+6. **正式移交专家 3**：执行阶段 5 数学与视觉质检、Tab 4 亲耳终审及**双交付装配**（`studio.py assemble` 直出完整预览 MP4 + 剪映会员配乐卡 + 剪映可编辑草稿）。

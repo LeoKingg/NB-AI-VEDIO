@@ -55,6 +55,10 @@ def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any
     data.setdefault("video_reviews", {})
     data.setdefault("last_video_lint", None)
     data.setdefault("video_lint_by_file", {})
+    data.setdefault(
+        "treatments",
+        {"proposals": [], "selected_id": None, "mix_note": "", "confirmed_at": None},
+    )
     return data
 
 

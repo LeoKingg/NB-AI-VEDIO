@@ -109,15 +109,33 @@ function renderFastReviewCurrent() {
   pill.className = 'pill ' + statusPillClass(u.review_status);
   pill.textContent = workLabel(u.review_status) + (u.approved_version ? ' · ' + u.approved_version : '');
 
+  const quad = document.querySelector('#frQuadGrid');
   const img = document.querySelector('#frImage');
   const emp = document.querySelector('#frEmpty');
-  if (curVerObj) {
-    img.src = fileUrl(curVerObj.file);
-    img.style.display = 'block';
+  const quadVers = vers.slice(-4);
+  if (quad && quadVers.length >= 2) {
+    quad.hidden = false;
+    quad.innerHTML = quadVers.map((v, idx) => {
+      const isSel = v.version === session.frSelectedVer;
+      const isApp = u.approved_version === v.version && u.review_status === 'approved';
+      return `<button type="button" class="quad-cell ${isSel ? 'active' : ''} ${isApp ? 'approved' : ''}" data-action="quickApproveCandidate" data-unit="${esc(u.id)}" data-version="${esc(v.version)}">
+        <img src="${esc(fileUrl(v.file))}" alt="${esc(v.version)}">
+        <span class="quad-badge">${idx + 1} · ${esc(v.version)}</span>
+        <span class="quad-pick">${isApp ? '已定稿' : '按 ' + (idx + 1) + ' 秒选'}</span>
+      </button>`;
+    }).join('');
+    img.style.display = 'none';
     emp.style.display = 'none';
   } else {
-    img.style.display = 'none';
-    emp.style.display = 'block';
+    if (quad) { quad.hidden = true; quad.innerHTML = ''; }
+    if (curVerObj) {
+      img.src = fileUrl(curVerObj.file);
+      img.style.display = 'block';
+      emp.style.display = 'none';
+    } else {
+      img.style.display = 'none';
+      emp.style.display = 'block';
+    }
   }
   document.querySelector('#frSafeInner').style.cssText = safeMarginStyle();
   document.querySelector('#frCompareBtn').style.display = vers.length >= 2 ? 'inline-block' : 'none';
@@ -142,6 +160,10 @@ function renderFastReviewCurrent() {
 export function selectFastReviewVer(ver) {
   session.frSelectedVer = ver;
   renderFastReviewCurrent();
+}
+
+export function refreshFastReviewIfOpen() {
+  if (document.querySelector('#fastReviewModal')?.open) renderFastReviewCurrent();
 }
 
 export function openFastReview(startUnitId) {
@@ -289,7 +311,17 @@ export function bindModalsControls() {
     }
     const frDlg = document.querySelector('#fastReviewModal');
     if (frDlg.open && !isTypingTarget(e.target)) {
-      if (e.code === 'ArrowLeft' || e.code === 'KeyK') { e.preventDefault(); session.frIdx -= 1; session.frSelectedVer = null; renderFastReviewCurrent(); }
+      if (['Digit1', 'Digit2', 'Digit3', 'Digit4'].includes(e.code) && session.frUnits.length) {
+        const id = session.frUnits[session.frIdx];
+        const u = session.projectData?.manifest?.units?.[id];
+        const quadVers = (u?.versions || []).slice(-4);
+        const pickIdx = Number(e.code.replace('Digit', '')) - 1;
+        if (quadVers[pickIdx]) {
+          e.preventDefault();
+          session.frSelectedVer = quadVers[pickIdx].version;
+          fastReviewAction('approved');
+        }
+      } else if (e.code === 'ArrowLeft' || e.code === 'KeyK') { e.preventDefault(); session.frIdx -= 1; session.frSelectedVer = null; renderFastReviewCurrent(); }
       else if (e.code === 'ArrowRight' || e.code === 'KeyJ') { e.preventDefault(); session.frIdx += 1; session.frSelectedVer = null; renderFastReviewCurrent(); }
       else if (e.code === 'KeyA') { e.preventDefault(); fastReviewAction('approved'); }
       else if (e.code === 'KeyR') { e.preventDefault(); document.querySelector('#frNote')?.focus(); }

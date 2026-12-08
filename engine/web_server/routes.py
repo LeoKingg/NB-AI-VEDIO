@@ -33,6 +33,7 @@ from ..reference_breakdown import (
     save_breakdown,
     save_breakdown_markdown,
 )
+from ..post_assembly import assemble_episode
 from ..reference_replica import get_replica, replica_action
 from ..services import (
     lock_project_script,
@@ -41,6 +42,7 @@ from ..services import (
     save_manual_script,
 )
 from ..script_workshop import get_workshop, workshop_action
+from ..treatments import select_treatment
 from ..ui_template import render_workbench
 from .media_ops import (
     MediaHandler,
@@ -398,6 +400,37 @@ class WorkbenchHandler(MediaHandler):
                                             projects_root=self.server.projects_root, registry_root=self.server.registry_root)
         self._json(result)
 
+    def post_treatments_select(self, parsed, query):
+        if not self._require_local_json():
+            return
+        payload = json.loads(self._body(max_bytes=64 * 1024).decode("utf-8"))
+        target_slug = self._project_slug(payload, query)
+        selected_id = str(payload.get("selected_id") or "")
+        mix_note = str(payload.get("mix_note") or "")
+        res = select_treatment(target_slug, selected_id, mix_note=mix_note, projects_root=self.server.projects_root)
+        self._json(res)
+
+    def post_post_assemble(self, parsed, query):
+        if not self._require_local_json():
+            return
+        payload = json.loads(self._body(max_bytes=64 * 1024).decode("utf-8"))
+        target_slug = self._project_slug(payload, query)
+        act = str(payload.get("act") or "01")
+        bgm_path = str(payload.get("bgm_path") or "").strip() or None
+        ending_card = str(payload.get("ending_card") or "")
+        ending_subtext = str(payload.get("ending_subtext") or "")
+        export_jy = bool(payload.get("export_jianying", True))
+        res = assemble_episode(
+            target_slug,
+            act=act,
+            bgm_path=bgm_path,
+            ending_card=ending_card,
+            ending_subtext=ending_subtext,
+            export_jianying=export_jy,
+            projects_root=self.server.projects_root,
+        )
+        self._json(res)
+
 
     def _handle_read(self, head_only=False):
         parsed = urlparse(self.path)
@@ -473,5 +506,7 @@ POST_ROUTES = {
     "/api/video-review": WorkbenchHandler.post_video_review,
     "/api/lint": WorkbenchHandler.post_lint,
     "/api/lint-video": WorkbenchHandler.post_lint_video,
+    "/api/treatments/select": WorkbenchHandler.post_treatments_select,
+    "/api/post/assemble": WorkbenchHandler.post_post_assemble,
     **{"/api/" + kind: WorkbenchHandler.post_upload_media_kind for kind in UPLOAD_TYPES},
 }

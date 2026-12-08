@@ -131,15 +131,31 @@ export async function postWorkshop(payload, successToast = '') {
 
 export async function saveUnitReview(id, status, version, note, fallbackRoute) {
   const project = session.currentSlug;
+  const prevUnit = session.projectData?.manifest?.units?.[id];
+  const prevApproved = prevUnit?.approved_version || null;
   const r = await fetch('/api/review', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ project, unit_id: id, status, version, note, fallback_route: fallbackRoute }),
   });
   if (!r.ok) { await showResponseError(r, '保存失败'); return false; }
+  const res = await r.json().catch(() => null);
   if (session.currentSlug !== project) return false;
   toast(`${id} · ${workLabel(status)}${status === 'approved' ? ' ' + version : ''}`);
-  await load();
+  const dirtyPropagated = res?.unit && res.unit.layer !== 'shot' && prevApproved && prevApproved !== res.unit.approved_version;
+  if (res?.unit && session.projectData?.manifest?.units && !dirtyPropagated) {
+    session.projectData.manifest.units[id] = res.unit;
+    if (Array.isArray(session.projectData.storyboard)) {
+      const idx = session.projectData.storyboard.findIndex(s => s.id === id);
+      if (idx !== -1) session.projectData.storyboard[idx] = res.unit;
+    }
+    if ('phase4_ready' in res) session.projectData.phase4_ready = res.phase4_ready;
+    if ('phase4_blockers' in res) session.projectData.phase4_blockers = res.phase4_blockers;
+    if ('phase4_by_act' in res) session.projectData.phase4_by_act = res.phase4_by_act;
+    views.render();
+  } else {
+    await load();
+  }
   return session.currentSlug === project;
 }
 

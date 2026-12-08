@@ -57,6 +57,8 @@ LOCKED_CAM_RE = re.compile(
     r"固定机位|机位固定|机位保持静止|相机保持静止|镜头保持静止|\blocked\s+(?:shot|camera|medium|wide|close)\b",
     re.IGNORECASE,
 )
+VOICE_TONE_HINT_RE = re.compile(r"男声|女声|童声|嗓音|声线|音色|低哑|粗粝|软糯|偏薄")
+NONSPEAKER_LOCK_RE = re.compile(r"未开口|未发言|其余[^。\n]{0,12}闭|双唇[^。\n]{0,12}闭|嘴唇[^。\n]{0,12}闭|不说话|不露嘴")
 ACTIVE_CAM_MOVE_RE = re.compile(
     r"(?<!不)(?<!无)(?<!非)(?<!不要)(?<!避免)"
     r"(?:缓慢前推|缓推|推近|拉远|缓拉|横移|移轨|环绕|小弧绕|弧形绕|跟拍|升降|摇摄|上摇|下摇|左摇|右摇"
@@ -479,6 +481,7 @@ def lint_video_text(
 
         # 2. First-frame / last-frame vs --ref / {{alias}} exclusivity & approval checks
         aliases = BRACE_TOKEN_RE.findall(body)
+        resolved_ref_units: list[dict[str, Any]] = []
         if binding:
             has_fl = binding["has_first_frame"] or binding["has_last_frame"]
             if has_fl and binding["has_ref"]:
@@ -540,7 +543,7 @@ def lint_video_text(
                     by_type[mtype] = by_type.get(mtype, 0) + 1
                     if item.get("alias"):
                         declared_aliases.add(str(item["alias"]))
-                    _check_frame_binding(
+                    ru = _check_frame_binding(
                         f"--ref ({item.get('alias') or item.get('target')})",
                         "VID-REF",
                         str(item.get("target") or ""),
@@ -549,6 +552,27 @@ def lint_video_text(
                         manifest,
                         findings,
                     )
+                    if ru is not None:
+                        resolved_ref_units.append(ru)
+                if manifest is not None and resolved_ref_units:
+                    has_empty_space = any(
+                        u.get("layer") == "entity" and u.get("entity_group") == "spaces"
+                        for u in resolved_ref_units
+                    )
+                    has_actor = any(
+                        u.get("layer") == "entity" and u.get("entity_group") == "actors"
+                        for u in resolved_ref_units
+                    )
+                    has_staged_shot = any(u.get("layer") == "shot" for u in resolved_ref_units)
+                    if has_empty_space and has_actor and not has_staged_shot:
+                        findings.append(
+                            Finding(
+                                "P0",
+                                "VID-M2V-EMPTY-SPACE-PLATE",
+                                "m2v 多参考含人物戏严禁直接挂载空景空间底板（未落人）与人物定妆卡；须遵循 OBS-011 先生成带人物物理站位的 `layer: shot` 组合首帧再挂单人定妆照，防止穿模与空间反转",
+                                sid,
+                            )
+                        )
                 for mtype, cnt in by_type.items():
                     cap = max_refs_by_type.get(mtype)
                     if cap and cnt > cap:
@@ -772,6 +796,58 @@ def lint_video_text(
                         "P1",
                         "VID-MODEL-LONG-DIALOGUE",
                         f"{chosen_model} 单句超过 {long_dlg_warn} 字对白易显僵硬或咬字偏轻，正式成片建议优先评估 Seedance 2.5",
+                        sid,
+                    )
+                )
+
+        if len(SHOT_INDEX_RE.findall(body_no_tail)) >= 2 and not timestamps and len(seg["shot_durations"]) < 2:
+            findings.append(
+                Finding(
+                    "P1",
+                    "VID-MULTISHOT-NO-SPLIT-DUR",
+                    "多镜头段未分别标明每镜秒数（如 `镜头1：6秒`、`镜头2：5秒`），模型易自行挤占节奏导致某镜一晃而过或硬切",
+                    sid,
+                )
+            )
+
+        if has_dialogue and manifest is not None:
+            actors_bucket = (manifest.get("entities") or {}).get("actors") or {}
+            has_tone_notes = any(
+                isinstance(ent, dict)
+                and bool(
+                    str(
+                        ent.get("tone_notes")
+                        or ((ent.get("voice_profile") or {}).get("tone_notes") if isinstance(ent.get("voice_profile"), dict) else "")
+                        or ""
+                    ).strip()
+                )
+                for ent in actors_bucket.values()
+            )
+            if has_tone_notes and not VOICE_TONE_HINT_RE.search(body_no_dialogue):
+                findings.append(
+                    Finding(
+                        "P1",
+                        "VID-VOICE-TONE-MISSING",
+                        "剧本/实体已定义角色 tone_notes 声线锚，但本段对白未描述音色/声线质感（如低哑女声/偏薄年轻男声/软糯童声），易触发声纹随机漂移",
+                        sid,
+                    )
+                )
+
+        if has_dialogue:
+            actor_ref_cnt = sum(
+                1 for u in resolved_ref_units if u.get("layer") == "entity" and u.get("entity_group") == "actors"
+            )
+            char_names = [
+                c.strip()
+                for c in re.split(r"[、,，/]+", str((table or {}).get("characters") or ""))
+                if c.strip() and c.strip() != "无人"
+            ]
+            if (actor_ref_cnt >= 2 or len(char_names) >= 2) and not NONSPEAKER_LOCK_RE.search(body_no_tail):
+                findings.append(
+                    Finding(
+                        "P1",
+                        "VID-NONSPEAKER-LOCK-MISSING",
+                        "多人同场对白段缺少未发言角色闭嘴锁（如「未开口角色保持嘴唇全程轻闭」），易引发多人口型串音乱动",
                         sid,
                     )
                 )

@@ -41,11 +41,20 @@ function renderVideos() {
     lintPill,
     `<button type="button" class="safe-toggle-btn" data-action="toggleSafeZone">安全区线框</button>`,
     scripts.length ? `<button id="runVideoLintBtn" data-action="runVideoLint">检查视频提示词门禁 (${esc(scripts[0])})</button>` : '',
+    clips.length ? `<button id="assembleBtn" class="btn-ok" data-action="assembleEpisode">一键合成双交付成片</button>` : '',
     allItems.length ? `<button id="copyVideoSummary" class="btn-accent" data-action="copyVideoSummary">复制视频审片/返工单给 Agent</button>` : '',
   ].filter(Boolean).join('');
 
+  const jyMusic = session.projectData.manifest?.project?.jianying_music;
+  const musicCard = jyMusic ? `
+    <div class="card" style="margin-bottom:14px">
+      <h3><span>剪映会员免费配乐指引</span><span class="pill ok">零付费音乐</span></h3>
+      <div class="muted">搜索关键词：<strong>${esc((jyMusic.search_keywords_cn || []).join(' / '))}</strong> · ${esc(jyMusic.mood_cn || '')}</div>
+      <div class="muted" style="margin-top:4px">${esc(jyMusic.spotting_rule_cn || '')}</div>
+    </div>` : '';
+
   if (vlint && (vlint.findings || []).length) {
-    document.querySelector('#videosLintBox').innerHTML = `
+    document.querySelector('#videosLintBox').innerHTML = musicCard + `
       <div class="card" style="margin-bottom:14px">
         <h3><span>视频提示词门禁报告 · ${esc(vlint.file || '')} (${esc(vlint.model || '')})</span><span class="pill ${vlint.status === 'PASS' ? 'ok' : 'err'}">${esc(vlint.status)}</span></h3>
         <div class="muted" style="max-height:180px;overflow:auto">
@@ -53,7 +62,7 @@ function renderVideos() {
         </div>
       </div>`;
   } else {
-    document.querySelector('#videosLintBox').innerHTML = '';
+    document.querySelector('#videosLintBox').innerHTML = musicCard;
   }
 
   const safeStyle = safeMarginStyle();
@@ -214,6 +223,22 @@ export function buildVideoAgentSummary() {
 
 export function copyVideoSummary() {
   copyText(buildVideoAgentSummary(), '已复制视频审片/返工单，可直接粘贴给 Agent');
+}
+
+export async function assembleEpisodeUi() {
+  const project = session.currentSlug;
+  if (!project) return;
+  const act = session.selectedAct || '01';
+  toast('正在合成双交付成片（MP4 + 剪映配乐卡 + 草稿）…', true);
+  const r = await fetch('/api/post/assemble', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project, act, export_jianying: true }),
+  });
+  if (!r.ok) return showResponseError(r, '成片合成失败');
+  const data = await r.json();
+  toast(`合成完成：${data.master_mp4}`);
+  await load();
 }
 
 export function renderScreeningRoom() {

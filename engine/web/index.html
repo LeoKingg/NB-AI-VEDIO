@@ -93,6 +93,7 @@
 </section>
 <section id="assets" class="work-panel" hidden>
   <div class="room-title"><h2>角色与定调</h2><span id="assetCount" class="muted"></span></div>
+  <div id="treatmentBlindBox"></div>
   <div id="heroCard" class="hero-card"></div>
   <section class="asset-section">
     <div class="asset-heading"><h3>角色、场景与道具</h3></div>
@@ -219,6 +220,7 @@
     </div>
   </div>
   <div class="fast-stage">
+    <div id="frQuadGrid" class="quad-grid" hidden></div>
     <img id="frImage" alt="fast review preview" style="display:none">
     <div id="frEmpty" class="muted" style="display:none">本镜尚未入账候选图</div>
     <div class="safe-overlay"><div id="frSafeInner" class="safe-inner"><span class="safe-label">安全区</span></div></div>
@@ -230,7 +232,7 @@
       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
         <button type="button" id="frPrev">上一镜</button>
         <button type="button" id="frNext">下一镜 </button>
-        <span class="kbd-hint"><kbd>←</kbd><kbd>→</kbd> 切镜 · <kbd>A</kbd> 通过 · <kbd>R</kbd> 批注 · <kbd>C</kbd> 对比 · <kbd>S</kbd> 安全区</span>
+        <span class="kbd-hint"><kbd>1-4</kbd> 四宫格秒选 · <kbd>←</kbd><kbd>→</kbd> 切镜 · <kbd>A</kbd> 通过 · <kbd>R</kbd> 批注 · <kbd>C</kbd> 对比 · <kbd>S</kbd> 安全区</span>
       </div>
       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
         <button type="button" id="frApproveBtn" class="btn-ok">锁定当前版 (A)</button>

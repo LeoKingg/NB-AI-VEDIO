@@ -38,7 +38,7 @@ class ServerTests(unittest.TestCase):
             self.projects,
         )
         self.server = make_server("demo", port=0, projects_root=self.projects)
-        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread = threading.Thread(target=lambda: self.server.serve_forever(poll_interval=0.01), daemon=True)
         self.thread.start()
         self.base = f"http://127.0.0.1:{self.server.server_address[1]}"
         self.opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -434,16 +434,33 @@ class ServerTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is optional")
     def test_rendered_javascript_syntax_is_valid(self):
         web = Path(__file__).resolve().parents[1] / "engine/web"
-        for script in web.rglob("*.js"):
-            with self.subTest(script=script):
-                result = subprocess.run([shutil.which("node"), "--check", str(script)], capture_output=True, text=True)
-                self.assertEqual(0, result.returncode, result.stderr)
+        scripts = sorted(str(p) for p in web.rglob("*.js"))
+        self.assertGreater(len(scripts), 0)
+        node_bin = shutil.which("node")
+        batch_js = (
+            "import vm from 'node:vm'; import fs from 'node:fs';"
+            "for (const f of JSON.parse(process.argv[1])) {"
+            "  new vm.SourceTextModule(fs.readFileSync(f, 'utf8'), { identifier: f });"
+            "}"
+        )
+        result = subprocess.run(
+            [node_bin, "--no-warnings", "--experimental-vm-modules", "--input-type=module", "-e", batch_js, json.dumps(scripts)],
+            capture_output=True,
+            text=True,
+        )
+        if result.returncode != 0 and "SourceTextModule is not a constructor" in (result.stderr or ""):
+            for script in scripts:
+                with self.subTest(script=script):
+                    fallback = subprocess.run([node_bin, "--check", script], capture_output=True, text=True)
+                    self.assertEqual(0, fallback.returncode, fallback.stderr)
+        else:
+            self.assertEqual(0, result.returncode, result.stderr)
 
     def test_multi_project_hub_empty_create_switch_and_scoped_files(self):
         empty_projects = Path(self.temp.name) / "empty_projects"
         empty_projects.mkdir()
         hub = make_server(None, port=0, projects_root=empty_projects)
-        t = threading.Thread(target=hub.serve_forever, daemon=True)
+        t = threading.Thread(target=lambda: hub.serve_forever(poll_interval=0.01), daemon=True)
         t.start()
         base = f"http://127.0.0.1:{hub.server_address[1]}"
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))

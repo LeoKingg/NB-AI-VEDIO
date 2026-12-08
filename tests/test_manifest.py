@@ -138,6 +138,31 @@ class ManifestTests(unittest.TestCase):
         self.assertFalse(ready_after)
         self.assertIn("S1:file-missing", blockers_after)
 
+    def test_trial_act_00_unlocks_phase4_alone_while_act01_stays_locked(self):
+        # AGENTS.md rule 8 "试片幕": one hardest shot registered as act 00 must unlock Stage 4 by itself
+        # (video canary right after HERO-LOOKDEV) without relaxing the gate for the main act.
+        self.lock()
+        sync_units("demo", [
+            {"id": "ENT-A", "layer": "entity", "entity_group": "actors", "entity_id": "ACT-A", "act": "00", "kind": "image", "model": "seedream-5.5", "prompt": "人物"},
+            {"id": "HERO-LOOKDEV", "layer": "hero", "act": "00", "kind": "image", "model": "seedream-5.5", "prompt": "hero", "refs": ["ENT-A"]},
+            {"id": "ACT00-S01-START", "layer": "shot", "act": "00", "shot_id": "ACT00-S01", "shot_order": 1, "keyframe_slot": "start", "kind": "image", "model": "seedream-5.5", "prompt": "试片", "refs": ["ENT-A"]},
+            {"id": "ACT01-S01-START", "layer": "shot", "act": "01", "shot_id": "ACT01-S01", "shot_order": 1, "keyframe_slot": "start", "kind": "image", "model": "seedream-5.5", "prompt": "正片", "refs": ["ENT-A"]},
+        ], projects_root=self.projects)
+        for uid in ("ENT-A", "HERO-LOOKDEV", "ACT00-S01-START"):
+            ingest_bytes("demo", uid, uid.encode(), f"{uid}.png", projects_root=self.projects)
+            set_review("demo", uid, "approved", version="v1", projects_root=self.projects)
+        data = load_manifest("demo", self.projects)
+        for uid in ("ENT-A", "HERO-LOOKDEV", "ACT00-S01-START"):
+            data["units"][uid]["lint_status"] = "PASS"
+        save_manifest("demo", data, self.projects)
+        root = self.projects / "demo"
+        self.assertEqual((True, []), phase4_status(data, project_root=root, act="00"))
+        ready_main, blockers_main = phase4_status(data, project_root=root, act="01")
+        self.assertFalse(ready_main)
+        self.assertEqual(["ACT01-S01-START"], blockers_main)
+        # Whole-film gate (no act filter) must still stay locked until every shot is approved.
+        self.assertFalse(phase4_status(data, project_root=root)[0])
+
     def test_invalid_unit_id_and_upsert_entity_validation(self):
         self.lock()
         for bad_id in ("../escape", "bad/slash", "bad..dots", "trailing."):

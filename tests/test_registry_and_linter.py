@@ -257,6 +257,67 @@ prompt_cn: |
         self.assertNotIn("ENG-REF-NOT-ON-DISK", after_rules)
         self.assertNotIn("ADV-PRESTAGE-END", after_rules)
 
+    def test_linter_warns_nb_weak_reframe_verb_and_unexcluded_multistate_prop(self):
+        root = Path(self.temp.name) / "nb_proj"
+        root.mkdir()
+        (root / "assets").mkdir()
+        (root / "assets" / "hall.jpg").write_bytes(b"hall")
+        (root / "assets" / "prop.jpg").write_bytes(b"prop")
+        (root / "assets" / "hero.jpg").write_bytes(b"hero")
+        data = {
+            "schema_version": "1.0",
+            "project": {"script_locked": True, "default_image_model": "nano-banana-2.1"},
+            "entities": {
+                "spaces": {"SPC-HALL": {"name": "大堂", "master_asset": "ENT-HALL"}},
+                "props": {"PRP-BOWL": {"name": "热面", "anchor_asset": "ENT-BOWL", "states": {"S0": "热面", "S1": "加蛋"}}},
+            },
+            "units": {
+                "ENT-HALL": {
+                    "id": "ENT-HALL", "layer": "entity", "entity_group": "spaces", "entity_id": "SPC-HALL",
+                    "model": "nano-banana-2.1", "aspect_ratio": "16:9", "resolution": "1K",
+                    "prompt": "Wide empty noodle shop hall.", "prompt_cn": "大堂空景。",
+                    "review_status": "approved", "approved_version": "v1",
+                    "versions": [{"version": "v1", "file": "assets/hall.jpg"}],
+                },
+                "ENT-BOWL": {
+                    "id": "ENT-BOWL", "layer": "entity", "entity_group": "props", "entity_id": "PRP-BOWL",
+                    "model": "nano-banana-2.1", "aspect_ratio": "16:9", "resolution": "1K",
+                    "prompt": "Bowl and egg.", "prompt_cn": "面碗与卤蛋。",
+                    "review_status": "approved", "approved_version": "v1",
+                    "versions": [{"version": "v1", "file": "assets/prop.jpg"}],
+                },
+                "HERO-LOOKDEV": {
+                    "id": "HERO-LOOKDEV", "layer": "hero", "model": "nano-banana-2.1",
+                    "aspect_ratio": "16:9", "resolution": "1K",
+                    "prompt": "Hero tone.", "prompt_cn": "定调。",
+                    "review_status": "approved", "approved_version": "v1",
+                    "versions": [{"version": "v1", "file": "assets/hero.jpg"}],
+                },
+                "SHOT-WEAK": {
+                    "id": "SHOT-WEAK", "layer": "shot", "act": "01", "lens_mm": 85, "shot_size": "MCU",
+                    "model": "nano-banana-2.1", "aspect_ratio": "16:9", "resolution": "1K",
+                    "refs": ["ENT-HALL", "ENT-BOWL"],
+                    "prompt": "Image 1 sets the room; Image 2 supplies the bowl.",
+                    "prompt_cn": "图1设定房间，图2提供面碗。",
+                },
+                "SHOT-GOOD": {
+                    "id": "SHOT-GOOD", "layer": "shot", "act": "01", "lens_mm": 85, "shot_size": "MCU",
+                    "model": "nano-banana-2.1", "aspect_ratio": "16:9", "resolution": "1K",
+                    "refs": ["ENT-HALL", "ENT-BOWL"],
+                    "ref_excludes": {"ENT-BOWL": "不继承小碟卤蛋"},
+                    "prompt": "Combine the provided images into a 85mm close-up, ignoring the egg in Image 2.",
+                    "prompt_cn": "重构85mm近景，忽略图2卤蛋。",
+                },
+            },
+        }
+        res = summary(lint_manifest(data, project_root=root, mode="ready"))
+        weak_rules = {f["rule_id"] for f in res["findings"] if f.get("unit_id") == "SHOT-WEAK"}
+        good_rules = {f["rule_id"] for f in res["findings"] if f.get("unit_id") == "SHOT-GOOD"}
+        self.assertIn("NB-REFRAME-WEAK-VERB", weak_rules)
+        self.assertIn("NB-PROP-STATES-NO-EXCLUDE", weak_rules)
+        self.assertNotIn("NB-REFRAME-WEAK-VERB", good_rules)
+        self.assertNotIn("NB-PROP-STATES-NO-EXCLUDE", good_rules)
+
     def test_cli_alias_refs_and_space_asset_consistency_advisories(self):
         # Real seedream-5.5 card supports {{alias}} when refs exist, and flags space-plate bokeh, meta-flip, negative-recall.
         data = {

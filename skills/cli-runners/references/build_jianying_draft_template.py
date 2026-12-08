@@ -14,6 +14,8 @@ import re
 from pathlib import Path
 
 from pyJianYingDraft import (
+    AudioMaterial,
+    AudioSegment,
     ClipSettings,
     DraftFolder,
     TextSegment,
@@ -54,7 +56,16 @@ def _is_skipped_by_review(clip_id: str, act_label: str, reviews: dict) -> bool:
 def collect_body_clips(out_dir: Path, manifest: dict, act_label: str, include_clips: list[str] | None) -> list[Path]:
     reviews = manifest.get("video_reviews") or {}
     if include_clips:
-        clips = [out_dir / (c if c.endswith(".mp4") else f"{c}.mp4") for c in include_clips]
+        clips: list[Path] = []
+        for c in include_clips:
+            raw = Path(c)
+            if raw.is_absolute() or "/" in c or "\\" in c:
+                cand = raw if raw.is_absolute() else (out_dir.parent.parent / raw)
+                if not cand.is_file():
+                    cand = out_dir / c
+            else:
+                cand = out_dir / (c if c.endswith(".mp4") else f"{c}.mp4")
+            clips.append(cand.resolve())
         missing = [str(p) for p in clips if not p.is_file()]
         if missing:
             raise FileNotFoundError(f"Missing requested MP4 clips: {missing}")
@@ -203,6 +214,32 @@ def build_draft(args: argparse.Namespace) -> None:
             timeline_rows.append(("ENDING_CARD_SUB", f"Text(white): {args.ending_subtext}", "-", f"{fmt_sec(sub_start)} -> {fmt_sec(sub_start + sub_dur_us)}", fmt_sec(sub_dur_us)))
         cursor += end_dur_us
 
+    if args.bgm_file:
+        bgm_path = Path(args.bgm_file)
+        if not bgm_path.is_absolute():
+            bgm_path = (project_dir / bgm_path).resolve()
+        if not bgm_path.is_file():
+            raise FileNotFoundError(f"BGM file not found: {bgm_path}")
+        bgm_mat = AudioMaterial(str(bgm_path))
+        bgm_dur = min(cursor, max(1, int(bgm_mat.duration)))
+        if bgm_dur > 0:
+            bgm_seg = AudioSegment(bgm_mat, target_timerange=Timerange(0, bgm_dur), volume=float(args.bgm_volume))
+            script.add_segment(bgm_seg, "bgm")
+            timeline_rows.append(("BGM", bgm_path.name, f"0.000s -> {fmt_sec(bgm_dur)}", f"0.000s -> {fmt_sec(bgm_dur)}", fmt_sec(bgm_dur)))
+
+    if args.srt_file:
+        srt_path = Path(args.srt_file)
+        if not srt_path.is_absolute():
+            srt_path = (project_dir / srt_path).resolve()
+        if srt_path.is_file() and srt_path.read_text(encoding="utf-8", errors="replace").strip():
+            script.import_srt(
+                str(srt_path),
+                "subtitles",
+                text_style=TextStyle(size=7.0, color=(1.0, 1.0, 1.0), align=1),
+                clip_settings=ClipSettings(transform_y=-0.78),
+            )
+            timeline_rows.append(("SUBTITLES", srt_path.name, "-", f"0.000s -> {fmt_sec(cursor)}", "-"))
+
     script.save()
     print(f"Draft saved to: {draft_root / draft_name}")
     print(f"Canvas: {args.width}x{args.height} @ {args.fps}fps | Total duration: {fmt_sec(cursor)}")
@@ -217,7 +254,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--project-dir", default=None)
     parser.add_argument("--draft-root", default=None)
     parser.add_argument("--draft-name", default=None)
-    parser.add_argument("--clips", nargs="+", default=None, help="explicit clip IDs in order; default scans out/EXX skipping reshoot")
+    parser.add_argument("--clips", nargs="+", default=None, help="explicit clip IDs or project-relative paths in order; default scans out/EXX skipping reshoot")
+    parser.add_argument("--bgm-file", default=None, help="optional local free audio file for bgm track")
+    parser.add_argument("--bgm-volume", type=float, default=0.25, help="initial BGM volume (0.0-1.0)")
+    parser.add_argument("--srt-file", default=None, help="optional .srt subtitle file to import")
     parser.add_argument("--hook-clip", default=None, help="optional clip ID whose tail/slice serves as opening hook")
     parser.add_argument("--hook-start", type=float, default=None, help="optional start seconds inside --hook-clip")
     parser.add_argument("--hook-dur", type=float, default=4.0, help="opening hook duration in seconds")

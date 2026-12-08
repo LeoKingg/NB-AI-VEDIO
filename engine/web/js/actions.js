@@ -1,9 +1,11 @@
+import { saveUnitReview } from './api.js';
 import { postWorkshop } from './api.js';
 import { views } from './bindings.js';
 import {
   openCompareModal,
   openFastReview,
   openZoomEl,
+  refreshFastReviewIfOpen,
   selectFastReviewVer,
   showHandoff,
   toggleSafeZone,
@@ -25,6 +27,7 @@ import {
   dragOver,
   dropImage,
   dropReferenceVideo,
+  selectTreatmentProposal,
   uploadImage,
   uploadMarkup,
   uploadReferenceVideo,
@@ -55,7 +58,7 @@ import {
   readerHistory,
   readerReferences,
 } from './views/reader.js';
-import { copyVideoSummary, runVideoLint, submitVideoReview } from './views/videos.js';
+import { assembleEpisodeUi, copyVideoSummary, runVideoLint, submitVideoReview } from './views/videos.js';
 import { renderScriptRoom } from './views/workshop.js';
 import {
   addOutlineBeat,
@@ -230,6 +233,12 @@ const actions = {
   editFormalScript: () => toggleScriptEdit(true),
   confirmReplicaConfig: () => saveReplicaConfig(session.selectedRefFile, { confirm: true, goWorkshop: true }),
   selectReferenceRoute: (element) => chooseReferenceRoute(element.dataset.route),
+  selectTreatment: (element) => selectTreatmentProposal(element.dataset.proposalId),
+  quickApproveCandidate: async (element) => {
+    const ok = await saveUnitReview(element.dataset.unit, 'approved', element.dataset.version, '', null);
+    if (ok) refreshFastReviewIfOpen();
+  },
+  assembleEpisode: () => assembleEpisodeUi(),
   openBreakdown: () => views.scriptPage('breakdown'),
   removeOutlineBeat: (element) => removeOutlineItem('beat',Number(element.dataset.actIndex),Number(element.dataset.beatIndex)),
 };

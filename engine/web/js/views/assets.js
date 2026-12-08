@@ -84,6 +84,19 @@ export function confirmMediaDelete(file) {
   document.getElementById('deleteMediaDialog').showModal();
 }
 
+export async function selectTreatmentProposal(proposalId) {
+  const project = session.currentSlug;
+  const mixNote = document.getElementById('treatmentMixNote')?.value || '';
+  const r = await fetch('/api/treatments/select', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project, selected_id: proposalId, mix_note: mixNote }),
+  });
+  if (!r.ok) return showResponseError(r, '视听定调保存失败');
+  toast(`已选定导演视听方案 ${proposalId}`);
+  await load();
+}
+
 export function renderAssetLibrary() {
   const actors = session.projectData.manifest.entities?.actors || {};
   const picker = document.getElementById('audioActor');
@@ -95,6 +108,40 @@ export function renderAssetLibrary() {
     ...(session.projectData.moodboard || []).map(item => [item, '情绪板']),
     ...(session.projectData.contact_sheets || []).map(item => [item, '拆片接触表']),
   ];
+  const units = session.projectData.manifest.units || {};
+  const treatments = session.projectData.manifest.treatments || {};
+  const proposals = treatments.proposals || [];
+  const blindBox = byId('treatmentBlindBox');
+  if (blindBox) {
+    if (proposals.length) {
+      blindBox.innerHTML = `
+        <section class="treatment-panel">
+          <div class="asset-heading">
+            <h3>导演视听样片盲选（Show, Don't Ask）</h3>
+            <span class="pill ${treatments.selected_id ? 'ok' : ''}">${treatments.selected_id ? '已定调：' + esc(treatments.selected_id) : '点击你最有感觉的一版'}</span>
+          </div>
+          <div class="treatment-grid">
+            ${proposals.map(p => {
+              const sampleUnit = units[p.sample_unit_id];
+              const sampleImg = latestFile(sampleUnit);
+              const active = treatments.selected_id === p.id;
+              const kws = (p.jianying_music?.search_keywords_cn || []).slice(0, 2).join(' / ');
+              return `<article class="treatment-card ${active ? 'selected' : ''}">
+                <div class="treatment-thumb">${sampleImg ? `<img src="${esc(fileUrl(sampleImg))}" alt="${esc(p.title)}" data-zoom-src="${esc(fileUrl(sampleImg))}" data-zoom-caption="${esc(p.title)}" data-action="openZoomEl">` : icon('image', 30)}</div>
+                <strong>${esc(p.id)} · ${esc(p.title)}</strong>
+                <div class="muted" style="font-size:12.5px">${esc(p.feeling_summary)}</div>
+                ${p.camera_plan_summary ? `<div class="muted" style="font-size:11.5px">镜头语言：${esc(p.camera_plan_summary)}</div>` : ''}
+                ${kws ? `<div class="muted" style="font-size:11.5px">剪映配乐词：${esc(kws)}</div>` : ''}
+                <button type="button" class="${active ? 'btn-ok' : 'btn-accent'}" data-action="selectTreatment" data-proposal-id="${esc(p.id)}">${active ? '当前已选定' : '就按这个感觉拍'}</button>
+              </article>`;
+            }).join('')}
+          </div>
+          <div><input id="treatmentMixNote" type="text" style="width:100%" placeholder="可选混搭意见（例如：选 T1 的冷峻构图，但对白部分保留 T2 的自然呼吸感）" value="${esc(treatments.mix_note || '')}"></div>
+        </section>`;
+    } else {
+      blindBox.innerHTML = '';
+    }
+  }
   const hero = session.projectData.manifest.units?.['HERO-LOOKDEV'];
   const bases = Object.values(session.projectData.manifest.units || {}).filter(u=>u.layer === 'entity');
   const heroFile = latestFile(hero);

@@ -324,6 +324,88 @@ S01: --ref 音1=file:assets/audio/a1.wav --ref 音2=file:assets/audio/a2.wav --r
         self.assertEqual("PASS", res_ok["status"])
         self.assertNotIn("VID-CAMERA-MOTION-CONFLICT", {f["rule_id"] for f in res_ok["findings"]})
 
+    def test_video_linter_blocks_empty_space_plate_m2v_and_checks_obs011_guards(self):
+        init_project("obs011_demo", "OBS-011 拦截测试", platform="cinema-16x9", projects_root=self.projects)
+        proj = self.projects / "obs011_demo"
+        (proj / "01_script_pack.md").write_text("# 《OBS-011》\n- **全片固定风格句**：写实电影质感。\n", encoding="utf-8")
+        lock_script("obs011_demo", self.projects)
+        sync_units(
+            "obs011_demo",
+            [
+                {"id": "ENT-SPACE", "layer": "entity", "entity_group": "spaces", "entity_id": "SPC-1", "act": "00", "model": "seedream-5.5", "prompt": "空景"},
+                {"id": "ENT-MOM", "layer": "entity", "entity_group": "actors", "entity_id": "ACT-MOM", "act": "00", "model": "seedream-5.5", "prompt": "母亲"},
+                {"id": "ENT-CLERK", "layer": "entity", "entity_group": "actors", "entity_id": "ACT-CLERK", "act": "00", "model": "seedream-5.5", "prompt": "学徒"},
+                {"id": "HERO-LOOKDEV", "layer": "hero", "act": "00", "model": "seedream-5.5", "prompt": "定调"},
+                {"id": "ACT01-S01-START", "layer": "shot", "act": "01", "shot_id": "ACT01-S01", "shot_order": 1, "model": "seedream-5.5", "refs": ["ENT-SPACE", "ENT-MOM", "ENT-CLERK"], "prompt": "组合首帧"},
+            ],
+            projects_root=self.projects,
+            entities=[
+                {"id": "SPC-1", "group": "spaces", "name": "面馆", "master_asset": "ENT-SPACE"},
+                {"id": "ACT-MOM", "group": "actors", "name": "林秀兰", "anchors": ["ENT-MOM"], "tone_notes": "低哑克制女声"},
+                {"id": "ACT-CLERK", "group": "actors", "name": "阿杰", "anchors": ["ENT-CLERK"], "tone_notes": "偏薄年轻男声"},
+            ],
+        )
+        for uid in ("ENT-SPACE", "ENT-MOM", "ENT-CLERK", "HERO-LOOKDEV", "ACT01-S01-START"):
+            ingest_bytes("obs011_demo", uid, f"{uid}-bytes".encode(), f"{uid}.png", projects_root=self.projects)
+            set_review("obs011_demo", uid, "approved", version="v1", projects_root=self.projects)
+        data = load_manifest("obs011_demo", self.projects)
+        for u in data["units"].values():
+            u["lint_status"] = "PASS"
+        save_manifest("obs011_demo", data, self.projects)
+        manifest = load_manifest("obs011_demo", self.projects)
+
+        bad_m2v = """# E01（Seedance 2.0 Fast）
+
+| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |
+|---|---|---|---|---|---|---|
+| S01 | 10s | 对白 | 固定 | 林秀兰、阿杰 | 面馆 | 林秀兰：你好 |
+
+<!-- 生成参考
+S01: --ref bar=unit:ENT-SPACE --ref mom=unit:ENT-MOM --ref clerk=unit:ENT-CLERK
+-->
+
+## S01
+
+基础视觉风格：写实电影质感。
+参考{{bar}}、{{mom}}、{{clerk}}。
+镜头1：林秀兰嘴唇随每个字清晰地一开一合说 {你好}。
+镜头2：阿杰站在对面。
+声音只有角色台词、环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。
+"""
+        res_bad = lint_video_text(bad_m2v, model_id="seedance-2.0", project_root=proj, manifest=manifest, act="01")
+        rules_bad = {f["rule_id"] for f in res_bad["findings"]}
+        self.assertEqual("FAIL", res_bad["status"])
+        self.assertIn("VID-M2V-EMPTY-SPACE-PLATE", rules_bad)
+        self.assertIn("VID-MULTISHOT-NO-SPLIT-DUR", rules_bad)
+        self.assertIn("VID-VOICE-TONE-MISSING", rules_bad)
+        self.assertIn("VID-NONSPEAKER-LOCK-MISSING", rules_bad)
+
+        good_m2v = """# E01（Seedance 2.0 Fast）
+
+| 段 | 时长 | 功能 | 运镜 | 人物 | 场景 | 台词 |
+|---|---|---|---|---|---|---|
+| S01 | 10s | 对白 | 固定 | 林秀兰、阿杰 | 面馆 | 林秀兰：你好 |
+
+<!-- 生成参考
+S01: --ref shot=unit:ACT01-S01-START --ref mom=unit:ENT-MOM --ref clerk=unit:ENT-CLERK
+-->
+
+## S01
+
+基础视觉风格：写实电影质感。
+参考{{shot}}、{{mom}}、{{clerk}}。
+镜头1：6秒。林秀兰以低哑女声嘴唇随每个字清晰地一开一合说 {你好}，未发言角色保持嘴唇全程轻闭。
+镜头2：4秒。阿杰站在对面，保持嘴唇轻闭。
+声音只有角色台词、环境声和动作音效；不要生成 BGM，不要生成旁白字幕、台词字幕或对白字幕。
+"""
+        res_ok = lint_video_text(good_m2v, model_id="seedance-2.0", project_root=proj, manifest=manifest, act="01")
+        rules_ok = {f["rule_id"] for f in res_ok["findings"]}
+        self.assertEqual("PASS", res_ok["status"], res_ok["findings"])
+        self.assertNotIn("VID-M2V-EMPTY-SPACE-PLATE", rules_ok)
+        self.assertNotIn("VID-MULTISHOT-NO-SPLIT-DUR", rules_ok)
+        self.assertNotIn("VID-VOICE-TONE-MISSING", rules_ok)
+        self.assertNotIn("VID-NONSPEAKER-LOCK-MISSING", rules_ok)
+
 
 if __name__ == "__main__":
     unittest.main()

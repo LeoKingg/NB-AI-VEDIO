@@ -7,8 +7,8 @@ from typing import Any, Callable
 
 from .project_state import abstract_entity_ids, is_approved_file_missing, known_asset_ids, normalize_act_id
 from .registry import (
-    KNOWN_MODEL_SLUG_RE, REGISTRY_ROOT, RegistryError, load_common_advisories, load_models,
-    rule_patterns, style_matrix_model, validate_model_patterns,
+    KNOWN_MODEL_SLUG_RE, REGISTRY_ROOT, RegistryError, compile_pattern, compiled_rule_patterns,
+    load_common_advisories, load_models, style_matrix_model,
 )
 
 
@@ -39,11 +39,25 @@ DEFAULT_OBSERVATIONS_PATH = Path(__file__).resolve().parent.parent / "evolution"
 OBS_HEADING_RE = re.compile(r"^###\s+`(OBS-\d+)`｜(.+?)\s*$", re.MULTILINE)
 OBS_STATUS_RE = re.compile(r"^- \*\*状态\*\*：\s*`([^`]+)`", re.MULTILINE)
 OBS_SCOPE_RE = re.compile(r"^- \*\*涉及模型\s*/\s*环节\*\*：\s*(.+?)\s*$", re.MULTILINE)
+OBS_SOLUTION_RE = re.compile(r"^- \*\*候选解法\*\*：([\s\S]*?)(?=^- \*\*|\Z)", re.MULTILINE)
+NB_WEAK_SPACE_LOCK_RE = re.compile(r"\bImage\s*1\s+(?:sets|provides|supplies)\b", re.IGNORECASE)
+NB_REFRAME_OR_EDIT_OPEN_RE = re.compile(
+    r"\b(?:Combine\s+the\s+provided|Create\s+a\s+new|Edit\s+Image\s*1)\b",
+    re.IGNORECASE,
+)
+PROP_EXCLUDE_PHRASE_RE = re.compile(r"\b(?:ignoring|without|exclude)\b|不继承|不含", re.IGNORECASE)
 ACTIVE_OBS_STATUSES = {"hypothesis", "observing", "ready-for-candidate"}
 GENERIC_STAGE_HINT_RE = re.compile(r"Stage\s*[01]|分镜|00_geometry_fact_card", re.IGNORECASE)
 CLOCK_MENTION_RE = re.compile(r"\bwall\s+clock\b|挂钟", re.IGNORECASE)
 CLOCK_TIME_RE = re.compile(r"\b\d{1,2}:\d{2}\b|\d{1,2}\s*点(?:半|\d{1,2}分?)?")
 STATE_TRANSITION_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(?:->|→)\s*([A-Za-z0-9_.-]+)(?:\s*\|\s*(.+?))?\s*$")
+LENS_MM_RE = re.compile(r"\b(18|21|24|28|32|35|40|50|65|85|100|135)\s*mm\b", re.IGNORECASE)
+SHOT_SIZE_BUCKETS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("wide", re.compile(r"大远景|远景|全景|\b(?:extreme\s+wide|wide|full|establishing)\s+(?:shot|frame)\b", re.IGNORECASE)),
+    ("medium", re.compile(r"中全景|中景|中近景|\b(?:medium|two-shot|over-the-shoulder|OTS)\b", re.IGNORECASE)),
+    ("close", re.compile(r"大特写|极特写|特写|近景|\b(?:close-up|extreme\s+close-up|macro|insert)\b", re.IGNORECASE)),
+    ("angle", re.compile(r"俯拍|仰拍|微仰|微俯|荷兰角|鸟瞰|蚁视|\b(?:low-angle|high-angle|worm's-eye|bird's-eye|dutch\s+angle|POV)\b", re.IGNORECASE)),
+)
 REF_EXCLUDE_HINT_RE = re.compile(
     r"不继承|不含|去除|移除|空手|不再持|已交出|without|exclude|do\s+not\s+inherit|empty[\s-]hand",
     re.IGNORECASE,
@@ -86,7 +100,13 @@ def active_observations_for_models(
             and bool(GENERIC_STAGE_HINT_RE.search(scope))
         )
         if model_matched or generic_matched:
-            results.append({"id": obs_id, "title": title, "status": status, "scope": scope})
+            sol_m = OBS_SOLUTION_RE.search(block)
+            sol_raw = sol_m.group(1) if sol_m else ""
+            sol_clean = re.sub(r"[`*_>#]+", "", sol_raw)
+            sol_clean = re.sub(r"\s+", " ", sol_clean).strip()
+            if len(sol_clean) > 220:
+                sol_clean = sol_clean[:217].rstrip() + "..."
+            results.append({"id": obs_id, "title": title, "status": status, "scope": scope, "solution": sol_clean})
     return results
 
 
@@ -340,6 +360,80 @@ def _check_prop_state_continuity(data: dict[str, Any], unit_ids: set[str] | None
     return findings
 
 
+def _check_cinematic_variety(data: dict[str, Any], unit_ids: set[str] | None) -> list[Finding]:
+    """Emit non-blocking P1 advisories when an act degenerates into uniform 50mm locked medium shots."""
+    if unit_ids is not None:
+        return []
+    units_map = data.get("units", {})
+    shots_by_act: dict[str, list[tuple[str, dict[str, Any]]]] = {}
+    for uid, unit in units_map.items():
+        if unit.get("layer") == "shot" and str(unit.get("keyframe_slot") or "start") == "start":
+            act_key = normalize_act_id(unit.get("act")) or "01"
+            shots_by_act.setdefault(act_key, []).append((uid, unit))
+
+    findings: list[Finding] = []
+    for act_key, items in sorted(shots_by_act.items()):
+        if len(items) < 5:
+            continue
+        total = len(items)
+        locked_cnt = 0
+        hero_cnt = 0
+        lens_values: list[str] = []
+        size_buckets_seen: set[str] = set()
+
+        for _, unit in items:
+            move = str(unit.get("planned_camera_move") or "").strip().lower()
+            if not move or move == "locked":
+                locked_cnt += 1
+            if str(unit.get("shot_tier") or "").strip().lower() == "hero":
+                hero_cnt += 1
+            prompt = str(unit.get("prompt") or "") + "\n" + str(unit.get("prompt_cn") or "")
+            explicit_lens = str(unit.get("lens_mm") or "").strip()
+            if explicit_lens:
+                lens_values.append(explicit_lens.lower().rstrip("mm"))
+            else:
+                lenses = LENS_MM_RE.findall(prompt)
+                if lenses:
+                    lens_values.append(lenses[0])
+            explicit_size = str(unit.get("shot_size") or "").strip()
+            if explicit_size:
+                size_buckets_seen.add(explicit_size.lower())
+            for bucket_name, pat in SHOT_SIZE_BUCKETS:
+                if pat.search(prompt):
+                    size_buckets_seen.add(bucket_name)
+
+        if locked_cnt / total > 0.75:
+            findings.append(
+                Finding(
+                    "P1",
+                    "ADV-CINEMA-MONOTONY-CAMERA",
+                    f"第 {act_key} 幕 {locked_cnt}/{total} 镜均为固定机位（>75%），建议按二八配额为高潮/转折镜解锁 dolly-in / track / follow / rack-focus / arc 等动机运镜",
+                    None,
+                )
+            )
+        if lens_values:
+            top_lens = max(set(lens_values), key=lens_values.count)
+            if lens_values.count(top_lens) / total >= 0.8 and len(size_buckets_seen) <= 1:
+                findings.append(
+                    Finding(
+                        "P1",
+                        "ADV-CINEMA-MONOTONY-FRAMING",
+                        f"第 {act_key} 幕 {lens_values.count(top_lens)}/{total} 镜集中于 {top_lens}mm 且景别/机位角度缺乏反差，建议拉出远近景别、广角/长焦与高低视角对比",
+                        None,
+                    )
+                )
+        if hero_cnt == 0:
+            findings.append(
+                Finding(
+                    "P1",
+                    "ADV-HERO-QUOTA-MISSING",
+                    f"第 {act_key} 幕共 {total} 镜但未标定任何 `shot_tier: hero` 重点表现力镜头，建议划定 20%–30% 高潮/钩子镜优先分配复杂运镜与多候选采样",
+                    None,
+                )
+            )
+    return findings
+
+
 def lint_manifest(
     data: dict[str, Any],
     registry_root: Path | None = None,
@@ -364,13 +458,20 @@ def lint_manifest(
     known = known_asset_ids(data)
     abstract_ids = abstract_entity_ids(data)
     units_map = data.get("units", {})
+    missing_cache: dict[str, bool] = {}
+
+    def _check_missing(uid_key: str, u_obj: dict[str, Any]) -> bool:
+        if uid_key not in missing_cache:
+            missing_cache[uid_key] = is_approved_file_missing(u_obj, project_root)
+        return missing_cache[uid_key]
+
     hero = units_map.get("HERO-LOOKDEV")
     hero_approved = bool(
         hero
         and hero.get("review_status", "approved") == "approved"
         and hero.get("approved_version")
         and not hero.get("dirty")
-        and not is_approved_file_missing(hero, project_root)
+        and not _check_missing("HERO-LOOKDEV", hero)
     )
     hero_plan_warned = False
     used_models: set[str] = set()
@@ -395,7 +496,6 @@ def lint_manifest(
         used_models.add(model_id)
         if unit_kind == "image":
             used_image_models.add(model_id)
-        validate_model_patterns(card, model_id)
         if card.get("status", "active") != "active" or (card.get("category") and card.get("category") != unit_kind):
             findings.append(
                 Finding(
@@ -496,7 +596,7 @@ def lint_manifest(
                     findings.append(
                         Finding("P0", "ENG-REF-NOT-APPROVED", f"Reference has no approved version: {ref}", unit_id)
                     )
-            elif is_approved_file_missing(referenced, project_root):
+            elif _check_missing(ref, referenced):
                 findings.append(
                     Finding("P0", "ENG-REF-NOT-ON-DISK", f"Approved reference file is missing: {ref}", unit_id)
                 )
@@ -591,7 +691,7 @@ def lint_manifest(
         for rule in card.get("hard_forbidden_patterns", []):
             pattern = str(rule.get("pattern", ""))
             try:
-                matched = re.search(pattern, prompt, re.IGNORECASE)
+                matched = compile_pattern(pattern).search(prompt)
             except re.error as exc:
                 raise RegistryError(f"Invalid regex in model '{model_id}' rule '{rule.get('rule_id', 'MODEL-HARD')}': {exc}") from exc
             if matched and rule.get("rule_id") != "ENG-TODO":
@@ -607,7 +707,7 @@ def lint_manifest(
             ]
             if selectors and not any(selectors):
                 continue
-            matched = all(re.search(p, prompt, re.IGNORECASE) for p in rule_patterns(rule))
+            matched = all(pat.search(prompt) for pat in compiled_rule_patterns(rule))
             if matched:
                 findings.append(
                     Finding("P1", str(rule.get("rule_id", "MODEL-SOFT")), str(rule.get("message", "Model advisory")), unit_id)
@@ -635,6 +735,52 @@ def lint_manifest(
             hook = HOOK_REGISTRY.get(str(hook_name))
             if hook:
                 findings.extend(hook(unit_id, unit, data, card))
+
+        if model_id == "nano-banana-2.1" and unit.get("layer") == "shot":
+            ref_units = [units_map.get(str(r)) for r in refs if units_map.get(str(r))]
+            has_space_ref = any(ru.get("layer") == "entity" and ru.get("entity_group") == "spaces" for ru in ref_units)
+            lens_val = unit.get("lens_mm")
+            try:
+                lens_num = int(lens_val) if lens_val is not None and not isinstance(lens_val, bool) else 0
+            except (TypeError, ValueError):
+                lens_num = 0
+            shot_sz = str(unit.get("shot_size") or "").strip().upper()
+            tight_target = lens_num >= 50 or shot_sz in {"MS", "MCU", "CU", "ECU"}
+            if (
+                has_space_ref
+                and tight_target
+                and NB_WEAK_SPACE_LOCK_RE.search(prompt)
+                and not NB_REFRAME_OR_EDIT_OPEN_RE.search(prompt)
+            ):
+                findings.append(
+                    Finding(
+                        "P1",
+                        "NB-REFRAME-WEAK-VERB",
+                        "Nano Banana 2.1 从空间母板重构中近/特写（>=50mm 或 MS/MCU/CU）时，请使用 Mode 1 重构动词（`Combine the provided images into a ...` / `Create a new image...`）或 Mode 2 `Edit Image 1...`，避免用 `Image 1 sets/provides...` 弱锁定导致模型退回广角监控全景",
+                        unit_id,
+                    )
+                )
+
+            props_bucket = data.get("entities", {}).get("props", {})
+            ref_ex_map = unit.get("ref_excludes") if isinstance(unit.get("ref_excludes"), dict) else {}
+            for ref_id in refs:
+                ru = units_map.get(str(ref_id))
+                if not ru or ru.get("entity_group") != "props":
+                    continue
+                prop_ent = props_bucket.get(str(ru.get("entity_id") or ""))
+                if isinstance(prop_ent, dict) and len(prop_ent.get("states") or {}) >= 2:
+                    has_exclude = bool(str(ref_ex_map.get(str(ref_id)) or "").strip()) or bool(
+                        PROP_EXCLUDE_PHRASE_RE.search(prompt)
+                    )
+                    if not has_exclude:
+                        findings.append(
+                            Finding(
+                                "P1",
+                                "NB-PROP-STATES-NO-EXCLUDE",
+                                f"道具底图 {ref_id} 对应实体含多阶段 states（{list((prop_ent.get('states') or {}).keys())}），请在 `ref_excludes` 或提示词中显式声明排除未登场物件（`ignoring...` / `不继承...`），防止后段道具污染前段画面",
+                                unit_id,
+                            )
+                        )
 
         if (
             has_dynamic_clock
@@ -673,6 +819,7 @@ def lint_manifest(
         )
 
     findings.extend(_check_prop_state_continuity(data, unit_ids))
+    findings.extend(_check_cinematic_variety(data, unit_ids))
     findings.extend(
         observation_preflight_findings(
             used_models,

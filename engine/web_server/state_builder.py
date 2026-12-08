@@ -25,7 +25,7 @@ from ..media import (
 )
 from ..reference_breakdown import list_reference_breakdowns
 from ..reference_replica import get_replica
-from ..registry import REGISTRY_ROOT, load_models, load_platforms
+from ..registry import REGISTRY_ROOT, load_models, load_platforms, load_treatment_archetypes
 from ..script_workshop import get_workshop
 from ..video_linter import parse_video_document, resolve_binding_target
 
@@ -391,6 +391,7 @@ def build_state(slug: str, projects_root: Path | None = None, registry_root: Pat
             "projects": catalog["projects"],
             "platforms": catalog["platforms"],
             "image_models": catalog["image_models"],
+            "treatment_archetypes": load_treatment_archetypes(registry_root or REGISTRY_ROOT),
         }
 
 
@@ -418,5 +419,6 @@ def build_empty_state(projects_root: Path | None = None, registry_root: Path | N
         "canvas_layout": {},
         "videos": {"finals": [], "clips": [], "qa_sheets": []},
         "video_scripts": [],
+        "treatment_archetypes": load_treatment_archetypes(registry_root or REGISTRY_ROOT),
         **catalog,
     }

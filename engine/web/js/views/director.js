@@ -92,6 +92,18 @@ export function renderInspector() {
   const scrollTop = sameUnit ? body.scrollTop : 0;
   const lang = unit.prompt_cn ? `<details class="prompt-copy"><summary>中文对照</summary><pre>${esc(unit.prompt_cn)}</pre><button data-action="copyUnitPromptCn">复制中文对照</button></details>` : '';
   const refShot = unitReferenceShot(unit);
+  const quadHtml = versions.length >= 2
+    ? `<div class="inspector-block"><div class="asset-heading"><h3>四宫格多候选秒选</h3><span class="muted">点击直接定稿</span></div>
+        <div class="quad-grid">${versions.slice(-4).map((v, idx) => {
+          const isCur = v.version === session.inspectorVersion;
+          const isApp = v.version === unit.approved_version && unit.review_status === 'approved';
+          return `<button type="button" class="quad-cell ${isCur ? 'active' : ''} ${isApp ? 'approved' : ''}" data-action="quickApproveCandidate" data-unit="${uid}" data-version="${esc(v.version)}">
+            <img src="${esc(fileUrl(v.file))}" alt="${esc(v.version)}">
+            <span class="quad-badge">${idx + 1} · ${esc(v.version)}</span>
+            <span class="quad-pick">${isApp ? '已定稿' : '秒选定稿'}</span>
+          </button>`;
+        }).join('')}</div></div>`
+    : '';
   body.dataset.unit = unit.id;
   body.innerHTML = `
     <div class="inspector-overview"><div class="inspector-kicker">${esc(workLabel(unit.layer))}</div><h3>${esc(unitDisplayName(unit,session.projectData.manifest.entities))}</h3>
@@ -100,6 +112,7 @@ export function renderInspector() {
       ${unit.model ? `<span class="pill">${esc(unit.model)}</span>` : ''}
       ${unit.aspect_ratio ? `<span class="pill">${esc(unit.aspect_ratio)}</span>` : ''}</div></div>
     <div class="inspector-preview">${stageFrame(version, unit.title || unit.id, '待上传候选图')}</div>
+    ${quadHtml}
     ${refShot ? `<div class="inspector-block"><h3>原片画面对照</h3>${renderCompactReplicaCompare(refShot, '原片对应镜')}</div>` : ''}
     <div class="inspector-block"><div class="asset-heading"><h3>画面版本</h3><span class="muted">${versions.length} 版</span></div>
       <div class="version-rail">${versions.map(v => `<button data-version="${esc(v.version)}" aria-pressed="${v.version === session.inspectorVersion}" title="${esc(v.original_filename || '')}" data-action="selectInspectorVersion">${esc(v.version)}${v.version === unit.approved_version ? ' · 定稿' : ''}</button>`).join('') || '<span class="muted">尚无版本</span>'}</div>

@@ -12,6 +12,9 @@ ARC_START_RE = re.compile(r"<!--\s*VISUAL_ARC_START:\s*([A-Za-z0-9_.-]+)\s*-->")
 ARC_END_RE = re.compile(r"<!--\s*VISUAL_ARC_END\s*-->")
 ENTITY_START_RE = re.compile(r"<!--\s*ENTITY_START:\s*([A-Za-z0-9_.-]+)\s*-->")
 ENTITY_END_RE = re.compile(r"<!--\s*ENTITY_END\s*-->")
+MACRO_START_RE = re.compile(r"<!--\s*MACRO:\s*(@[A-Za-z0-9_.:-]+)\s*-->")
+MACRO_END_RE = re.compile(r"<!--\s*MACRO_END\s*-->")
+STRICT_MACRO_REF_RE = re.compile(r"(?<![A-Za-z0-9_])(@(?:STYLE(?:_CN)?|CAST:[A-Za-z0-9_.:-]+))(?![A-Za-z0-9_.:-])")
 
 KNOWN_UNIT_KEYS = {
     "layer",
@@ -33,6 +36,9 @@ KNOWN_UNIT_KEYS = {
     "dialogue_excerpt",
     "shot_function",
     "planned_camera_move",
+    "shot_tier",
+    "lens_mm",
+    "shot_size",
     "audio_bridge",
     "cut_note",
     "motion_intent",
@@ -60,6 +66,9 @@ STRING_KEYS = {
     "dialogue_excerpt",
     "shot_function",
     "planned_camera_move",
+    "shot_tier",
+    "lens_mm",
+    "shot_size",
     "audio_bridge",
     "cut_note",
     "motion_intent",
@@ -183,6 +192,8 @@ def _parse_block(unit_id: str, body: str) -> dict[str, Any]:
         unit["depends_on"] = [str(unit["depends_on"])] if unit["depends_on"] else []
     unit.setdefault("aux_inputs", [])
     unit.setdefault("keyframe_slot", "start")
+    if "shot_tier" in unit and unit["shot_tier"] not in {None, "", "hero", "standard", "bridge"}:
+        raise ParseError(f"Invalid shot_tier for {unit_id}: {unit['shot_tier']!r} (expected hero, standard, or bridge)")
     if "state_tags" in unit and unit["state_tags"] is not None and not isinstance(unit["state_tags"], dict):
         raise ParseError(f"state_tags for {unit_id} must be a mapping like {{PRP-PHONE: S0}}")
     if "state_transitions" in unit and unit["state_transitions"] is not None and not isinstance(unit["state_transitions"], dict):
@@ -207,14 +218,46 @@ def _parse_entity_block(entity_id: str, body: str) -> dict[str, Any]:
     return entity
 
 
+def _parse_macros(text: str) -> dict[str, str]:
+    macros: dict[str, str] = {}
+    cursor = 0
+    while match := MACRO_START_RE.search(text, cursor):
+        end = MACRO_END_RE.search(text, match.end())
+        if not end:
+            raise ParseError(f"Missing MACRO_END for {match.group(1)}")
+        key = match.group(1).strip()
+        macros[key] = text[match.end():end.start()].strip()
+        cursor = end.end()
+    return macros
+
+
+def _expand_macros(value: str, macros: dict[str, str], unit_id: str) -> str:
+    if not value or "@" not in value:
+        return value
+    out = value
+    if macros:
+        ordered = sorted(macros.keys(), key=len, reverse=True)
+        pat = re.compile(r"(?<![A-Za-z0-9_])(" + "|".join(re.escape(k) for k in ordered) + r")(?![A-Za-z0-9_.:-])")
+        out = pat.sub(lambda m: macros[m.group(1)], out)
+    missing = STRICT_MACRO_REF_RE.findall(out)
+    if missing:
+        raise ParseError(f"Undefined macro(s) in {unit_id}: {', '.join(sorted(set(missing)))}")
+    return out
+
+
 def parse_document_text(text: str) -> tuple[list[dict[str, Any]], dict[str, list[str]], list[dict[str, Any]]]:
+    macros = _parse_macros(text)
     units: list[dict[str, Any]] = []
     cursor = 0
     while match := START_RE.search(text, cursor):
         end = END_RE.search(text, match.end())
         if not end:
             raise ParseError(f"Missing PROMPT_END for {match.group(1)}")
-        units.append(_parse_block(match.group(1), text[match.end():end.start()]))
+        unit = _parse_block(match.group(1), text[match.end():end.start()])
+        for field in ("prompt", "prompt_cn"):
+            if isinstance(unit.get(field), str):
+                unit[field] = _expand_macros(unit[field], macros, unit["id"])
+        units.append(unit)
         cursor = end.end()
 
     arcs: dict[str, list[str]] = {}
