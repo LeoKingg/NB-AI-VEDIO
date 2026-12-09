@@ -146,7 +146,11 @@ class ScriptWorkshopV2Tests(unittest.TestCase):
         bad = ws.validate_script_pack("# 空壳剧本\n只有一句随笔。")
         self.assertFalse(bad["ok"])
         codes = {item["code"] for item in bad["p0"]}
-        self.assertTrue({"MISSING_FIXED_STYLE", "MISSING_ASSET_STYLE", "MISSING_CAST", "MISSING_SPACE", "MISSING_SCRIPT_BEATS"}.issubset(codes))
+        self.assertTrue({"MISSING_CAST", "MISSING_SPACE", "MISSING_SCRIPT_BEATS"}.issubset(codes))
+        # G1-01: Formal style sentences moved to Gate 2; no longer P0 blockers pre-lock.
+        self.assertNotIn("MISSING_FIXED_STYLE", codes)
+        self.assertNotIn("MISSING_ASSET_STYLE", codes)
+        self.assertIn("MISSING_MOOD_INTENT", {item["code"] for item in bad["p1"]})
 
         good = ws.validate_script_pack(VALID_FULL_SCRIPT, mode="adaptation")
         self.assertTrue(good["ok"], good["p0"])

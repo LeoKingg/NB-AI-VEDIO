@@ -120,12 +120,13 @@ class DocsAndRegistryIntegrityTests(unittest.TestCase):
             set_review(slug, u["id"], "approved", version="v1", projects_root=self.projects)
 
         # Then sync & ready-lint dependent end-slot shots -> 0 P0!
+        # G3-04 / G4-01: In-place edit / end-slot shots MUST NOT repeat Layer-1 style sentence at the start.
         sync_units(slug, end_shots, arcs, self.projects)
         self.assertEqual(0, self._run_cli_lint(slug, mode="ready", layer="shot"))
         for u in end_shots:
-            self.assertTrue(
+            self.assertFalse(
                 str(u["prompt"]).startswith(FIXED_STYLE_SENTENCE),
-                f"Stage-1 end shot {u['id']} must start verbatim with whole-film fixed style sentence",
+                f"Stage-1 in-place end shot {u['id']} must not repeat whole-film style sentence",
             )
             ingest_bytes(slug, u["id"], f"{u['id']}-img".encode(), f"{u['id']}.png", projects_root=self.projects)
             set_review(slug, u["id"], "approved", version="v1", projects_root=self.projects)
@@ -180,11 +181,22 @@ class DocsAndRegistryIntegrityTests(unittest.TestCase):
         for forbidden in ("声景基调", "少配乐", "低音铺底"):
             self.assertNotIn(forbidden, bible_text)
 
-        # Gatekeeper skill & rubrics must not retain M3-reserved labels or ghost CLI flags.
+        # Gatekeeper skill & rubrics must not retain M3-reserved labels, ghost CLI flags, or legacy local-transcoder ban.
         for gk_file in (REPO_ROOT / "skills/gatekeeper-finisher").rglob("*.md"):
             content = gk_file.read_text(encoding="utf-8")
-            for ghost in ("M3 预留", "M3阶段预留", "--every 1", "--detect-subs", "seams"):
+            for ghost in ("M3 预留", "M3阶段预留", "--every 1", "--detect-subs", "seams", "不依赖本地命令行转码工具"):
                 self.assertNotIn(ghost, content, f"Ghost/stale token {ghost!r} in {gk_file.relative_to(REPO_ROOT)}")
+
+        # Batch 4 cleanup guards: no casting sheet, bleached-white, 10%, 双唇轻闭蓄势, 三分之二斜角, or 3D 粗白模 in active recipes/blueprint.
+        for cleaned_path, banned_tokens in (
+            (REPO_ROOT / "registry/models/nano-banana-2.1/recipes.md", ("film casting sheet", "bleached-white", "占画宽约10%", "双唇轻闭蓄势")),
+            (SEEDREAM_RECIPES_PATH, ("占画宽约10%", "双唇轻闭蓄势", "三分之二斜角", "不含一次性雨湿、伤痕或泪痕")),
+            (SEEDANCE_25_RECIPES_PATH, ("3D 粗白模", "林晚（V.O.）")),
+            (BLUEPRINT_PATH, ("占画宽约10%", "双唇轻闭蓄势", "三分之二斜角")),
+        ):
+            txt = cleaned_path.read_text(encoding="utf-8")
+            for tok in banned_tokens:
+                self.assertNotIn(tok, txt, f"Batch 4 banned token {tok!r} still present in {cleaned_path.relative_to(REPO_ROOT)}")
 
     def test_seedance_25_and_20_recipes_pass_video_linter_zero_p0(self):
         # Build a valid approved project so full manifest/phase4 checks run during video lint.

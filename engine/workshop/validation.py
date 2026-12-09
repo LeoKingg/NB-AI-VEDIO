@@ -109,12 +109,18 @@ def validate_script_pack(
             "mechanical_disclaimer": MECHANICAL_CHECK_DISCLAIMER,
         }
 
+    # G1-01: Formal two-layer style locks are settled in Gate 2 blind treatment selection;
+    # pre-lock script checks no longer hard-block on fixed_style_sentence / asset_style_sentence.
     fixed_style = extract_fixed_style_sentence(text)
     asset_style = extract_asset_style_sentence(text)
-    if not fixed_style:
-        p0.append({"code": "MISSING_FIXED_STYLE", "message": "缺少确切的「全片固定风格句：」。"})
-    if not asset_style:
-        p0.append({"code": "MISSING_ASSET_STYLE", "message": "缺少确切的「纯灰底资产风格句：」。"})
+    has_mood_intent = bool(fixed_style) or bool(
+        re.search(r"(?:气质|氛围意向|情绪基调|画风阵营|视觉基调|视觉画风)", text)
+    )
+    if not has_mood_intent:
+        p1.append({
+            "code": "MISSING_MOOD_INTENT",
+            "message": "建议在定调卡补充大白话「气质/氛围意向」（正式中英双语底层成像锁留到闸 2 盲选样片后统一落盘）。",
+        })
 
     actor_ids = sorted(set(re.findall(r"\bACT-[A-Za-z0-9_-]+\b", text)))
     space_ids = sorted(set(re.findall(r"\bSPC-[A-Za-z0-9_-]+\b", text)))
