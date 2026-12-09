@@ -59,7 +59,7 @@ export function openScribble(unitId, relPath) {
   if (srcRel) {
     const img = new Image();
     img.onload = () => {
-      const scale = Math.min(720 / img.naturalWidth, 960 / img.naturalHeight, 1.5);
+      const scale = Math.min(1440 / img.naturalWidth, 1440 / img.naturalHeight, 1);
       scCanvas.width = Math.max(320, Math.round(img.naturalWidth * scale));
       scCanvas.height = Math.max(320, Math.round(img.naturalHeight * scale));
       session.scBgImg = img;

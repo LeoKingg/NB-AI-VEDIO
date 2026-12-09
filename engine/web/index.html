@@ -77,8 +77,16 @@
 </section>
     </section>
     <section id="script" class="work-panel" hidden>
+  <div id="scriptModeBar" class="script-mode-bar">
+    <div id="scriptModeTabs" class="segmented" role="tablist" aria-label="剧本与改编入口">
+      <button type="button" id="modeTabReading" role="tab" data-action="openScriptMode" data-script-mode="reading" aria-selected="true">剧本阅读</button>
+      <button type="button" id="modeTabBreakdown" role="tab" data-action="openScriptMode" data-script-mode="breakdown" aria-selected="false">拆片与改编</button>
+      <button type="button" id="modeTabWorkshop" role="tab" data-action="openScriptMode" data-script-mode="workshop" aria-selected="false">剧本工坊</button>
+    </div>
+    <button id="showHandoff" type="button" aria-haspopup="dialog">AI 助手交接</button>
+  </div>
   <div id="readingBoard"></div>
-  <div id="makingTools" hidden><h2>制作工具</h2><div class="toolbar"><button id="showHandoff" type="button" aria-haspopup="dialog">AI 助手交接</button></div>
+  <div id="makingTools" hidden>
   <div class="room-title">
     <div class="script-head-left">
       <h2>剧本</h2>
@@ -141,6 +149,12 @@
   <h3>删除这个文件？</h3>
   <p id="deleteMediaName"></p><p class="muted">文件及其在本剧目中的关联会一并移除。</p>
   <div class="toolbar"><button autofocus data-action="closeDialog">取消</button><button class="btn-bad" id="deleteMediaConfirm">删除文件</button></div>
+</dialog>
+
+<dialog id="assemblyResultDialog" class="media-dialog" style="width:min(580px,92vw)">
+  <div class="dialog-title"><h3 id="assemblyResultTitle">双交付合成结果</h3><button type="button" data-action="closeDialog">关闭</button></div>
+  <div id="assemblyResultBody" style="display:grid;gap:10px;margin:10px 0"></div>
+  <div class="toolbar"><button type="button" class="primary" autofocus data-action="closeDialog">我知道了</button></div>
 </dialog>
 
 <dialog id="player">
@@ -239,9 +253,9 @@
         <button type="button" id="frReviseBtn" class="btn-warn">退回微调</button>
         <select id="frFallback">
           <option value="scribble">30s 涂鸦定框</option>
-          <option value="nano-banana-2.1">Nano Banana 2.1</option>
-          <option value="chatgpt-image">ChatGPT Image</option>
-          <option value="bridge-to-seedream">跨模桥接回 Seedream</option>
+          <option value="gflow-nano-banana">Google Flow / Nano Banana 2.1（免费主力）</option>
+          <option value="seedream-5.5">Seedream 5.5（付费高清主力）</option>
+          <option value="bridge-to-seedream">跨模桥接回 Seedream 5.5</option>
         </select>
         <button type="button" id="frFallbackBtn" class="btn-bad">换法</button>
       </div>
@@ -319,7 +333,9 @@
     <div id="creationFields">
       <label>创作方式<select id="npMode"><option value="original">原创剧目</option><option value="reference">对标视频改编</option></select></label>
       <label id="videoLabel" hidden>对标视频<input id="npVideo" type="file" accept=".mp4,.mov,.mkv,.webm"></label>
-      <div class="field-pair"><label>目标画幅<select id="npPlatform"></select></label><label>静帧模型<select id="npModel"></select></label></div>
+      <div class="field-pair"><label>预算轨<select id="npBudgetTrack"><option value="free_preview">免费 0 积分优先（Google Flow）</option><option value="paid_hq">付费高清优先（Seedream 5.5）</option></select></label><label>体裁轨<select id="npGenreTrack"><option value="boutique_short">精品单集短片（1–3 分钟）</option><option value="serial_drama">60+ 集短剧连载</option></select></label></div>
+      <div class="field-pair"><label>画风模式<select id="npStyleMode"><option value="realistic">电影实拍写实</option><option value="comic">漫剧 / 二次元风格</option></select></label><label>目标画幅<select id="npPlatform"></select></label></div>
+      <label>静帧默认模型<select id="npModel"></select></label>
     </div>
     <p id="deleteNotice" hidden></p><p id="projectError" class="form-error" role="alert" hidden></p>
     <div class="dialog-actions"><button type="button" data-close="projectDialog">取消</button><button id="projectSubmit" class="primary">创建剧目</button></div>

@@ -13,10 +13,10 @@ from pathlib import Path
 from typing import Any
 
 from .doctor import _find_ffmpeg
-from .project_state import load_manifest, normalize_act_id, record_episode_delivery
+from .project_state import load_manifest, save_manifest, normalize_act_id, record_episode_delivery
 from .qa_visual import probe_video_meta
 from .registry import REGISTRY_ROOT
-from .storage import ManifestError, REPO_ROOT, atomic_write_text, project_dir, sandbox_path
+from .storage import MANIFEST_LOCK, ManifestError, REPO_ROOT, atomic_write_text, project_dir, sandbox_path, utcnow
 from .video_linter import (
     CJK_CHAR_RE,
     QUOTED_DIALOGUE_RE,
@@ -958,6 +958,87 @@ def _parse_jianying_output(stdout_text: str) -> dict[str, Any]:
     return {}
 
 
+
+
+def _archive_episode_handoff(
+    ffmpeg_bin: str,
+    root: Path,
+    slug: str,
+    manifest: dict[str, Any],
+    norm_act: str,
+    act_label: str,
+    clip_entries: list[dict[str, Any]],
+    spotting_rel: str,
+    jianying_result: dict[str, Any],
+    *,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Generate and persist cross-episode handoff archive upon Gate 4 delivery (G6-07)."""
+    exports_dir = root / "exports"
+    exports_dir.mkdir(parents=True, exist_ok=True)
+    tail_frame_rel: str | None = None
+    if clip_entries:
+        last_clip = clip_entries[-1]
+        last_abs = Path(last_clip.get("path") or (root / last_clip["rel"]))
+        tail_png = exports_dir / f"handoff_{act_label}_tail.png"
+        dur = float(last_clip.get("duration_sec") or 0.0)
+        seek_sec = max(0.0, (float(last_clip["trim_end"]) if last_clip.get("trim_end") is not None else dur) - 0.12)
+        cmd = [
+            ffmpeg_bin, "-y",
+            "-ss", f"{seek_sec:.3f}",
+            "-i", str(last_abs),
+            "-frames:v", "1",
+            str(tail_png),
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                timeout=30,
+                stdin=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if proc.returncode == 0 and tail_png.is_file() and tail_png.stat().st_size > 0:
+                tail_frame_rel = tail_png.relative_to(root.resolve()).as_posix()
+        except Exception:
+            tail_frame_rel = None
+
+    entities = manifest.get("entities") or {}
+    voice_anchors = {
+        aid: {
+            "name": info.get("name") or aid,
+            "ref_audio_path": (info.get("voice_profile") or {}).get("ref_audio_path") or "",
+        }
+        for aid, info in (entities.get("actors") or {}).items()
+        if isinstance(info, dict)
+    }
+    prop_states = {
+        pid: {"name": info.get("name") or pid, "notes": info.get("continuity_notes") or info.get("description") or ""}
+        for pid, info in (entities.get("props") or {}).items()
+        if isinstance(info, dict)
+    }
+    handoff_doc: dict[str, Any] = {
+        "act": norm_act,
+        "act_label": act_label,
+        "created_at": utcnow(),
+        "tail_frame": tail_frame_rel,
+        "last_clip": clip_entries[-1]["rel"] if clip_entries else None,
+        "voice_anchors": voice_anchors,
+        "prop_states": prop_states,
+        "music_spotting_sheet": spotting_rel,
+        "jianying_template_path": jianying_result.get("draft_path") if jianying_result.get("exported") else None,
+    }
+    handoff_json = exports_dir / f"handoff_{act_label}.json"
+    handoff_json.write_text(json.dumps(handoff_doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    handoff_doc["handoff_file"] = handoff_json.relative_to(root.resolve()).as_posix()
+
+    with MANIFEST_LOCK:
+        fresh = load_manifest(slug, projects_root)
+        fresh.setdefault("episode_handoffs", {})[norm_act] = handoff_doc
+        save_manifest(slug, fresh, projects_root)
+    return handoff_doc
+
+
 def assemble_episode(
     slug: str,
     act: str = "01",
@@ -1172,4 +1253,17 @@ def assemble_episode(
     }
     if delivery_entry is not None:
         out_payload["delivery"] = delivery_entry
+        handoff_doc = _archive_episode_handoff(
+            ffmpeg_bin,
+            root,
+            slug,
+            manifest,
+            norm_act,
+            act_label,
+            clip_entries,
+            spotting_rel,
+            jianying_result,
+            projects_root=projects_root,
+        )
+        out_payload["episode_handoff"] = handoff_doc
     return out_payload

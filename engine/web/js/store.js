@@ -12,6 +12,7 @@ export const session = {
   dialogSlug: null,
   projectSaving: false,
   selectedAct: null,
+  videoAct: null,
   activeShots: [],
   cursor: 0,
   timer: null,
@@ -225,8 +226,10 @@ export function findReplicaShot({ shotId = '', unitId = '', clipName = '', shotO
 export function videoStatusMeta(status) {
   const map = {
     approved: ['已通过', 'ok'],
-    revise: ['需微调', 'warn'],
-    reshoot: ['需重拍', 'err'],
+    revise: ['裁切微调', 'warn'],
+    audio_only: ['仅换声音/补独白', 'warn'],
+    reshoot: ['局部重绘/重拍', 'err'],
+    fallback_still: ['回退精修首帧', 'err'],
     pending: ['待审片', ''],
   };
   return map[status] || map.pending;

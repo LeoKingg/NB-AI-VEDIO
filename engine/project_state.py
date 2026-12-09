@@ -31,8 +31,8 @@ from .storage import (
 
 ENTITY_GROUPS = {"actors", "spaces", "props"}
 VALID_REVIEW_STATUSES = {"approved", "revise", "fallback"}
-VALID_VIDEO_REVIEW_STATUSES = {"pending", "approved", "revise", "reshoot"}
-VALID_FALLBACK_ROUTES = {"scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"}
+VALID_VIDEO_REVIEW_STATUSES = {"pending", "approved", "revise", "audio_only", "reshoot", "fallback_still"}
+VALID_FALLBACK_ROUTES = {"scribble", "gflow-nano-banana", "seedream-5.5", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"}
 VALID_BUDGET_TRACKS = {"free_preview", "paid_hq"}
 VALID_GENRE_TRACKS = {"boutique_short", "serial_drama"}
 VALID_STYLE_MODES = {"realistic", "comic"}
@@ -1623,3 +1623,159 @@ def save_video_qa(
         data.setdefault("video_qa", {})[cleaned_id] = record
         save_manifest(slug, data, projects_root)
         return record
+
+
+def manage_unit_markup(
+    slug: str,
+    unit_id: str,
+    rel_path: str,
+    *,
+    action: str = "toggle",
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Toggle enable/disable or delete an attached scribble markup on a unit (G4-06)."""
+    clean_rel = str(rel_path or "").strip().replace("\\", "/")
+    if not clean_rel:
+        raise ManifestError("请指定要操作的涂鸦文件路径")
+    clean_action = str(action or "toggle").strip().lower()
+    if clean_action not in {"toggle", "enable", "disable", "delete"}:
+        raise ManifestError(f"Unsupported markup action: {action}")
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        unit = data.get("units", {}).get(unit_id)
+        if not isinstance(unit, dict):
+            raise ManifestError(f"Unknown unit: {unit_id}")
+        aux = list(unit.get("aux_inputs") or [])
+        if clean_rel not in aux:
+            raise ManifestError(f"涂鸦文件未挂载到 {unit_id}: {clean_rel}")
+        disabled = [p for p in (unit.get("disabled_aux_inputs") or []) if p in aux]
+        if clean_action == "delete":
+            aux = [p for p in aux if p != clean_rel]
+            disabled = [p for p in disabled if p != clean_rel]
+            unit["aux_inputs"] = aux
+            unit["disabled_aux_inputs"] = disabled
+            root = project_dir(slug, projects_root)
+            try:
+                target = sandbox_path(root, clean_rel)
+                if target.is_file():
+                    target.unlink()
+            except (ManifestError, OSError):
+                pass
+        else:
+            is_disabled = clean_rel in disabled
+            want_disable = (not is_disabled) if clean_action == "toggle" else (clean_action == "disable")
+            if want_disable and clean_rel not in disabled:
+                disabled.append(clean_rel)
+            elif not want_disable and clean_rel in disabled:
+                disabled.remove(clean_rel)
+            unit["disabled_aux_inputs"] = disabled
+        save_manifest(slug, data, projects_root)
+        return {
+            "unit": unit,
+            "aux_inputs": unit.get("aux_inputs") or [],
+            "disabled_aux_inputs": unit.get("disabled_aux_inputs") or [],
+        }
+
+
+def batch_approve_green_shots(
+    slug: str,
+    *,
+    act: str | None = None,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """One-click batch approve low-risk non-key shots whose latest version has green Pixel QA (G4-S4)."""
+    norm_act = normalize_act_id(act) if act else None
+    approved_ids: list[str] = []
+    skipped_key_ids: list[str] = []
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        for uid, unit in sorted((data.get("units") or {}).items()):
+            if not isinstance(unit, dict) or unit.get("layer") != "shot":
+                continue
+            if norm_act and normalize_act_id(unit.get("act")) != norm_act:
+                continue
+            if unit.get("review_status") == "approved" and not unit.get("dirty"):
+                continue
+            versions = unit.get("versions") or []
+            if not versions:
+                continue
+            latest = versions[-1]
+            if str(latest.get("qa_verdict") or "").lower() != "pass":
+                continue
+            tier = str(unit.get("shot_tier") or "").strip().lower()
+            if tier in {"key", "hero", "a"}:
+                skipped_key_ids.append(uid)
+                continue
+            unit["approved_version"] = latest.get("version")
+            unit["review_status"] = "approved"
+            unit["dirty"] = False
+            unit["dirty_reason"] = None
+            approved_ids.append(uid)
+        if approved_ids:
+            save_manifest(slug, data, projects_root)
+        return {
+            "approved_ids": approved_ids,
+            "skipped_key_ids": skipped_key_ids,
+            "count": len(approved_ids),
+            "act": norm_act,
+        }
+
+
+def batch_approve_green_video_clips(
+    slug: str,
+    clips_meta: list[dict[str, Any]],
+    *,
+    act: str | None = None,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """One-click batch approve silent/ambient video clips with green QA for serial drama throughput (G6-07)."""
+    norm_act = normalize_act_id(act) if act else None
+    approved_ids: list[str] = []
+    skipped_dialogue_ids: list[str] = []
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        reviews = data.setdefault("video_reviews", {})
+        video_qa = data.get("video_qa") or {}
+        now = utcnow()
+        for clip in clips_meta:
+            cid = str(clip.get("clip_id") or clip.get("name") or "").strip().strip("/")
+            if not cid:
+                continue
+            group = str(clip.get("group") or "")
+            if norm_act and group and normalize_act_id(group) != norm_act:
+                continue
+            existing = reviews.get(cid) or {}
+            if existing.get("status") == "approved" and existing.get("media_version") == clip.get("media_version"):
+                continue
+            qa_rec = clip.get("qa") or video_qa.get(cid) or video_qa.get(clip.get("name") or "") or {}
+            qa_ok = (
+                str(qa_rec.get("status") or "").upper() == "PASS"
+                or str(qa_rec.get("verdict") or "").lower() == "pass"
+                or qa_rec.get("passed") is True
+            )
+            if not qa_ok:
+                continue
+            dialogue = str(clip.get("dialogue") or "").strip()
+            has_dialogue = bool(dialogue and dialogue not in {"无", "—", "-", "无对白", "none", "None"})
+            if has_dialogue:
+                skipped_dialogue_ids.append(cid)
+                continue
+            entry: dict[str, Any] = {
+                "clip_id": cid,
+                "status": "approved",
+                "note": str(existing.get("note") or "无对白氛围/转场镜 · QA 全绿批量确认"),
+                "updated_at": now,
+                "batch_approved": True,
+            }
+            if clip.get("media_version"):
+                entry["media_version"] = clip["media_version"]
+            reviews[cid] = entry
+            approved_ids.append(cid)
+        if approved_ids:
+            save_manifest(slug, data, projects_root)
+        return {
+            "approved_ids": approved_ids,
+            "skipped_dialogue_ids": skipped_dialogue_ids,
+            "count": len(approved_ids),
+            "act": norm_act,
+        }

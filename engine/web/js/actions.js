@@ -27,6 +27,7 @@ import {
   dragOver,
   dropImage,
   dropReferenceVideo,
+  requestTreatmentRematchUi,
   selectTreatmentProposal,
   uploadImage,
   uploadMarkup,
@@ -47,7 +48,10 @@ import {
   renderInspector,
   selectDirectorUnit,
   selectDirectorVersion,
+  batchApproveGreenShotsUi,
+  deleteUnitMarkupUi,
   selectInspectorVersion,
+  toggleUnitMarkupUi,
 } from './views/director.js';
 import { copyUnitPromptCn } from './views/ledger.js';
 import {
@@ -58,7 +62,7 @@ import {
   readerHistory,
   readerReferences,
 } from './views/reader.js';
-import { assembleEpisodeUi, copyVideoSummary, runVideoLint, submitVideoReview } from './views/videos.js';
+import { assembleEpisodeUi, batchApproveGreenVideosUi, copyVideoSummary, runVideoLint, selectVideoAct, submitVideoReview, syncClipFeedbackUi } from './views/videos.js';
 import { renderScriptRoom } from './views/workshop.js';
 import {
   addOutlineBeat,
@@ -233,9 +237,25 @@ const actions = {
   editFormalScript: () => toggleScriptEdit(true),
   confirmReplicaConfig: () => saveReplicaConfig(session.selectedRefFile, { confirm: true, goWorkshop: true }),
   selectReferenceRoute: (element) => chooseReferenceRoute(element.dataset.route),
+  openScriptMode: (element) => {
+    const mode = element.dataset.scriptMode || 'reading';
+    if (mode === 'reading') { session.makingTools = false; views.renderScriptRoom(); }
+    else { views.scriptPage(mode === 'breakdown' ? 'breakdown' : 'workshop'); }
+  },
   selectTreatment: (element) => selectTreatmentProposal(element.dataset.proposalId),
+  requestTreatmentRematch: () => requestTreatmentRematchUi(),
+  copyTreatmentRematchHandoff: () => copyText(session.projectData?.manifest?.treatments?.rematch_handoff_prompt || '', '已复制第 2 轮混搭样片重出指令'),
+  toggleUnitMarkup: (element) => toggleUnitMarkupUi(element.dataset.unit, element.dataset.file),
+  deleteUnitMarkup: (element) => deleteUnitMarkupUi(element.dataset.unit, element.dataset.file),
+  batchApproveGreenShots: () => batchApproveGreenShotsUi(),
+  selectVideoAct: (element) => selectVideoAct(element.value),
+  batchApproveGreenVideos: () => batchApproveGreenVideosUi(),
+  syncClipFeedback: (element) => syncClipFeedbackUi(element),
   quickApproveCandidate: async (element) => {
-    const ok = await saveUnitReview(element.dataset.unit, 'approved', element.dataset.version, '', null);
+    const uid = element.dataset.unit;
+    const u = session.projectData?.manifest?.units?.[uid];
+    const preservedNote = document.getElementById('note-' + uid)?.value ?? document.getElementById('frNote')?.value ?? u?.review_note ?? '';
+    const ok = await saveUnitReview(uid, 'approved', element.dataset.version, preservedNote, null);
     if (ok) refreshFastReviewIfOpen();
   },
   assembleEpisode: () => assembleEpisodeUi(),

@@ -255,6 +255,14 @@ function renderScriptWorkshop() {
 }
 
 export function renderScriptRoom() {
+  const activeMode = !session.makingTools ? 'reading' : (session.scriptSubView === 'breakdown' ? 'breakdown' : 'workshop');
+  for (const [id, mode] of [['modeTabReading', 'reading'], ['modeTabBreakdown', 'breakdown'], ['modeTabWorkshop', 'workshop']]) {
+    const btn = byId(id);
+    if (btn) {
+      btn.classList.toggle('active', activeMode === mode);
+      btn.setAttribute('aria-selected', String(activeMode === mode));
+    }
+  }
   byId("readingBoard").hidden = session.makingTools;
   byId("makingTools").hidden = !session.makingTools;
   if (!session.makingTools) { renderReadingBoard(); views.renderNextActionBar(); return; }
@@ -270,8 +278,7 @@ export function renderScriptRoom() {
       !session.projectData.script_workshop?.brief?.direction_id && !session.projectData.script_workshop?.free_reference) ? 'breakdown' : 'workshop';
   }
 
-  if (!refVids.length) session.scriptSubView = 'workshop';
-  byId('scriptSubTabs').hidden = !refVids.length;
+  byId('scriptSubTabs').hidden = true;
   const subB = byId('subTabBreakdown');
   const subW = byId('subTabWorkshop');
   if (subB && subW) {

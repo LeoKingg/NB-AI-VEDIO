@@ -20,6 +20,9 @@ from ..project_state import (
     phase4_status,
     rename_project,
     set_review,
+    batch_approve_green_shots,
+    batch_approve_green_video_clips,
+    manage_unit_markup,
     set_unit_qa_tags,
     set_video_review,
 )
@@ -43,7 +46,7 @@ from ..services import (
     save_manual_script,
 )
 from ..script_workshop import get_workshop, workshop_action
-from ..treatments import select_treatment
+from ..treatments import request_treatment_rematch, select_treatment
 from ..ui_template import render_workbench
 from .media_ops import (
     MediaHandler,
@@ -465,6 +468,50 @@ class WorkbenchHandler(MediaHandler):
         res = select_treatment(target_slug, selected_id, mix_note=mix_note, projects_root=self.server.projects_root)
         self._json(res)
 
+
+    def post_unit_markup(self, parsed, query):
+        if not self._require_local_json():
+            return
+        payload = json.loads(self._body(max_bytes=32 * 1024).decode("utf-8"))
+        target_slug = self._project_slug(payload, query)
+        unit_id = str(payload.get("unit_id") or "").strip()
+        rel_path = str(payload.get("file") or "").strip()
+        action = str(payload.get("action") or "toggle").strip()
+        res = manage_unit_markup(target_slug, unit_id, rel_path, action=action, projects_root=self.server.projects_root)
+        self._json(res)
+
+    def post_review_batch_approve(self, parsed, query):
+        if not self._require_local_json():
+            return
+        payload = json.loads(self._body(max_bytes=32 * 1024).decode("utf-8"))
+        target_slug = self._project_slug(payload, query)
+        act = str(payload.get("act") or "").strip() or None
+        res = batch_approve_green_shots(target_slug, act=act, projects_root=self.server.projects_root)
+        self._json(res)
+
+    def post_video_review_batch_approve(self, parsed, query):
+        if not self._require_local_json():
+            return
+        payload = json.loads(self._body(max_bytes=32 * 1024).decode("utf-8"))
+        target_slug = self._project_slug(payload, query)
+        act = str(payload.get("act") or "").strip() or None
+        root = project_dir(target_slug, self.server.projects_root)
+        with MANIFEST_LOCK:
+            manifest = load_manifest(target_slug, self.server.projects_root)
+            videos = scan_output_videos(root, project_inventory(root), manifest.get("video_reviews"), manifest=manifest)
+        res = batch_approve_green_video_clips(target_slug, videos.get("clips") or [], act=act, projects_root=self.server.projects_root)
+        self._json(res)
+
+    def post_treatments_rematch(self, parsed, query):
+        if not self._require_local_json():
+            return
+        payload = json.loads(self._body(max_bytes=64 * 1024).decode("utf-8"))
+        target_slug = self._project_slug(payload, query)
+        mix_note = str(payload.get("mix_note") or "")
+        base_id = str(payload.get("base_id") or "").strip() or None
+        res = request_treatment_rematch(target_slug, mix_note, base_id=base_id, projects_root=self.server.projects_root)
+        self._json(res)
+
     def post_post_assemble(self, parsed, query):
         if not self._require_local_json():
             return
@@ -571,6 +618,10 @@ POST_ROUTES = {
     "/api/lint": WorkbenchHandler.post_lint,
     "/api/lint-video": WorkbenchHandler.post_lint_video,
     "/api/treatments/select": WorkbenchHandler.post_treatments_select,
+    "/api/treatments/rematch": WorkbenchHandler.post_treatments_rematch,
+    "/api/unit-markup": WorkbenchHandler.post_unit_markup,
+    "/api/review/batch-approve": WorkbenchHandler.post_review_batch_approve,
+    "/api/video-review/batch-approve": WorkbenchHandler.post_video_review_batch_approve,
     "/api/post/assemble": WorkbenchHandler.post_post_assemble,
     **{"/api/" + kind: WorkbenchHandler.post_upload_media_kind for kind in UPLOAD_TYPES},
 }

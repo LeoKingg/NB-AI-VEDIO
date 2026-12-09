@@ -1,3 +1,4 @@
+import { load, showResponseError } from '../api.js';
 import { views } from '../bindings.js';
 import { openCompareModal, openFastReview } from '../modals.js';
 import { openScribble } from '../scribble.js';
@@ -11,6 +12,7 @@ import {
   latestFile,
   safeMarginStyle,
   session,
+  toast,
   statusPillClass,
   versionOptions,
   workAct,
@@ -33,8 +35,17 @@ function renderRefStrip(u) {
     const fname = img ? img.split('/').pop() : '待出图';
     html += `<div class="ref-chip">${img ? `<img src="${fileUrl(img)}" alt="${esc(refId)}" data-zoom-src="${esc(fileUrl(img))}" data-zoom-caption="图${idx+1} · ${esc(refId)}" data-action="openZoomEl">` : ''}<div><b>图${idx + 1} · ${esc(refId)}</b><div class="muted">${esc(fname)}</div></div></div>`;
   });
+  const disabledAux = new Set(u.disabled_aux_inputs || []);
   aux.forEach((rel, idx) => {
-    html += `<div class="ref-chip" style="border-color:#8a6220"><img src="${fileUrl(rel)}" alt="markup" data-zoom-src="${esc(fileUrl(rel))}" data-zoom-caption="涂鸦${idx+1} · ${esc(u.id)}" data-action="openZoomEl"><div><b>涂鸦${idx + 1}</b><div class="muted">${esc(rel.split('/').pop())}</div></div></div>`;
+    const enabled = !disabledAux.has(rel);
+    html += `<div class="ref-chip markup-chip ${enabled ? '' : 'markup-disabled'}" style="border-color:${enabled ? '#8a6220' : '#4b5563'}">
+      <img src="${fileUrl(rel)}" alt="markup" data-zoom-src="${esc(fileUrl(rel))}" data-zoom-caption="涂鸦${idx+1} · ${esc(u.id)}" data-action="openZoomEl">
+      <div><b>涂鸦${idx + 1}</b><div class="muted">${esc(rel.split('/').pop())}</div>
+        <div class="markup-controls">
+          <label><input type="checkbox" ${enabled ? 'checked' : ''} data-change-action="toggleUnitMarkup" data-unit="${esc(u.id)}" data-file="${esc(rel)}">启用</label>
+          <button type="button" class="quiet" data-action="deleteUnitMarkup" data-unit="${esc(u.id)}" data-file="${esc(rel)}">删</button>
+        </div>
+      </div></div>`;
   });
   html += '</div>';
   return html;
@@ -92,16 +103,26 @@ export function renderInspector() {
   const scrollTop = sameUnit ? body.scrollTop : 0;
   const lang = unit.prompt_cn ? `<details class="prompt-copy"><summary>中文对照</summary><pre>${esc(unit.prompt_cn)}</pre><button data-action="copyUnitPromptCn">复制中文对照</button></details>` : '';
   const refShot = unitReferenceShot(unit);
+  const renderQaBadges = (v) => {
+    const verdict = String(v?.qa_verdict || '').toLowerCase();
+    const tags = Array.isArray(v?.qa_tags) ? v.qa_tags : [];
+    const note = String(v?.qa_note || '').trim();
+    if (!verdict && !tags.length && !note) return '';
+    const vCls = verdict === 'pass' ? 'ok' : verdict === 'fail' ? 'err' : 'warn';
+    const vTxt = verdict === 'pass' ? 'QA 绿灯' : verdict === 'fail' ? 'QA 红灯' : verdict === 'warn' ? 'QA 提示' : '';
+    return `<div class="quad-qa-tags">${vTxt ? `<span class="pill ${vCls}">${vTxt}</span>` : ''}${tags.slice(0, 3).map(t => `<span class="pill">${esc(t)}</span>`).join('')}${note ? `<span class="muted" title="${esc(note)}">${esc(note.slice(0, 26))}</span>` : ''}</div>`;
+  };
   const quadHtml = versions.length >= 2
-    ? `<div class="inspector-block"><div class="asset-heading"><h3>四宫格多候选秒选</h3><span class="muted">点击直接定稿</span></div>
+    ? `<div class="inspector-block"><div class="asset-heading"><h3>四宫格多候选挑片</h3><span class="muted">点图放大看细节 · 点角标或按 1-4 定稿（保留备注）</span></div>
         <div class="quad-grid">${versions.slice(-4).map((v, idx) => {
           const isCur = v.version === session.inspectorVersion;
           const isApp = v.version === unit.approved_version && unit.review_status === 'approved';
-          return `<button type="button" class="quad-cell ${isCur ? 'active' : ''} ${isApp ? 'approved' : ''}" data-action="quickApproveCandidate" data-unit="${uid}" data-version="${esc(v.version)}">
-            <img src="${esc(fileUrl(v.file))}" alt="${esc(v.version)}">
+          return `<div class="quad-cell ${isCur ? 'active' : ''} ${isApp ? 'approved' : ''}">
+            <img src="${esc(fileUrl(v.file))}" alt="${esc(v.version)}" data-zoom-src="${esc(fileUrl(v.file))}" data-zoom-caption="${esc(unit.id + ' · ' + v.version)}" data-action="openZoomEl" title="点击放大预览细节">
             <span class="quad-badge">${idx + 1} · ${esc(v.version)}</span>
-            <span class="quad-pick">${isApp ? '已定稿' : '秒选定稿'}</span>
-          </button>`;
+            <button type="button" class="quad-pick" data-action="quickApproveCandidate" data-unit="${uid}" data-version="${esc(v.version)}">${isApp ? '已定稿' : '定稿 (' + (idx + 1) + ')'}</button>
+            ${renderQaBadges(v)}
+          </div>`;
         }).join('')}</div></div>`
     : '';
   body.dataset.unit = unit.id;
@@ -135,7 +156,7 @@ export function renderInspector() {
     <div class="inspector-block"><h3>挑片意见</h3>
       <textarea id="note-${uid}" aria-label="挑片意见" placeholder="写下需要调整的画面和位置">${esc(unit.review_note || '')}</textarea>
       <div class="toolbar"><button class="btn-accent" data-review-action="approve" ${version ? '' : 'disabled'}>锁定 ${esc(version?.version || '当前版')}</button><button data-review-action="revise">退回微调</button></div>
-      <div class="toolbar"><select id="fb-${uid}" aria-label="换法路线"><option value="scribble">涂鸦定框</option><option value="nano-banana-2.1">Nano Banana 2.1</option><option value="chatgpt-image">ChatGPT Image</option><option value="bridge-to-seedream">跨模桥接回 Seedream</option></select><button data-review-action="fallback">提交换法</button></div>
+      <div class="toolbar"><select id="fb-${uid}" aria-label="换法路线"><option value="scribble">30s 涂鸦定框</option><option value="gflow-nano-banana">Google Flow / Nano Banana 2.1（免费主力）</option><option value="seedream-5.5">Seedream 5.5（付费高清主力）</option><option value="bridge-to-seedream">跨模桥接回 Seedream 5.5</option></select><button data-review-action="fallback">提交换法</button></div>
     </div>`;
   document.getElementById('fb-' + unit.id).value = unit.fallback_route || 'scribble';
   if (unsavedNote !== null) document.getElementById('note-' + unit.id).value = unsavedNote;
@@ -198,23 +219,48 @@ export function renderDirector() {
         </div>
       </div>`
     : stageFrame(version, unit?.title || session.directorUnit, unit ? '此关键帧待出图' : '本幕尚无分镜');
+  const greenLowRiskCount = session.activeShots.filter(s => {
+    if (s.review_status === 'approved' && !s.dirty) return false;
+    if (['key', 'hero', 'a'].includes(String(s.shot_tier || '').toLowerCase())) return false;
+    return String((s.versions || []).slice(-1)[0]?.qa_verdict || '').toLowerCase() === 'pass';
+  }).length;
+  const lensSummary = (u) => [u?.lens_mm ? `${u.lens_mm}mm` : '', u?.shot_size ? String(u.shot_size) : ''].filter(Boolean).join(' · ');
   document.getElementById('stageControls').innerHTML = unit ? `
-    <div><strong>${esc(unitDisplayName(unit,session.projectData.manifest.entities))}</strong><p class="muted">${esc(workLabel(unit.keyframe_slot || 'start'))} · ${esc(workLabel(unit.planned_camera_move || 'locked'))} · ${esc(unit.est_duration_sec || 0)} 秒</p>
-    ${unit.dialogue_excerpt ? `<p>「${esc(unit.dialogue_excerpt)}」</p>` : ''}${unit.cut_note ? `<p class="muted">${esc(unit.cut_note)}</p>` : ''}</div>
+    <div>
+      <strong>${esc(unitDisplayName(unit,session.projectData.manifest.entities))}</strong>
+      ${['key', 'hero', 'a'].includes(String(unit.shot_tier || '').toLowerCase()) ? ' <span class="pill warn">二八重点镜</span>' : ''}
+      ${lensSummary(unit) ? ` <span class="pill">${esc(lensSummary(unit))}</span>` : ''}
+      <p class="muted">${esc(workLabel(unit.keyframe_slot || 'start'))} · ${esc(workLabel(unit.planned_camera_move || 'locked'))} · ${esc(unit.est_duration_sec || 0)} 秒</p>
+      ${unit.dialogue_excerpt ? `<p>「${esc(unit.dialogue_excerpt)}」</p>` : ''}${unit.cut_note ? `<p class="muted">${esc(unit.cut_note)}</p>` : ''}
+    </div>
     <div class="toolbar"><div class="version-rail">${(unit.versions || []).map(v => `<button aria-pressed="${v.version === session.directorVersion}" data-version="${esc(v.version)}" data-action="selectDirectorVersion">${esc(v.version)}</button>`).join('')}</div>
       ${refShot ? `<button type="button" class="${session.directorReplicaCompare ? 'btn-accent' : ''}" data-action="toggleDirectorComparison">${session.directorReplicaCompare ? '隐藏原片对照' : '并排原片对照'}</button>` : ''}
+      ${greenLowRiskCount ? `<button type="button" class="btn-ok" data-action="batchApproveGreenShots">一键批量确认绿灯常规镜 (${greenLowRiskCount})</button>` : ''}
       <button data-action="openUnitInspectorCurrent">检查器</button><button data-action="openScribble">涂鸦</button>
       <button data-action="openCompareModal" ${(unit.versions || []).length < 2 ? 'disabled' : ''}>对比</button><button data-action="openFastReview">键盘快审</button>
     </div>` : '';
   document.getElementById('storyboard').innerHTML = session.activeShots.map(s => {
     const path = latestFile(s);
+    const isKey = ['key', 'hero', 'a'].includes(String(s.shot_tier || '').toLowerCase());
+    const ls = lensSummary(s);
+    const qaV = String((s.versions || []).slice(-1)[0]?.qa_verdict || '').toLowerCase();
     return `<button class="film-frame" data-shot="${esc(s.id)}" aria-pressed="${s.id === session.directorUnit}" data-action="selectDirectorUnit">
-      <span class="film-image">${path ? `<img src="${esc(fileUrl(path))}" alt="" loading="lazy">` : '<span>待出图</span>'}<small>${esc(s.est_duration_sec || 0)}s</small></span>
-      <b>${esc(unitDisplayName(s,session.projectData.manifest.entities))}</b><span class="muted">${esc(workLabel(s.keyframe_slot || 'start'))} · ${esc(workLabel(s.planned_camera_move || 'locked'))}</span>
+      <span class="film-image">${path ? `<img src="${esc(fileUrl(path))}" alt="" loading="lazy">` : '<span>待出图</span>'}${isKey ? '<em class="key-badge">重点</em>' : ''}<small>${esc(s.est_duration_sec || 0)}s</small></span>
+      <b>${esc(unitDisplayName(s,session.projectData.manifest.entities))}</b>
+      <span class="muted">${esc(ls || workLabel(s.keyframe_slot || 'start'))} · ${esc(workLabel(s.planned_camera_move || 'locked'))}${qaV === 'pass' ? ' · QA绿' : qaV === 'fail' ? ' · QA红' : ''}</span>
     </button>`;
   }).join('');
   const warnings = Object.entries(session.projectData.breathing_warnings || {}).filter(([key]) => workAct(key) === session.selectedAct).flatMap(([,items]) => items);
-  document.getElementById('breathingBox').innerHTML = warnings.map(w => `<p class="warning-banner">呼吸节奏 · ${esc(w.message)}</p>`).join('');
+  const actLint = session.projectData.lint_summary_by_act?.[session.selectedAct];
+  const lintFindings = (session.projectData.manifest?.last_lint?.findings || []).filter(f => {
+    const uid = String(f.unit_id || '');
+    return !uid || uid === 'GLOBAL' || session.activeShots.some(s => s.id === uid) || String(f.rule_id || '').includes('MONOTONY');
+  }).slice(0, 4);
+  document.getElementById('breathingBox').innerHTML = [
+    ...warnings.map(w => `<p class="warning-banner">呼吸节奏 · ${esc(w.message)}</p>`),
+    ...(actLint && actLint.status !== 'PASS' ? [`<p class="warning-banner">规划预检 · 第 ${esc(session.selectedAct)} 幕门禁状态 ${esc(actLint.status)}（通过 ${actLint.passed}/${actLint.total}，失败 ${actLint.failed}，待检 ${actLint.unlinted}）</p>`] : []),
+    ...lintFindings.map(f => `<p class="warning-banner">预检 [${esc(f.rule_id || f.level)}] · ${esc(f.message)}</p>`),
+  ].join('');
   const arc = actEntries.find(([key]) => workAct(key) === session.selectedAct)?.[1]?.visual_arc || [];
   document.getElementById('arcBox').innerHTML = arc.length ? `<details open><summary>全幕画面变化</summary>${arc.map(line => `<p>${esc(line)}</p>`).join('')}</details>` : '';
 }
@@ -262,4 +308,37 @@ export function bindDirectorControls() {
     if (event.key === 'Escape' && session.inspectedUnit && !document.querySelector('dialog[open]')) closeUnitInspector();
   });
   byId('actSelect').onchange = event => changeAct(event.target.value);
+}
+
+
+export async function toggleUnitMarkupUi(unitId, relFile) {
+  const r = await fetch('/api/unit-markup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: session.currentSlug, unit_id: unitId, file: relFile, action: 'toggle' }),
+  });
+  if (!r.ok) return showResponseError(r, '切换涂鸦状态失败');
+  toast('已更新涂鸦启用状态');
+  await load();
+}
+
+export async function deleteUnitMarkupUi(unitId, relFile) {
+  const r = await fetch('/api/unit-markup', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: session.currentSlug, unit_id: unitId, file: relFile, action: 'delete' }),
+  });
+  if (!r.ok) return showResponseError(r, '删除涂鸦失败');
+  toast('已删除旧涂鸦');
+  await load();
+}
+
+export async function batchApproveGreenShotsUi() {
+  const act = session.selectedAct || '01';
+  const r = await fetch('/api/review/batch-approve', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ project: session.currentSlug, act }),
+  });
+  if (!r.ok) return showResponseError(r, '批量确认失败');
+  const data = await r.json();
+  toast(data.count ? `已一键批量确认 ${data.count} 个绿灯常规镜（保留 ${data.skipped_key_ids?.length || 0} 个重点镜人工精挑）` : '当前幕没有符合条件的绿灯常规镜');
+  await load();
 }

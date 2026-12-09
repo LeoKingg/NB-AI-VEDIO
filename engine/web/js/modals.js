@@ -118,11 +118,16 @@ function renderFastReviewCurrent() {
     quad.innerHTML = quadVers.map((v, idx) => {
       const isSel = v.version === session.frSelectedVer;
       const isApp = u.approved_version === v.version && u.review_status === 'approved';
-      return `<button type="button" class="quad-cell ${isSel ? 'active' : ''} ${isApp ? 'approved' : ''}" data-action="quickApproveCandidate" data-unit="${esc(u.id)}" data-version="${esc(v.version)}">
-        <img src="${esc(fileUrl(v.file))}" alt="${esc(v.version)}">
+      const qv = String(v.qa_verdict || '').toLowerCase();
+      const qCls = qv === 'pass' ? 'ok' : qv === 'fail' ? 'err' : 'warn';
+      const qTxt = qv === 'pass' ? 'QA绿' : qv === 'fail' ? 'QA红' : qv === 'warn' ? 'QA提示' : '';
+      const qTags = (v.qa_tags || []).slice(0, 2).map(t => `<span class="pill">${esc(t)}</span>`).join('');
+      return `<div class="quad-cell ${isSel ? 'active' : ''} ${isApp ? 'approved' : ''}">
+        <img src="${esc(fileUrl(v.file))}" alt="${esc(v.version)}" data-zoom-src="${esc(fileUrl(v.file))}" data-zoom-caption="${esc(u.id + ' · ' + v.version)}" data-action="openZoomEl" title="点击放大预览细节">
         <span class="quad-badge">${idx + 1} · ${esc(v.version)}</span>
-        <span class="quad-pick">${isApp ? '已定稿' : '按 ' + (idx + 1) + ' 秒选'}</span>
-      </button>`;
+        <button type="button" class="quad-pick" data-action="quickApproveCandidate" data-unit="${esc(u.id)}" data-version="${esc(v.version)}">${isApp ? '已定稿' : '按 ' + (idx + 1) + ' 定稿'}</button>
+        ${(qTxt || qTags) ? `<div class="quad-qa-tags">${qTxt ? `<span class="pill ${qCls}">${qTxt}</span>` : ''}${qTags}</div>` : ''}
+      </div>`;
     }).join('');
     img.style.display = 'none';
     emp.style.display = 'none';

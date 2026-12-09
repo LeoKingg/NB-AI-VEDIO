@@ -199,3 +199,47 @@ def select_treatment(
             "treatments": treatments,
             "project": proj,
         }
+
+
+def request_treatment_rematch(
+    slug: str,
+    mix_note: str,
+    *,
+    base_id: str | None = None,
+    projects_root: Path | None = None,
+) -> dict[str, Any]:
+    """Record a creator blend/mix request and open a round-2 blended treatment confirmation loop (G2-01)."""
+    clean_mix = str(mix_note or "").strip()
+    if not clean_mix:
+        raise ManifestError("请先填写混搭意见（例如：保留 T1 的冷峻构图，叠加 T2 的暖调肤色）")
+    with MANIFEST_LOCK:
+        data = load_manifest(slug, projects_root)
+        treatments = data.setdefault("treatments", {})
+        proposals = treatments.get("proposals") or []
+        if not proposals:
+            raise ManifestError("当前尚无可供混搭的视听提案")
+        clean_base = str(base_id or treatments.get("selected_id") or proposals[0].get("id") or "T1").strip()
+        round_num = int(treatments.get("round") or 1) + 1
+        now = utcnow()
+        treatments["mix_note"] = clean_mix
+        treatments["rematch_requested"] = True
+        treatments["rematch_base_id"] = clean_base
+        treatments["needs_mix_sample"] = True
+        treatments["round"] = round_num
+        treatments["rematch_requested_at"] = now
+        title = str((data.get("project") or {}).get("title") or slug)
+        handoff_prompt = (
+            f"请协助《{title}》生成第 {round_num} 轮混搭视听样片（基准方案 {clean_base}）：\n"
+            f"创作者混搭意见：{clean_mix}\n"
+            f"要求：沿用剧目画幅与本片核心故事场景，融合上述意见生成 1 组混搭样片并入账到 TREAT-MIX-SAMPLE（或更新提案后让我在暗房二次盲选确认）。"
+        )
+        treatments["rematch_handoff_prompt"] = handoff_prompt
+        save_manifest(slug, data, projects_root)
+        return {
+            "status": "rematch_requested",
+            "round": round_num,
+            "mix_note": clean_mix,
+            "rematch_base_id": clean_base,
+            "handoff_prompt": handoff_prompt,
+            "treatments": treatments,
+        }

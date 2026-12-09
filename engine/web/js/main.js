@@ -143,10 +143,19 @@ export function computeNextStep() {
     });
   }
   if (stage === 'assets') {
+    const tr = m.treatments || {};
     const hero = m.units?.['HERO-LOOKDEV'];
-    if (hero?.versions?.some(v=>session.projectData.available_version_files?.includes(v.file))) return step('挑选全片定调图','已有定调图待挑选',
+    if ((tr.proposals || []).length && !tr.selected_id) {
+      return step('先盲选视听定调','第 1 步：盲选定调 → 再审底座与 HERO',
+        prefix+'请根据我的盲选样片偏好锁定风格句与镜头基线，再出 A 级底座与真 HERO。',()=>activateTab('assets'));
+    }
+    if (tr.rematch_requested && !approvedStill(hero)) {
+      return step('查看混搭样片','已发起混搭重出 → 再审底座与 HERO',
+        tr.rematch_handoff_prompt || (prefix+'请按混搭意见补出第 2 轮混搭样片。'),()=>activateTab('assets'));
+    }
+    if (hero?.versions?.some(v=>session.projectData.available_version_files?.includes(v.file))) return step('挑选真 HERO 定调图','第 2 步：底座与 HERO 验光',
       prefix+'整理全片定调图的候选版本和我的挑片意见。',()=>{activateTab('assets');openUnitInspector(hero.id);});
-    return step('准备全片定调图','剧本已锁定',prefix+'根据锁定的剧本整理角色与场景底图、情绪板和全片定调图，交给我挑选。');
+    return step('准备底座与真 HERO','第 1 步定调完成 → 第 2 步 A 级底座与 HERO 验光',prefix+'先出 A 级核心主角与主空间底座，再合成真实 HERO-LOOKDEV 交给我验光。');
   }
   const act = session.selectedAct || workAct(Object.keys(m.acts || {})[0] || '01');
   const clips = (session.projectData.videos?.clips || []).filter(c=>workAct(c.group) === act);
@@ -181,10 +190,18 @@ export function renderNextActionBar() {
   const clip = [...(session.projectData.videos?.finals || []), ...(session.projectData.videos?.clips || [])].find(c => !c.review?.status || c.review.status === 'pending');
   const primary = byId('nextAction');
   byId('nextStage').textContent = '';
-  byId('nextHint').textContent = script ? (locked ? '追加幕 ' : '剧本 ') + script.version + ' 待你定稿' : unit ? unitDisplayName(unit,session.projectData.manifest.entities) + ' 有画面待选' : clip ? '有视频待你听审' : locked ? '剧本已定稿' : '等待第一版剧本';
-  primary.hidden = !(script || unit || clip) || (script && session.view === 'script' && !session.makingTools);
-  primary.textContent = script ? '查看剧本' : unit ? '查看画面' : '查看视频';
-  primary.onclick = () => { if (script) {activateTab('script'); if (locked) readLatest(true);} else if (unit) {activateTab(unit.layer === 'shot' ? 'create' : 'assets'); openUnitInspector(unit.id);} else if (clip) openVideo(clip); };
+  const tr = session.projectData.manifest.treatments || {};
+  const needBlind = locked && (tr.proposals || []).length && !tr.selected_id;
+  const needHero = locked && !approvedStill(session.projectData.manifest.units?.['HERO-LOOKDEV']);
+  byId('nextHint').textContent = script ? (locked ? '追加幕 ' : '剧本 ') + script.version + ' 待你定稿'
+    : needBlind ? '闸 2 第 1 步：先盲选视听定调 → 再审底座与 HERO'
+    : needHero ? '闸 2 第 2 步：审阅 A 级底座与真实 HERO-LOOKDEV 验光'
+    : unit ? unitDisplayName(unit,session.projectData.manifest.entities) + ' 有画面待选'
+    : clip ? '有视频待你听审'
+    : locked ? '剧本已定稿' : '等待第一版剧本';
+  primary.hidden = !(script || needBlind || unit || clip) || (script && session.view === 'script' && !session.makingTools);
+  primary.textContent = script ? '查看剧本' : needBlind ? '去盲选定调' : unit ? '查看画面' : '查看视频';
+  primary.onclick = () => { if (script) {activateTab('script'); if (locked) readLatest(true);} else if (needBlind) {activateTab('assets');} else if (unit) {activateTab(unit.layer === 'shot' ? 'create' : 'assets'); openUnitInspector(unit.id);} else if (clip) openVideo(clip); };
   byId('showHandoff').onclick = ()=>showHandoff(next?.prompt || '');
 }
 

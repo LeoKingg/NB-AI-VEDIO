@@ -51,29 +51,19 @@ export function renderWorkshopStep1(ws) {
       <div class="ws-field"><label for="wsTone">情绪基调</label><input id="wsTone" placeholder="例如：克制压抑 → 微释怀 / 冷峻悬疑" value="${esc(brief.tone || '')}"></div>
       <div class="ws-field"><label for="wsStyleHint">视觉与质感偏好</label><input id="wsStyleHint" placeholder="例如：35mm 实拍负片质感、冷青暗部配 2700K 暖钨丝灯" value="${esc(brief.style_hint || '')}"></div>
     </div>
-    ${!activeReplica() && brief.mode === 'adaptation' ? `<div class="ws-adapt-box">
+    ${(brief.mode === 'adaptation' || ws.adaptation_config || refVids.length) ? `<div class="ws-adapt-box" id="wsAdaptRedirectBox">
       <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap">
-        <strong>从参考片中保留什么</strong>
+        <div>
+          <strong>对标改编配置唯一入口：改编工作台</strong>
+          <div class="muted" style="font-size:12px">${ws.adaptation_config?.is_confirmed_current
+            ? `已确认改编配置（${esc(ws.adaptation_config.selected_direction_title || (ws.adaptation_config.profile === 'reskin' ? '换设定二创' : '原味复刻'))}），创作简报不再重复填写留/换项。`
+            : '保留骨架与替换血肉统一在「拆片与改编」工作台配置并核验原片证据，避免两套表单互相覆盖。'}</div>
+        </div>
         <div class="toolbar">
-          <select id="wsRefSelect" data-change-action="selectBriefReference">
-            <option value="">不关联对标原片</option>
-            ${refVids.map(v => `<option value="${esc(v.file)}" ${v.file === refFile ? 'selected' : ''}>${esc(v.name)}</option>`).join('')}
-          </select>
+          <button type="button" class="btn-accent" data-action="openBreakdown">前往改编工作台</button>
           ${refFile ? `<button type="button" data-action="toggleReferenceDrawer">${session.refDrawerOpen ? '收起原片速查' : '展开原片速查'}</button>` : ''}
         </div>
       </div>
-      ${keepPool.length ? `<div class="ws-field"><label>勾选要保留的原片节奏/结构骨架</label>
-        <div class="ws-check-grid">${keepPool.map(item => `<label class="ws-check-item"><input type="checkbox" data-ws-keep value="${esc(item)}" ${checkedSet.has(item) ? 'checked' : ''}><span>${esc(item)}</span></label>`).join('')}</div>
-      </div>` : ''}
-      <div class="ws-field"><label for="wsCustomKeep">额外指定保留项（可选，分号或换行分隔）</label><input id="wsCustomKeep" placeholder="例如：保留前 3 秒强反差开场节奏；保留中段静默 1 秒缓冲"></div>
-      <div class="ws-form-grid">
-        <div class="ws-field"><label for="wsSwapTheme">替换题材 / 冲突外壳</label><input id="wsSwapTheme" value="${esc(swap.theme || '')}" placeholder="例如：把职场冲突换成父女旧餐馆夜谈"></div>
-        <div class="ws-field"><label for="wsSwapChars">替换人物关系（建议 1–2 主角）</label><input id="wsSwapChars" value="${esc(swap.characters || '')}" placeholder="例如：退休修表匠 + 返乡女儿"></div>
-        <div class="ws-field"><label for="wsSwapSpace">主要场景（1–2 处）</label><input id="wsSwapSpace" value="${esc(swap.space || '')}" placeholder="例如：雨夜老巷 24 小时便利店"></div>
-        <div class="ws-field"><label for="wsSwapProp">贯穿剧情的道具和变化</label><input id="wsSwapProp" value="${esc(swap.prop || '')}" placeholder="例如：旧怀表（停走 → 突然滴答走动）"></div>
-      </div>
-      <div class="ws-field"><label for="wsSwapHook">黄金 3 秒钩子构想</label><input id="wsSwapHook" value="${esc(swap.hook_idea || '')}" placeholder="例如：特写裂纹屏幕突然亮起一条来自三年前的语音"></div>
-      <label class="ws-check-item" style="width:fit-content"><input type="checkbox" id="wsApplySub" ${brief.apply_subtraction !== false ? 'checked' : ''}><span>启用 AI 制片减法（强制收敛人物 ≤ 3、单空间 ≤ 2，提高跨镜一致性）</span></label>
     </div>` : ''}
     <div class="toolbar">
       <button type="button" data-action="save_brief">保存简报</button>

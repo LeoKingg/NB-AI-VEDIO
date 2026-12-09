@@ -68,7 +68,18 @@ export function showProjectDialog(action, slug, mode='original') {
   byId('npPlatform').replaceChildren(...session.projectData.platforms.map(p=>new Option(p.name,p.id)));
   byId('npModel').replaceChildren(...session.projectData.image_models.map(m=>new Option(m.name,m.id)));
   if (session.projectData.platforms.some(p=>p.id==='douyin-9x16')) byId('npPlatform').value='douyin-9x16';
-  if (session.projectData.image_models.some(m=>m.id==='seedream-5.5')) byId('npModel').value='seedream-5.5';
+  const syncBudgetModel = () => {
+    const bt = byId('npBudgetTrack')?.value || 'free_preview';
+    const want = bt === 'free_preview' ? 'nano-banana-2.1' : 'seedream-5.5';
+    if (session.projectData.image_models.some(m=>m.id===want)) byId('npModel').value = want;
+  };
+  if (byId('npBudgetTrack')) {
+    byId('npBudgetTrack').value = 'free_preview';
+    byId('npBudgetTrack').onchange = syncBudgetModel;
+  }
+  if (byId('npGenreTrack')) byId('npGenreTrack').value = 'boutique_short';
+  if (byId('npStyleMode')) byId('npStyleMode').value = 'realistic';
+  syncBudgetModel();
   byId('npTitle').value = action === 'rename' ? project.title : '';
   byId('npMode').value = mode;
   configureReferenceField();
@@ -103,7 +114,7 @@ export async function saveProjectForm(event) {
     } else {
       // Keep the new slug if the second step fails: retrying only resends the video.
       if (!session.dialogSlug) {
-        const result = await postProject('',{title,platform:byId('npPlatform').value,image_model:byId('npModel').value});
+        const result = await postProject('',{title,platform:byId('npPlatform').value,image_model:byId('npModel').value,budget_track:byId('npBudgetTrack')?.value||'free_preview',genre_track:byId('npGenreTrack')?.value||'boutique_short',style_mode:byId('npStyleMode')?.value||'realistic'});
         session.dialogSlug = result.slug;
       }
       let uploadedRef = false;
@@ -125,7 +136,7 @@ export async function saveProjectForm(event) {
     session.projectSaving = false;
     for (const el of form.elements) el.disabled = false;
     if (byId('projectDialog').open && session.dialogAction === 'create' && session.dialogSlug) {
-      for (const id of ['npTitle','npPlatform','npModel','npMode']) byId(id).disabled = true;
+      for (const id of ['npTitle','npPlatform','npModel','npMode','npBudgetTrack','npGenreTrack','npStyleMode']) if (byId(id)) byId(id).disabled = true;
     }
     submit.textContent = label;
   }
