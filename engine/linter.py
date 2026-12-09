@@ -1057,7 +1057,7 @@ def lint_manifest(
             if hook:
                 findings.extend(hook(unit_id, unit, data, card))
 
-        if model_id == "nano-banana-2.1" and unit.get("layer") == "shot":
+        if model_id in {"nano-banana-3", "nano-banana-2.1"} and unit.get("layer") == "shot":
             ref_units = [units_map.get(str(r)) for r in refs if units_map.get(str(r))]
             has_space_ref = any(ru.get("layer") == "entity" and ru.get("entity_group") == "spaces" for ru in ref_units)
             lens_val = unit.get("lens_mm")
@@ -1077,7 +1077,7 @@ def lint_manifest(
                     Finding(
                         "P1",
                         "NB-REFRAME-WEAK-VERB",
-                        "Nano Banana 2.1 从空间母板重构中近/特写（>=50mm 或 MS/MCU/CU）时，请使用 Mode 1 重构动词（`Combine the provided images into a ...` / `Create a new image...`）或 Mode 2 `Edit Image 1...`，避免用 `Image 1 sets/provides...` 弱锁定导致模型退回广角监控全景",
+                        "Nano Banana 3/2.1 从空间母板重构中近/特写（>=50mm 或 MS/MCU/CU）时，请使用 Mode 1 重构动词（`Combine the provided images into a ...` / `Create a new image...`）或 Mode 2 `Edit Image 1...` 并附末尾 Keep Clause（`Change nothing else.`），避免用 `Image 1 sets/provides...` 弱锁定导致模型退回广角监控全景",
                         unit_id,
                     )
                 )

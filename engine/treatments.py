@@ -111,7 +111,7 @@ def save_treatment_proposals(
         }
         # Ensure each proposal's sample unit exists in manifest as a hero-layer preview slot if absent.
         proj_cfg = data.get("project") or {}
-        default_img_model = str(proj_cfg.get("default_image_model") or "nano-banana-2.1")
+        default_img_model = str(proj_cfg.get("default_image_model") or "nano-banana-3")
         platform_id = str(proj_cfg.get("platform") or "").lower()
         default_ratio = "9:16" if "9x16" in platform_id else ("21:9" if "239x1" in platform_id else "16:9")
         for prop in normalized:

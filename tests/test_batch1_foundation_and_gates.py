@@ -60,7 +60,7 @@ class Batch1FoundationAndGatesTests(unittest.TestCase):
         self.assertEqual("free_preview", p1["project"]["budget_track"])
         self.assertEqual("boutique_short", p1["project"]["genre_track"])
         self.assertEqual("realistic", p1["project"]["style_mode"])
-        self.assertEqual("nano-banana-2.1", p1["project"]["default_image_model"])
+        self.assertEqual("nano-banana-3", p1["project"]["default_image_model"])
 
         p2 = init_project(
             "serial_comic",

@@ -32,7 +32,7 @@ from .storage import (
 ENTITY_GROUPS = {"actors", "spaces", "props"}
 VALID_REVIEW_STATUSES = {"approved", "revise", "fallback"}
 VALID_VIDEO_REVIEW_STATUSES = {"pending", "approved", "revise", "audio_only", "reshoot", "fallback_still"}
-VALID_FALLBACK_ROUTES = {"scribble", "gflow-nano-banana", "seedream-5.5", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"}
+VALID_FALLBACK_ROUTES = {"scribble", "gflow-nano-banana", "nano-banana-3", "seedream-5.5", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"}
 VALID_BUDGET_TRACKS = {"free_preview", "paid_hq"}
 VALID_GENRE_TRACKS = {"boutique_short", "serial_drama"}
 VALID_STYLE_MODES = {"realistic", "comic"}
@@ -59,7 +59,7 @@ def load_manifest(slug: str, projects_root: Path | None = None) -> dict[str, Any
     proj.setdefault("fixed_style_sentence", "")
     if not proj.get("budget_track"):
         inferred_model = str(proj.get("default_image_model") or "").strip().lower()
-        proj["budget_track"] = "free_preview" if inferred_model == "nano-banana-2.1" else "paid_hq"
+        proj["budget_track"] = "free_preview" if inferred_model in {"nano-banana-3", "nano-banana-2.1"} else "paid_hq"
     proj.setdefault("genre_track", "boutique_short")
     proj.setdefault("style_mode", "realistic")
     proj.setdefault(
@@ -252,7 +252,8 @@ def list_projects(projects_root: Path | None = None, *, inventories: dict[str, I
                 "budget_track": str(proj.get("budget_track") or "free_preview"),
                 "genre_track": str(proj.get("genre_track") or "boutique_short"),
                 "style_mode": str(proj.get("style_mode") or "realistic"),
-                "default_image_model": str(proj.get("default_image_model") or "nano-banana-2.1"),
+                "default_image_model": str(proj.get("default_image_model") or "nano-banana-3"),
+                "default_thinking_level": str(proj.get("default_thinking_level") or "high"),
                 "script_locked": bool(proj.get("script_locked")),
                 "unit_count": len(data.get("units") or {}),
                 "created_at": str(proj.get("created_at") or ""),
@@ -395,7 +396,7 @@ def init_project(
     inherit_from: str | None = None,
 ) -> dict[str, Any]:
     _validate_track_choices(budget_track=budget_track, genre_track=genre_track, style_mode=style_mode)
-    resolved_image_model = image_model or ("nano-banana-2.1" if budget_track == "free_preview" else "seedream-5.5")
+    resolved_image_model = image_model or ("nano-banana-3" if budget_track == "free_preview" else "seedream-5.5")
     _validate_project_choices(
         platform=platform,
         image_model=resolved_image_model,
@@ -427,6 +428,7 @@ def init_project(
             "genre_track": genre_track,
             "style_mode": style_mode,
             "default_image_model": resolved_image_model,
+            "default_thinking_level": "high",
             "default_video_model": video_model,
             "fixed_style_sentence": "",
             "style_layers": {"base_imaging_zh": "", "base_imaging_en": "", "scene_moods": {}},

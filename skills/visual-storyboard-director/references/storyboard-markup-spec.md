@@ -37,7 +37,7 @@
 | `layer` | 全部 | `entity`（阶段 0 底座）/ `hero`（`HERO-LOOKDEV` 定调帧）/ `shot`（正片分镜关键帧） |
 | `act` | 全部 | 底座与 `HERO-LOOKDEV` 写 `00`；分幕按集写 `01`、`02`…（支持 `--act 00` 试片幕独立解锁） |
 | `title` | 全部 | 简短镜头/资产中文标题 |
-| `model` | 全部 | 已激活生图模型 ID（如免费主力 `nano-banana-2.1` 或付费主力 `seedream-5.5`） |
+| `model` | 全部 | 已激活生图模型 ID（如免费主力 `nano-banana-3` 或付费主力 `seedream-5.5`） |
 | `aspect_ratio` / `resolution` | 全部 | 画幅跟随剧目配置（`9:16` / `16:9` / `2.39:1`）；**默认原生 `1K` 挑片**，定稿后按预算轨仅对选中版本按需升 `2K` |
 | `refs` | 全部 | 绑定具体**资产单元 ID**（如 `[ENT-LIN-FACE, ENT-TAXI-MASTER]`），严禁填抽象实体 ID；同角色跨龄/换装须先过根底图再 `i2i` 衍生 |
 | `shot_id` / `shot_order` / `keyframe_slot` | `shot` | 同镜头多关键帧共享 `shot_id`（如 `ACT01-S02`）与 `shot_order`；`keyframe_slot` 取 `start`（默认）/ `mid` / `end`；`entity` 层对应必填 `entity_group` + `entity_id` |
@@ -67,7 +67,7 @@ shot_id: ACT01-S01
 shot_order: 1
 keyframe_slot: start
 title: 示例镜头（首帧）
-model: nano-banana-2.1
+model: nano-banana-3
 aspect_ratio: 9:16
 resolution: 1K
 refs: [ENT-LIN-FACE, ENT-TAXI-MASTER]

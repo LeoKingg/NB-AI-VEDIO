@@ -29,7 +29,7 @@ def build_stage_brief(
     root = project_dir(slug, projects_root)
     proj = manifest.get("project") or {}
     models = load_models(registry_root)
-    img_model = str(proj.get("default_image_model") or "nano-banana-2.1")
+    img_model = str(proj.get("default_image_model") or "nano-banana-3")
     vid_model = str(proj.get("default_video_model") or "seedance-2.5")
     used_models = {img_model} if clean_role == "director" else ({vid_model} if clean_role == "motion" else {img_model, vid_model})
     active_obs = active_observations_for_models(used_models, include_generic=True)
@@ -140,7 +140,7 @@ def build_stage_brief(
         f"- **已缓存云端 ID 单元数**：`{len(remote_index)}`（Runner 将按 sha256/unit 自动复用，无需手抄）",
     ])
     role_guardrails = {
-        "director": "先核对上述活跃 OBS 与仓库已过审先例，严禁临场自创未经验证工艺；`nano-banana-2.1` 从广角母板改景别必用 Mode 1 重构动词（`Combine the provided images into a ...`）并配 `ref_excludes`。",
+        "director": "先核对上述活跃 OBS 与仓库已过审先例，严禁临场自创未经验证工艺；`nano-banana-3` 默认 `high` 档思考，跨景重拍必用 Mode 1 重构动词，原位编辑必在末尾附 Keep Clause（`Change nothing else.`），涂鸦改图必用双图法并写 `Remove all drawn marks`。",
         "motion": "`m2v` 多人物戏严禁挂载空景空间底板直出，必须遵循 `OBS-011` 挂「带人物物理站位的 `layer: shot` 组合首帧 + 单人定妆照」，并逐镜标明秒数、`tone_notes` 声线与未发言闭嘴锁。",
         "gatekeeper": "盲审必核空景底板误用、`tone_notes`、未发言闭嘴锁、多态道具防污染与仓库过审先例一致度。",
     }

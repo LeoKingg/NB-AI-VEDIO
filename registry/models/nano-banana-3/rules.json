@@ -1,0 +1,102 @@
+{
+  "id": "nano-banana-3",
+  "name": "Nano Banana 3 (Google Flow 免费主力 / High 思考默认 · 精准编辑与 8K 升频)",
+  "category": "image",
+  "role": "primary",
+  "status": "active",
+  "last_verified": "2026-12-09",
+  "stale_after_days": 45,
+  "capabilities": {
+    "languages": [
+      "en"
+    ],
+    "require_cn_translation_when_en": true,
+    "max_refs": 14,
+    "max_character_refs": 4,
+    "max_object_refs": 10,
+    "resolutions": [
+      "1K",
+      "2K",
+      "4K",
+      "8K"
+    ],
+    "native_resolutions": [
+      "1K",
+      "2K"
+    ],
+    "aspect_ratios": [
+      "1:1",
+      "3:4",
+      "4:3",
+      "9:16",
+      "16:9",
+      "2:3",
+      "3:2",
+      "4:5",
+      "5:4",
+      "21:9",
+      "1:4",
+      "4:1",
+      "1:8",
+      "8:1"
+    ],
+    "thinking_levels": [
+      "minimal",
+      "medium",
+      "high"
+    ],
+    "default_thinking_level": "high",
+    "native_alpha": true,
+    "layer_decomposition": true,
+    "hard_mask_editing": true
+  },
+  "advisory": {
+    "soft_min_chars": 40,
+    "soft_max_chars": 1200,
+    "check_ref_role_assignment": true
+  },
+  "hard_forbidden_patterns": [
+    {
+      "rule_id": "ENG-TODO",
+      "pattern": "\\b(?:TODO|TBD|FIXME)\\b|\\[待填[^\\]]*\\]|\\{\\{[^}]+\\}\\}",
+      "message": "Prompt contains an unfinished placeholder"
+    }
+  ],
+  "soft_warning_patterns": [
+    {
+      "rule_id": "ADV-PROP-META-WORDS",
+      "message": "Nano Banana 3 道具/资产提示词包含 'prop sheet/card' 制片元词，易把标签文字印进画面；建议改写为纯物理棚拍描述",
+      "pattern": "\\b(?:film\\s+)?prop\\s+(?:sheet|card)\\b",
+      "layers": [
+        "entity"
+      ],
+      "entity_groups": [
+        "props"
+      ]
+    },
+    {
+      "rule_id": "ADV-BUZZWORD",
+      "pattern": "\\b(?:8K|16K|masterpiece|best\\s+quality|ultra\\s+detailed)\\b",
+      "message": "Replace generic quality buzzwords with lens, lighting direction, and material texture (resolution is controlled by config/upscale, not prompt text)"
+    },
+    {
+      "rule_id": "ADV-META-FLIP",
+      "pattern": "\\b(?:mirror\\s+flip|flip\\s+left\\s+and\\s+right|swap\\s+left\\s+and\\s+right)\\b|左右互换|左右翻转|镜像翻转",
+      "message": "Avoid meta flip instructions; describe the exact architecture and walls visible from the new camera position"
+    },
+    {
+      "rule_id": "ADV-NEGATIVE-RECALL-EN",
+      "pattern": "\\b(?:do\\s+not\\s+(?:tilt|warp|flatten|distort|add|include|show|draw|place)|don't\\s+(?:tilt|warp|flatten|distort|add|include|show|draw)|zero\\s+(?:tilt|warp|distortion)|never\\s+(?:tilt|warp|add|show)|avoid\\s+showing)\\b|绝不出现|不要出现|不要画|千万别画|禁止出现",
+      "message": "Favor positive framing on geometry or objects (e.g. 'empty cobblestone street'); reserve short negatives only for clean exclusions ('no logos, no watermarks') or explicit removals ('remove the mug')."
+    },
+    {
+      "rule_id": "ADV-MOTION-IN-STILL-EN",
+      "pattern": "\\b(?:slow\\s+dolly(?:-in|-out)?|camera\\s+pans?|camera\\s+tilts?|tracking\\s+shot|zooms?\\s+in|zooms?\\s+out|handheld\\s+follow|one-take)\\b|缓慢推镜|慢推镜|推镜头|拉镜头|环绕拍摄|一镜到底|跟拍",
+      "message": "Video camera-movement verbs detected in a static keyframe prompt; describe the frozen composition, camera angle, and pre-staged pose instead."
+    }
+  ],
+  "hooks": [
+    "camera_prestaging_advisory",
+    "space_asset_clarity_advisory"
+  ]
+}

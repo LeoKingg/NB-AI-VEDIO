@@ -156,7 +156,7 @@ export function renderInspector() {
     <div class="inspector-block"><h3>挑片意见</h3>
       <textarea id="note-${uid}" aria-label="挑片意见" placeholder="写下需要调整的画面和位置">${esc(unit.review_note || '')}</textarea>
       <div class="toolbar"><button class="btn-accent" data-review-action="approve" ${version ? '' : 'disabled'}>锁定 ${esc(version?.version || '当前版')}</button><button data-review-action="revise">退回微调</button></div>
-      <div class="toolbar"><select id="fb-${uid}" aria-label="换法路线"><option value="scribble">30s 涂鸦定框</option><option value="gflow-nano-banana">Google Flow / Nano Banana 2.1（免费主力）</option><option value="seedream-5.5">Seedream 5.5（付费高清主力）</option><option value="bridge-to-seedream">跨模桥接回 Seedream 5.5</option></select><button data-review-action="fallback">提交换法</button></div>
+      <div class="toolbar"><select id="fb-${uid}" aria-label="换法路线"><option value="scribble">30s 涂鸦定框</option><option value="gflow-nano-banana">Google Flow / Nano Banana 3（免费主力 · High 思考）</option><option value="seedream-5.5">Seedream 5.5（付费高清主力）</option><option value="bridge-to-seedream">跨模桥接回 Seedream 5.5</option></select><button data-review-action="fallback">提交换法</button></div>
     </div>`;
   document.getElementById('fb-' + unit.id).value = unit.fallback_route || 'scribble';
   if (unsavedNote !== null) document.getElementById('note-' + unit.id).value = unsavedNote;

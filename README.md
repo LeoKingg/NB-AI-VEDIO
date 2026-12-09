@@ -31,7 +31,7 @@
   - **外部工具执行（[`skills/cli-runners/SKILL.md`](skills/cli-runners/SKILL.md)）**：与创意三工位物理隔离的外部 CLI 与剪映粗剪模板手册，收口 `gflow`、`dreamina-canvas`、代理自检与 `pyJianYingDraft` 导出规范；
   - **外采巡检（当前冻结独立扩展）**：日常靠 `check-freshness` 与自动化 Docs-as-Tests 守护注册表健康。
 - **可插拔注册表（[`registry/`](registry/)）**：
-  - **生图双联卡**：`seedream-5.5`（主力，支持 CLI `{{别名}}` 与同机位编辑）、`nano-banana-2.1` & `chatgpt-image`（救场与跨模桥接）；
+  - **生图双联卡**：`seedream-5.5`（主力，支持 CLI `{{别名}}` 与同机位编辑）、`nano-banana-3` & `chatgpt-image`（救场与跨模桥接）；
   - **视频双联卡（现役激活）**：`seedance-2.5`（主力，4–30s，支持同场装箱连拍与参考干声）、`seedance-2.0`（4–15s，高性价比省分与氛围/短台词档）；
   - **平台预设**：`douyin-9x16`（实测安全区 `T13% / R16% / B28% / L5%`）、`cinema-16x9`（`B14%` 字幕留白）；
   - **电影视觉语法库**：6 维物理光学控制、五大支柱（10 类原子动机运镜 + M1 反向静态预埋）与**七大特殊场景家族库（A–G，含动作冲突与复合导演视听模式）**。
@@ -44,7 +44,7 @@
 ```bash
 python3 studio.py serve --open                                             # 启动本地多剧目暗房并自动打开浏览器
 python3 studio.py doctor [my_short] --json                                 # 环境、代理、外部 CLI 与剧目 SSOT 一键体检
-python3 studio.py set-project my_short --image-model nano-banana-2.1       # 原子切换剧目默认生图/视频模型或平台
+python3 studio.py set-project my_short --image-model nano-banana-3       # 原子切换剧目默认生图/视频模型或平台
 python3 studio.py qa-sheet --out qa.jpg --images s04.jpg --base master.jpg # 生成 50% 叠图 + 4x4 网格视觉 QA 拼图（仅限 Windows，依赖 PowerShell System.Drawing）
 python3 studio.py init my_short --title "夜雨出租车"                        # 初始化剧目（自动建 shots/ out/ assets/audio/）
 python3 studio.py save-breakdown my_short reference/ref.mp4 --json-file bd.json  # 落盘参考片 V2.1 五模块四表拆解

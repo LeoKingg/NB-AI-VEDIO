@@ -26,7 +26,7 @@ description: AI剧情短片制片系统专家1——视觉分镜导演（兼前�
 2. **第 2 步（A 级底座 → 唯一精简几何卡 → 真 HERO）**：仅 A 级主舞台先出 2D 俯视平面图经确认后再出 `ENT-*-MASTER`，过审后填唯一精简版 `00_geometry_fact_card.md`（顶挂 2D 图 + 静态建筑与大件 / 四角防缩放地标 / 动态时间锚点）；角色先过根底图再 `i2i` 衍生换装/跨龄；最后用已过审主角 + 主空间合成 `HERO-LOOKDEV` 过审，完成闸 2。
 
 ### 态 C｜阶段 1：按幕滚动拆镜与静态出图
-按需查阅 [`registry/cinematography/INDEX.md`](../../registry/cinematography/INDEX.md)、平台卡与模型卡（`seedream-5.5` / `nano-banana-2.1`）：
+按需查阅 [`registry/cinematography/INDEX.md`](../../registry/cinematography/INDEX.md)、平台卡与模型卡（`seedream-5.5` / `nano-banana-3`）：
 1. **第 N≥2 幕先补画面层末帧衔接**：承接闸 1 剧情层连戏账本，对照上一幕末镜真图在分幕头部补齐站位、视线与妆容余韵。
 2. **先出一页式大白话视觉节拍表，再落提示词**：拆镜前先输出每镜 1 行大白话看点 + 景别/运镜意图 + 高危动作替身提醒供创作者快速确认（星型/树状拓扑留内部执行，重头戏再展开长篇讲戏）。
 3. **装箱分组、首尾帧预判与 B 级克制**：按 [`storyboard-markup-spec.md`](references/storyboard-markup-spec.md) 核心 8 字段写作；同组连拍镜标 `pack_group` 按整组 ≥4s 只出首帧与关键转折帧；前置判断哪些镜仅需首帧直驱、哪些需成对规划首尾帧；同机位固定画面跨时段硬切才启用“空景重打光 → 原位落人”两步法；B 级无底座空间/群演描写克制不抢 A 级主角权重。
@@ -35,4 +35,4 @@ description: AI剧情短片制片系统专家1——视觉分镜导演（兼前�
 ### 态 D｜挑片后的三态增量返工
 只改受影响单元，绝不波及已 `approved` 镜头（已定稿补图不打断定稿态）：
 - **`revise`（微调）**：Keep List + 1 Change 只改 1 个变量；连续 3 轮塑化即回退清晰母版重起。
-- **`fallback`（换法救场）**：连抽 2 次构图不稳即切红蓝涂鸦定框、切换免费主力 `nano-banana-2.1` 或付费主力 `seedream-5.5`（英文必附 `prompt_cn`）；改完重跑 `sync` 并交专家 3 复审。
+- **`fallback`（换法救场）**：连抽 2 次构图不稳即切红蓝涂鸦定框、切换免费主力 `nano-banana-3` 或付费主力 `seedream-5.5`（英文必附 `prompt_cn`）；改完重跑 `sync` 并交专家 3 复审。

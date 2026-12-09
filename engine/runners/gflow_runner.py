@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import graphlib
+import os
+import re
 import subprocess
 import tempfile
 import uuid
@@ -20,6 +22,65 @@ from .common import parse_json_output, resolve_proxy_env
 def _resolve_gflow_bin() -> str:
     found = find_external_cli("gflow")
     return str(found) if found else "gflow"
+
+
+_GFLOW_SUPPORTED_MODELS_CACHE: dict[str, set[str]] = {}
+
+
+def _probe_gflow_supported_models(gflow_bin: str) -> set[str]:
+    if gflow_bin in _GFLOW_SUPPORTED_MODELS_CACHE:
+        return _GFLOW_SUPPORTED_MODELS_CACHE[gflow_bin]
+    supported: set[str] = set()
+    try:
+        proc = subprocess.run(
+            [gflow_bin, "image", "t2i", "--help"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=10,
+            stdin=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        m = re.search(r"--model\s+\[([^\]]+)\]", (proc.stdout or "") + "\n" + (proc.stderr or ""))
+        if m:
+            supported = {tok.strip().lower() for tok in m.group(1).split("|") if tok.strip()}
+    except Exception:
+        supported = set()
+    _GFLOW_SUPPORTED_MODELS_CACHE[gflow_bin] = supported
+    return supported
+
+
+def _resolve_gflow_model_alias(gflow_bin: str, model_id: str) -> tuple[str, str | None]:
+    env_override = os.environ.get("GFLOW_MODEL_ALIAS", "").strip()
+    if env_override:
+        return env_override, None
+    norm = str(model_id or "nano-banana-3").strip().lower()
+    if norm in {"nano-banana-2.1", "nano2.1", "nano21"}:
+        return "nano2.1", None
+    if norm in {"nano-banana-3", "gemini-nano-banana-3", "nano3", "nano-3", "nano3.0"}:
+        supported = _probe_gflow_supported_models(gflow_bin)
+        for cand in ("nano3", "nano-3", "nano3.0", "nano-banana-3"):
+            if cand in supported:
+                return cand, None
+        return (
+            "nano2.1",
+            "本机 gflow-cli 尚未支持 nano3 参数，已暂回退 nano2.1（仍启用 high 档思考）；升级 gflow-cli 后将自动切至 nano3。",
+        )
+    return "nano2.1", None
+
+
+def _resolve_thinking_level(
+    unit: dict[str, Any],
+    proj_cfg: dict[str, Any],
+    override_level: str | None = None,
+) -> tuple[str, str]:
+    raw = str(override_level or unit.get("thinking_level") or proj_cfg.get("default_thinking_level") or "high").strip().lower()
+    if raw not in {"minimal", "low", "medium", "high"}:
+        raw = "high"
+    canonical = "minimal" if raw == "low" else raw
+    cli_val = "low" if canonical == "minimal" else canonical
+    return canonical, cli_val
 
 
 def _select_target_units(
@@ -153,9 +214,10 @@ def _resolve_ref_args(
             continue
         args.append(ref_val)
 
+    disabled_aux = {str(x or "").strip().replace("\\", "/") for x in (unit.get("disabled_aux_inputs") or [])}
     for aux in unit.get("aux_inputs") or []:
         rel = str(aux or "").strip().replace("\\", "/")
-        if not rel:
+        if not rel or rel in disabled_aux:
             continue
         local = sandbox_path(root, rel)
         if not local.is_file():
@@ -208,7 +270,7 @@ def _check_model_ref_limit(
     ref_count: int,
     registry_root: Path | None,
 ) -> None:
-    model_id = str(unit.get("model") or proj_cfg.get("default_image_model") or "nano-banana-2.1").strip()
+    model_id = str(unit.get("model") or proj_cfg.get("default_image_model") or "nano-banana-3").strip()
     try:
         models = load_models(registry_root or REGISTRY_ROOT)
     except Exception:
@@ -323,6 +385,7 @@ def run_flow_batch(
     dry_run: bool = False,
     flow_project_id: str | None = None,
     edit_from: str | None = None,
+    thinking_level: str | None = None,
     projects_root: Path | None = None,
     registry_root: Path | None = None,
 ) -> dict[str, Any]:
@@ -393,23 +456,30 @@ def run_flow_batch(
 
             visibility = "auto" if ref_count <= 1 else "headed"
             subcmd = "i2i" if ref_count > 0 else "t2i"
+            unit_model = str(unit.get("model") or proj_cfg.get("default_image_model") or "nano-banana-3").strip()
+            gflow_model, model_fallback_warn = _resolve_gflow_model_alias(gflow_bin, unit_model)
+            canon_thinking, gflow_thinking = _resolve_thinking_level(unit, proj_cfg, thinking_level)
 
             if dry_run:
                 waiting_on = _upstream_blockers_for_unit(manifest, uid)
-                results.append(
-                    {
-                        "unit_id": uid,
-                        "mode": subcmd,
-                        "count": n_cand,
-                        "aspect": aspect,
-                        "browser_visibility": visibility,
-                        "refs": ref_vals,
-                        "aux_inputs": list(unit.get("aux_inputs") or []),
-                        "edit_from": parent_ver,
-                        "waiting_on": waiting_on,
-                        "status": "dry_run",
-                    }
-                )
+                entry: dict[str, Any] = {
+                    "unit_id": uid,
+                    "mode": subcmd,
+                    "model": unit_model,
+                    "gflow_model_alias": gflow_model,
+                    "thinking_level": canon_thinking,
+                    "count": n_cand,
+                    "aspect": aspect,
+                    "browser_visibility": visibility,
+                    "refs": ref_vals,
+                    "aux_inputs": list(unit.get("aux_inputs") or []),
+                    "edit_from": parent_ver,
+                    "waiting_on": waiting_on,
+                    "status": "dry_run",
+                }
+                if model_fallback_warn:
+                    entry["model_fallback_warning"] = model_fallback_warn
+                results.append(entry)
                 continue
 
             with tempfile.TemporaryDirectory(prefix=f"gflow_{uid}_") as td:
@@ -420,7 +490,9 @@ def run_flow_batch(
                     subcmd,
                     prompt,
                     "--model",
-                    "nano2.1",
+                    gflow_model,
+                    "--thinking-level",
+                    gflow_thinking,
                     "--aspect",
                     aspect,
                     "-n",
@@ -495,17 +567,21 @@ def run_flow_batch(
                     if ver:
                         ingested_versions.append(str(ver))
 
-                results.append(
-                    {
-                        "unit_id": uid,
-                        "status": "ok",
-                        "mode": subcmd,
-                        "browser_visibility": visibility,
-                        "requested_count": n_cand,
-                        "ingested_versions": ingested_versions,
-                        "batch_group": batch_id,
-                    }
-                )
+                ok_entry: dict[str, Any] = {
+                    "unit_id": uid,
+                    "status": "ok",
+                    "mode": subcmd,
+                    "model": unit_model,
+                    "gflow_model_alias": gflow_model,
+                    "thinking_level": canon_thinking,
+                    "browser_visibility": visibility,
+                    "requested_count": n_cand,
+                    "ingested_versions": ingested_versions,
+                    "batch_group": batch_id,
+                }
+                if model_fallback_warn:
+                    ok_entry["model_fallback_warning"] = model_fallback_warn
+                results.append(ok_entry)
         except Exception as exc:
             if len(ready_ids) == 1 and not deferred:
                 raise

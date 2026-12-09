@@ -70,7 +70,7 @@ export function showProjectDialog(action, slug, mode='original') {
   if (session.projectData.platforms.some(p=>p.id==='douyin-9x16')) byId('npPlatform').value='douyin-9x16';
   const syncBudgetModel = () => {
     const bt = byId('npBudgetTrack')?.value || 'free_preview';
-    const want = bt === 'free_preview' ? 'nano-banana-2.1' : 'seedream-5.5';
+    const want = bt === 'free_preview' ? 'nano-banana-3' : 'seedream-5.5';
     if (session.projectData.image_models.some(m=>m.id===want)) byId('npModel').value = want;
   };
   if (byId('npBudgetTrack')) {

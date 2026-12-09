@@ -436,6 +436,7 @@ def command_run_flow(args) -> None:
             dry_run=bool(args.dry_run),
             flow_project_id=args.flow_project,
             edit_from=args.edit_from,
+            thinking_level=args.thinking_level,
         ),
         bool(args.json),
     )
@@ -698,7 +699,7 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--status", required=True, choices=["approved", "revise", "fallback"])
     item.add_argument("--version")
     item.add_argument("--note", default="")
-    item.add_argument("--fallback-route", choices=["scribble", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"])
+    item.add_argument("--fallback-route", choices=["scribble", "gflow-nano-banana", "nano-banana-3", "seedream-5.5", "nano-banana-2.1", "chatgpt-image", "bridge-to-seedream"])
     item.set_defaults(func=command_review)
 
     item = sub.add_parser("video-review", help="record an approved/revise/reshoot decision for a video clip or final")
@@ -817,6 +818,7 @@ def build_parser() -> argparse.ArgumentParser:
     item.add_argument("--upscale-2k", action="store_true")
     item.add_argument("--flow-project", default=None)
     item.add_argument("--edit-from", default=None, help="in-place i2i edit from an existing version of the same unit (e.g. v1 or latest)")
+    item.add_argument("--thinking-level", choices=["minimal", "medium", "high"], default=None, help="Nano Banana thinking level (defaults to high)")
     item.add_argument("--dry-run", action="store_true")
     item.add_argument("--json", action="store_true")
     item.set_defaults(func=command_run_flow)

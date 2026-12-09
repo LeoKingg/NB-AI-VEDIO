@@ -13,10 +13,10 @@ _MODELS_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], dict[str, dict
 _COMMON_CACHE: dict[tuple[str, int, int], list[dict[str, Any]]] = {}
 
 STYLE_MATRIX_MODEL_RE = re.compile(
-    r"主力生图[^\n]*?\b(seedream-5\.5|nano-banana-2\.1|chatgpt-image)\b",
+    r"主力生图[^\n]*?\b(nano-banana-3|seedream-5\.5|nano-banana-2\.1|chatgpt-image)\b",
     re.IGNORECASE,
 )
-KNOWN_MODEL_SLUG_RE = re.compile(r"\b(?:nano-banana-2\.1|seedream-5\.5|seedance-2\.5|seedance-2\.0|chatgpt-image)\b", re.IGNORECASE)
+KNOWN_MODEL_SLUG_RE = re.compile(r"\b(?:nano-banana-3|nano-banana-2\.1|seedream-5\.5|seedance-2\.5|seedance-2\.0|chatgpt-image)\b", re.IGNORECASE)
 REGISTRY_ROOT = REPO_ROOT / "registry"
 
 
