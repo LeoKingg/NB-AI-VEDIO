@@ -51,22 +51,45 @@ def save_treatment_proposals(
 
         title = str(raw.get("title") or (arch.get("label_cn") if arch else "")).strip()
         feeling_summary = str(raw.get("feeling_summary") or (arch.get("feeling_pitch") if arch else "")).strip()
-        style_sentence = str(raw.get("style_sentence") or (arch.get("style_template_zh") if arch else "")).strip()
+        style_sentence = str(
+            raw.get("style_sentence")
+            or raw.get("base_imaging_zh")
+            or (arch.get("base_imaging_zh") if arch else "")
+            or (arch.get("style_template_zh") if arch else "")
+        ).strip()
+        style_sentence_en = str(
+            raw.get("style_sentence_en")
+            or raw.get("base_imaging_en")
+            or (arch.get("base_imaging_en") if arch else "")
+            or (arch.get("style_template_en") if arch else "")
+        ).strip()
+        scene_mood_zh = str(raw.get("scene_mood_zh") or (arch.get("scene_mood_zh") if arch else "")).strip()
+        scene_mood_en = str(raw.get("scene_mood_en") or (arch.get("scene_mood_en") if arch else "")).strip()
+        camp = str(raw.get("camp") or (arch.get("camp") if arch else "realistic")).strip()
+        grey_card_light_rule_cn = str(
+            raw.get("grey_card_light_rule_cn") or (arch.get("grey_card_light_rule_cn") if arch else "")
+        ).strip()
         camera_plan = str(raw.get("camera_plan_summary") or (arch.get("lens_arc") if arch else "")).strip()
         sample_uid = str(raw.get("sample_unit_id") or f"TREAT-{pid}-SAMPLE").strip()
         validate_unit_id(sample_uid)
 
         if not title or not feeling_summary or not style_sentence:
-            raise ManifestError(f"视听提案 {pid} 缺少标题、大白话感觉描述或固定风格句")
+            raise ManifestError(f"视听提案 {pid} 缺少标题、大白话感觉描述或底层成像风格句")
 
         normalized.append(
             {
                 "id": pid,
                 "archetype_id": arch_id or "custom",
+                "camp": camp,
                 "title": title,
                 "feeling_summary": feeling_summary,
                 "style_sentence": style_sentence,
-                "style_sentence_en": str(raw.get("style_sentence_en") or (arch.get("style_template_en") if arch else "")).strip(),
+                "style_sentence_en": style_sentence_en,
+                "base_imaging_zh": style_sentence,
+                "base_imaging_en": style_sentence_en,
+                "scene_mood_zh": scene_mood_zh,
+                "scene_mood_en": scene_mood_en,
+                "grey_card_light_rule_cn": grey_card_light_rule_cn,
                 "camera_plan_summary": camera_plan,
                 "hero_quota_ratio": float(raw.get("hero_quota_ratio") or (arch.get("hero_quota_ratio") if arch else 0.25)),
                 "sample_unit_id": sample_uid,
